@@ -33,3 +33,29 @@ test("check-resources treats directories at required file paths as missing", () 
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("check-resources requires headset wrapper, backup private helper, importer, and rejects symlinks", () => {
+  for (const name of ["ui/local-bin/ssh", "ui/frame_existing.py", "ui/frame_backup_private.py"]) {
+    assert.ok(checkResources.REQUIRED.includes(name), `missing ${name}`);
+  }
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "frame-res-test-"));
+  const outside = path.join(root, "outside");
+  const target = path.join(root, "target");
+  try {
+    for (const name of checkResources.REQUIRED) {
+      const file = path.join(target, name);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "x");
+    }
+    assert.deepEqual(checkResources.missing(target), []);
+    if (process.platform !== "win32") {
+      const wrapper = path.join(target, "ui/local-bin/ssh");
+      fs.unlinkSync(wrapper);
+      fs.writeFileSync(outside, "x");
+      fs.symlinkSync(outside, wrapper);
+      assert.ok(checkResources.missing(target).includes("ui/local-bin/ssh"));
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

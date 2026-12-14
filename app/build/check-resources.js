@@ -14,6 +14,11 @@ const crypto = require("crypto");
 
 const REQUIRED = [
   "ui/server.py",
+  "ui/frame_headset.py",
+  "ui/frame_headset_runtime.py",
+  "ui/headset.html",
+  "ui/local-bin/ssh",
+  "ui/frame_backup_private.py",
   "ui/server_ssh.py",
   "ui/server_input.py",
   "ui/server_android_adb.py",
@@ -108,9 +113,17 @@ function size(file) {
   }
 }
 
-// Required files that are missing or empty.
+// Required files that are missing, symlinked, or empty.
 function missing(dir) {
-  return REQUIRED.filter((rel) => size(path.join(dir, rel)) <= 0);
+  return REQUIRED.filter((rel) => {
+    let current = dir;
+    for (const part of rel.split("/")) {
+      current = path.join(current, part);
+      try { if (fs.lstatSync(current).isSymbolicLink()) return true; }
+      catch { return true; }
+    }
+    return size(current) <= 0;
+  });
 }
 
 // Files under reference that are absent or differ in the installed copy.

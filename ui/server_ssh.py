@@ -152,11 +152,27 @@ HERE = Path(__file__).resolve().parent
 # both. Nothing listens beyond 127.0.0.1; the phone reaches it through SSH.
 LOCAL = os.environ.get("FRAME_LOCAL") == "1"
 HEADSET_RUNTIME = LOCAL and os.environ.get("FRAME_HEADSET_RUNTIME") == "1"
+LOCAL_WRAPPER = HERE / "local-bin" / "ssh"
+LOCAL_BIN_PREFIX = "frame-local-"
 if LOCAL:
-    _local_bin = str(HERE / "local-bin")
-    _path_parts = os.environ.get("PATH", "").split(os.pathsep)
-    if not _path_parts or _path_parts[0] != _local_bin:
-        os.environ["PATH"] = f"{_local_bin}{os.pathsep}{os.environ.get('PATH', '')}"
+    if (LOCAL_WRAPPER.parent.is_symlink() or LOCAL_WRAPPER.is_symlink() or not LOCAL_WRAPPER.is_file()
+            or not os.access(LOCAL_WRAPPER, os.X_OK)):
+        sys.exit("Frame Control needs its local-bin/ssh file to run on the headset.")
+    # Some helpers (including rsync) invoke bare ssh. Pin those calls to the
+    # same absolute file even if the app folder disappears during a request.
+    # The system temporary directory can be mounted with execution disabled.
+    frame_host.cache_dir().mkdir(mode=0o700, parents=True, exist_ok=True)
+    local_bin = tempfile.TemporaryDirectory(prefix=f"{LOCAL_BIN_PREFIX}{os.getpid()}-", dir=frame_host.cache_dir())
+    _shim = Path(local_bin.name) / "ssh"
+    _shim.write_text('#!/bin/sh\nexec ' + shlex.quote(str(LOCAL_WRAPPER)) + ' "$@"\n')
+    _shim.chmod(0o700)
+    # scp starts its own system SSH client and has no local implementation.
+    _scp = Path(local_bin.name) / "scp"
+    _scp.write_text("#!/bin/sh\nexit 1\n")
+    _scp.chmod(0o700)
+    if os.pathsep in local_bin.name or not os.access(_shim, os.X_OK) or not os.access(_scp, os.X_OK):
+        sys.exit("Frame Control cannot run its local commands on this headset.")
+    os.environ["PATH"] = local_bin.name + os.pathsep + os.environ.get("PATH", "")
 DEVICE = os.environ.get("FRAME_DEVICE") or "phone"
 # What the Frame's KDE Connect calls this device (keyboard and trackpad).
 INPUT_NAME = DEVICE if LOCAL else socket.gethostname().split(".")[0]
@@ -171,7 +187,7 @@ if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", FRAME):
 PRIVATE = os.environ.get("FRAME_PRIVATE_SSH") == "1"
 CONTROL = None if LOCAL else frame_host.control_path(private=PRIVATE)
 # The ControlPath itself is per headset: the connector puts it in HOST_OPTS.
-MUX = ["ssh", "-o", "BatchMode=yes"]
+MUX = [str(LOCAL_WRAPPER) if LOCAL else "ssh", "-o", "BatchMode=yes"]
 MUX_BASE = list(MUX)
 # Commands use the master when it's up and connect directly when it isn't.
 SSH_TAIL = [*(["-o", "ControlMaster=no"] if CONTROL else []), "-o", "ConnectTimeout=5"]
@@ -759,6 +775,10 @@ def ssh(remote, *, stdin=None, timeout=30, text=True, route=None, retry=False, b
             r = fh.run_ssh([*(route if route is not None else [*_get("SSH"), _get("FRAME")]), remote], **run)
     except sub.TimeoutExpired:
         raise fh.link_failure(Failure(f"Timed out talking to {alias}"))
+    except OSError as error:
+        if LOCAL:
+            raise Failure("Could not run the local headset controls. Check the installed app.") from error
+        raise
     if r.returncode != 0:
         err = (r.stderr or r.stdout) if text else (r.stderr or r.stdout).decode(errors="replace")
         if r.returncode == 255 and _get("repair_ssh_config")(err):

@@ -26,6 +26,9 @@ class HeadsetBundle(unittest.TestCase):
         self.assertIn('ui/headset.html', names)
         self.assertIn('ui/frame_headset_runtime.py', names)
         self.assertIn('ui/server.py', names)
+        self.assertIn('ui/local-bin/ssh', names)
+        self.assertIn('ui/frame_backup_private.py', names)
+        self.assertIn('ui/frame_existing.py', names)
         for name in ('stage.py', 'build.py', 'extract_romfs.py', 'android-frame.patch', 'LICENSE.nxnative'):
             self.assertIn('frame/nxnative/' + name, names)
         self.assertIn('ui/frame_nxnative.py', names)
@@ -210,6 +213,20 @@ class HeadsetWindow(unittest.TestCase):
             frame_headset_runtime.terminate_owned(proc, timeout=5)
         self.assertEqual(len(waits), 2)
         self.assertIsNotNone(waits[1])
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX executable bits')
+    def test_serve_rejects_missing_or_non_executable_wrapper(self):
+        with tempfile.TemporaryDirectory() as home:
+            base = Path(home) / '.local/share/frame-control/headset'
+            wrapper = base / 'bundle/ui/local-bin/ssh'
+            with patch.object(frame_headset_runtime, 'BASE', base):
+                with self.assertRaisesRegex(frame_headset_runtime.RuntimeError_, 'local-bin/ssh'):
+                    frame_headset_runtime.serve()
+                wrapper.parent.mkdir(parents=True)
+                wrapper.write_text('#!/bin/sh\n')
+                wrapper.chmod(0o644)
+                with self.assertRaisesRegex(frame_headset_runtime.RuntimeError_, 'local-bin/ssh'):
+                    frame_headset_runtime.serve()
 
 
 if __name__ == '__main__':

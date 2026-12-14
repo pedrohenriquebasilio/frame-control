@@ -19,6 +19,7 @@ class BackupBrowser(unittest.TestCase):
         page = source[panel:source.index('</section>', panel) + len('</section>')].replace('id="backup" hidden', 'id="backup"')
         page += '''<pre id="result">pending</pre><script>
           const $ = id => document.getElementById(id);
+          const devGen = 0, connUI = {link:{s:{local:true, phase:'connected'}}};
           const receipt = {name:'fixture', parts:2, coverage:'partial', saved:[{label:'Game', files:1}],
             skipped:[{label:'Game', path:'<missing>.sav', reason:'Retry'}], unknown:[{label:'App', reason:'Unavailable'}]};
           const calls = [];
