@@ -4077,6 +4077,7 @@ connUI = FrameConnectionUI.mount({
     searchStore: (...a) => storeUI?.searchStore(...a),
     loadOwned: () => storeUI?.loadOwned(),
     loadAndroid: () => storeUI?.loadAndroid(),
+    loadImported: () => storeUI?.loadImported(),
     loadTitles, loadRunning, loadDisplays,
     loadShots: q => captureUI?.loadShots(q),
     loadClips: () => captureUI?.loadClips(),

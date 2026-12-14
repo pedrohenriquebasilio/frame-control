@@ -1005,7 +1005,9 @@
     let androidApps = [];
     let importedApps = [];
     let importedMeta = { target: null, steam_account: null, steam_account_state: null, steam_running: null };
-    let androidSeq = 0, installedPackage = null, installedImportedId = null;
+    let androidSeq = 0, importedSeq = 0, installedPackage = null, installedImportedId = null;
+    let androidLoaded = false;
+    let androidInFlight = null, importedInFlight = null;
     let latestTitleIds = new Set();
     const androidPending = new Set();
     const importedPending = new Set();
@@ -1319,8 +1321,11 @@
         const res = await api("/api/imported", { action: "import", scan_token: existingScan.token, ids });
         if (gen !== shared.devGen) return;
         existingScan.importing = false;
+        importedSeq++;
         importedApps = Array.isArray(res.items) ? res.items : importedApps;
         if (res.target) importedMeta.target = res.target;
+        const dirty = getTabDirty();
+        if (dirty) dirty.imported = false;
         closeExistingImport();
         if (res.message) { log(res.message, "ok"); toast(res.message); }
         renderLibrary();
@@ -1338,6 +1343,9 @@
       const gen = shared.devGen;
       const res = await act("Refresh imported apps", () => api("/api/imported", { action: "refresh" }));
       if (!res || gen !== shared.devGen) return;
+      importedSeq++;
+      const dirty = getTabDirty();
+      if (dirty) dirty.imported = false;
       importedApps = Array.isArray(res.items) ? res.items : [];
       importedMeta = {
         target: res.target || null,
@@ -1345,7 +1353,8 @@
         steam_account_state: res.steam_account_state || null,
         steam_running: res.steam_running ?? null,
       };
-      renderLibrary();
+      if (androidLoaded) renderLibrary();
+      else renderImportedShortcuts();
       if ($("installedDetail")?.open && (openId || installedImportedId)) {
         const targetId = openId || installedImportedId;
         if (importedApps.some(x => x.id === targetId)) openInstalledImported(targetId);
@@ -1353,41 +1362,96 @@
       }
     }
 
+    async function loadImported() {
+      const dirty = getTabDirty();
+      if (dirty) dirty.imported = false;
+      const gen = shared.devGen;
+      if (androidInFlight && androidInFlight.gen === gen) {
+        return androidInFlight.promise;
+      }
+      if (importedInFlight && importedInFlight.gen === gen) {
+        return importedInFlight.promise;
+      }
+      const seq = ++importedSeq;
+      const promise = (async () => {
+        try {
+          const res = await api("/api/imported");
+          if (seq !== importedSeq || gen !== shared.devGen) return;
+          importedApps = Array.isArray(res.items) ? res.items : [];
+          importedMeta = {
+            target: res.target || null,
+            steam_account: res.steam_account || null,
+            steam_account_state: res.steam_account_state || null,
+            steam_running: res.steam_running ?? null,
+          };
+          if (androidLoaded) renderLibrary();
+          else renderImportedShortcuts();
+          if ($("installedDetail")?.open && installedImportedId) {
+            if (importedApps.some(x => x.id === installedImportedId)) openInstalledImported(installedImportedId);
+            else $("installedDetail").close();
+          }
+        } catch (e) {
+          if (seq !== importedSeq || gen !== shared.devGen || e.stale) return;
+          if (dirty) dirty.imported = true;
+        } finally {
+          if (importedInFlight && importedInFlight.seq === seq) importedInFlight = null;
+        }
+      })();
+      importedInFlight = { seq, gen, promise };
+      return promise;
+    }
+
     async function loadAndroid() {
       const dirty = getTabDirty();
-      if (dirty) dirty.android = false;
+      if (dirty) { dirty.android = false; dirty.imported = false; }
       const seq = ++androidSeq;
+      const impSeq = ++importedSeq;
+      const gen = shared.devGen;
       $("andApps")?.setAttribute("aria-busy", "true");
-      try {
-        const result = await api("/api/android");
-        if (seq !== androidSeq) return;
-        androidApps = Array.isArray(result.apps) ? result.apps : [];
-        if (Array.isArray(result.imported)) importedApps = result.imported;
-        if (result.imported_meta && typeof result.imported_meta === "object") importedMeta = result.imported_meta;
-        if (metaLib.connected) renderMetaApps();
-        if ($("andCount")) $("andCount").textContent = String(androidApps.length + importedApps.length);
-        if ($("androidLoadError")) {
-          $("androidLoadError").hidden = !result.imported_error;
-          if (result.imported_error && $("androidLoadMessage")) {
-            $("androidLoadMessage").textContent = `Imported apps couldn't be checked: ${result.imported_error}`;
+      const promise = (async () => {
+        try {
+          const result = await api("/api/android");
+          if (seq !== androidSeq || gen !== shared.devGen) return;
+          androidApps = Array.isArray(result.apps) ? result.apps : [];
+          androidLoaded = true;
+          if (impSeq === importedSeq) {
+            if (Array.isArray(result.imported)) importedApps = result.imported;
+            if (result.imported_meta && typeof result.imported_meta === "object") importedMeta = result.imported_meta;
+            if (result.imported_error && dirty) dirty.imported = true;
           }
+          if (metaLib.connected) renderMetaApps();
+          if ($("andCount")) $("andCount").textContent = String(androidApps.length + importedApps.length);
+          if ($("androidLoadError")) {
+            $("androidLoadError").hidden = !result.imported_error;
+            if (result.imported_error && $("androidLoadMessage")) {
+              $("androidLoadMessage").textContent = `Imported apps couldn't be checked: ${result.imported_error}`;
+            }
+          }
+          renderLibrary();
+          renderHome();
+          renderFirstDay();
+          if ($("appDetail")?.open) updateInstall();
+          if ($("installedDetail")?.open) {
+            if (installedPackage && androidApps.some(a => a.package === installedPackage)) openInstalledApp(installedPackage);
+            else if (installedImportedId && importedApps.some(x => x.id === installedImportedId)) openInstalledImported(installedImportedId);
+            else $("installedDetail").close();
+          }
+        } catch (e) {
+          if (seq !== androidSeq || gen !== shared.devGen || e.stale) return;
+          if (dirty) {
+            dirty.android = true;
+            if (impSeq === importedSeq) dirty.imported = true;
+          }
+          if ($("androidLoadError")) $("androidLoadError").hidden = false;
+          if ($("androidLoadMessage")) $("androidLoadMessage").textContent = `Couldn't refresh installed apps: ${e.message}`;
+          if (!androidApps.length && !importedApps.length && $("andApps")) $("andApps").innerHTML = '<p class="sub">Installed apps will appear after a successful refresh.</p>';
+        } finally {
+          if (seq === androidSeq) $("andApps")?.setAttribute("aria-busy", "false");
+          if (androidInFlight && androidInFlight.seq === seq) androidInFlight = null;
         }
-        renderLibrary();
-        renderHome();
-        renderFirstDay();
-        if ($("appDetail")?.open) updateInstall();
-        if ($("installedDetail")?.open) {
-          if (installedPackage && androidApps.some(a => a.package === installedPackage)) openInstalledApp(installedPackage);
-          else if (installedImportedId && importedApps.some(x => x.id === installedImportedId)) openInstalledImported(installedImportedId);
-          else $("installedDetail").close();
-        }
-      } catch (e) {
-        if (seq !== androidSeq || e.stale) return;
-        if (dirty) dirty.android = true;
-        if ($("androidLoadError")) $("androidLoadError").hidden = false;
-        if ($("androidLoadMessage")) $("androidLoadMessage").textContent = `Couldn't refresh installed apps: ${e.message}`;
-        if (!androidApps.length && !importedApps.length && $("andApps")) $("andApps").innerHTML = '<p class="sub">Installed apps will appear after a successful refresh.</p>';
-      } finally { if (seq === androidSeq) $("andApps")?.setAttribute("aria-busy", "false"); }
+      })();
+      androidInFlight = { seq, gen, promise };
+      return promise;
     }
 
     async function offerTest(m) {
@@ -1512,7 +1576,9 @@
       gm.start = 0; gm.total = null; gm.hasMore = false; gm.storeDraft = ""; gm.owned = null; gm.byId = new Map();
       gm.results = []; gm.store = []; gm.storeQ = null; gm.shown = 0; gm.shownBySource = { owned: 0, store: 0 }; gm.seq++;
       androidApps = []; importedApps = []; importedMeta = { target: null, steam_account: null, steam_account_state: null, steam_running: null };
-      androidSeq++; androidPending.clear(); importedPending.clear();
+      androidLoaded = false; latestTitleIds.clear();
+      androidSeq++; importedSeq++; androidInFlight = null; importedInFlight = null;
+      androidPending.clear(); importedPending.clear();
       installedPackage = null; installedImportedId = null;
       existingScan.seq++; existingScan.token = null; existingScan.report = null; existingScan.selected.clear(); existingScan.busy = false; existingScan.importing = false; existingScan.error = "";
       $("installedDetail")?.close();
@@ -1813,22 +1879,28 @@
               } else if (action === "remove") {
                 const res = await act(`Remove reference for ${name}`, () => api("/api/imported", { action: "remove", id }), impBtn);
                 if (res && actionGeneration === shared.devGen) {
+                  importedSeq++;
                   importedApps = importedApps.filter(x => x.id !== id);
                   if (installedImportedId === id) { installedImportedId = null; $("installedDetail")?.close(); }
-                  renderLibrary();
+                  if (androidLoaded) renderLibrary();
+                  else renderImportedShortcuts();
                   renderHome();
                   renderFirstDay();
                 }
               } else if (action === "launch") {
                 await act(`Open ${name}`, () => api("/api/imported", { action: "launch", id }), null);
-                if (actionGeneration === shared.devGen) await loadAndroid();
+                if (actionGeneration === shared.devGen) {
+                  if (androidLoaded) await loadAndroid();
+                  else await loadImported();
+                }
               }
             } finally {
               impBtn.disabled = false;
               if (action === "launch") { impBtn.textContent = originalLabel; impBtn.ariaBusy = "false"; }
               if (actionGeneration === shared.devGen) {
                 importedPending.delete(id);
-                renderLibrary();
+                if (androidLoaded) renderLibrary();
+                else renderImportedShortcuts();
                 if ($("installedDetail")?.open && installedImportedId && importedApps.some(x => x.id === installedImportedId)) {
                   openInstalledImported(installedImportedId);
                 }
@@ -2055,7 +2127,7 @@
       loadSources, storeCard, storeRow, storeEmpty: m => storeEmpty(m, esc), renderCats, renderStore, storeChips, storeCategory, searchSources,
       currentOffer, renderAppDetail, renderAppDetailBody, updateInstall, openStoreApp, loadOfferDetails, installStoreApp,
       changeSource, addSource, decodeLenient, moveLogin, showAndroidTab,
-      libCard, importedLibCard, openInstalledApp, openInstalledImported, renderImportedShortcuts, renderLibrary, loadAndroid, offerTest,
+      libCard, importedLibCard, openInstalledApp, openInstalledImported, renderImportedShortcuts, renderLibrary, loadAndroid, loadImported, offerTest,
       openExistingImport, closeExistingImport, scanExistingApps, renderExistingImport, confirmExistingImport, refreshImportedApps,
       questSize, loadQuest, metaShareNote, renderMeta, renderMetaApps, loadMeta,
       clearOnSwitch,

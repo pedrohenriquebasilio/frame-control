@@ -155,7 +155,7 @@
 
     const TOOL_TITLES = { ...DEFAULT_TOOL_TITLES, ...(deps.TOOL_TITLES || {}) };
     const workspace = { source: "all", scope: "installed", apps: "installed", scroll: new Map(), key: null, hash: null, y: 0, tool: null };
-    const tabDirty = { titles: true, owned: true, android: true, displays: true, shots: true, clips: true };
+    const tabDirty = { titles: true, owned: true, android: true, imported: true, displays: true, shots: true, clips: true };
     const tabsSeen = new Set();
     const tabsPending = new Set();
     let page = "apps";
@@ -576,16 +576,30 @@
     function loadActiveTab() {
       const gm = hooks.getGm ? hooks.getGm() : null;
       if (page === "games") {
-        if (workspace.scope === "installed" && tabDirty.titles && hooks.loadTitles) { tabDirty.titles = false; hooks.loadTitles(); }
+        if (workspace.scope === "installed") {
+          if (tabDirty.titles && hooks.loadTitles) { tabDirty.titles = false; hooks.loadTitles(); }
+          if (["all", "sideloaded"].includes(workspace.source) && tabDirty.imported && hooks.loadImported) {
+            tabDirty.imported = false;
+            hooks.loadImported();
+          }
+        }
         if (workspace.scope === "owned" && tabDirty.owned && hooks.loadOwned) { tabDirty.owned = false; hooks.loadOwned(); }
         if (workspace.scope === "store" && tabDirty.owned) {
           if (hooks.searchStore && gm && (!gm.country || gm.error || (!gm.browseLoaded && !gm.storeQ)) && !gm.loading) hooks.searchStore();
           else if (hooks.loadOwned) { tabDirty.owned = false; hooks.loadOwned(); }
         }
       } else if (page === "apps") {
-        if ((workspace.apps === "installed" || workspace.apps === "browse") && tabDirty.android && hooks.loadAndroid) { tabDirty.android = false; hooks.loadAndroid(); }
+        if ((workspace.apps === "installed" || workspace.apps === "browse") && tabDirty.android && hooks.loadAndroid) {
+          tabDirty.android = false;
+          tabDirty.imported = false;
+          hooks.loadAndroid();
+        }
       } else if (page === "home") {
-        if (tabDirty.android && hooks.loadAndroid) { tabDirty.android = false; hooks.loadAndroid(); }
+        if (tabDirty.android && hooks.loadAndroid) {
+          tabDirty.android = false;
+          tabDirty.imported = false;
+          hooks.loadAndroid();
+        }
       } else if (page === "capture") {
         if (tabDirty.shots && hooks.loadShots) { tabDirty.shots = false; hooks.loadShots(); }
         if (tabDirty.clips && hooks.loadClips) { tabDirty.clips = false; hooks.loadClips(); }
@@ -634,7 +648,13 @@
         const src = store ? "store" : "owned";
         if (gm && gm.src !== src && hooks.setGameSource) hooks.setGameSource(src);
       }
-      if (workspace.scope === "installed" && tabDirty.titles && hooks.loadTitles) { tabDirty.titles = false; hooks.loadTitles(); }
+      if (workspace.scope === "installed") {
+        if (tabDirty.titles && hooks.loadTitles) { tabDirty.titles = false; hooks.loadTitles(); }
+        if (["all", "sideloaded"].includes(workspace.source) && tabDirty.imported && hooks.loadImported) {
+          tabDirty.imported = false;
+          hooks.loadImported();
+        }
+      }
       if (workspace.scope === "owned" && tabDirty.owned && hooks.loadOwned) { tabDirty.owned = false; hooks.loadOwned(); }
       if (workspace.scope === "store" && tabDirty.owned) {
         if (hooks.searchStore && gm && (!gm.country || gm.error || (!gm.browseLoaded && !gm.storeQ)) && !gm.loading) hooks.searchStore();
@@ -659,6 +679,7 @@
       if (restore) {
         if ((workspace.apps === "installed" || (workspace.apps === "browse" && tabDirty.android)) && hooks.loadAndroid) {
           tabDirty.android = false;
+          tabDirty.imported = false;
           hooks.loadAndroid();
         }
         workspace.key = `apps:${workspace.apps}`;
@@ -709,11 +730,13 @@
         if (((workspace.apps === "installed" && (tabDirty.android || previousPage !== "apps" || id === "androidLibrary")) ||
              (workspace.apps === "browse" && tabDirty.android)) && hooks.loadAndroid) {
           tabDirty.android = false;
+          tabDirty.imported = false;
           hooks.loadAndroid();
         }
       }
       if (page === "home" && tabDirty.android && hooks.loadAndroid) {
         tabDirty.android = false;
+        tabDirty.imported = false;
         hooks.loadAndroid();
       }
       if (page === "capture" && shared.statusReady) {

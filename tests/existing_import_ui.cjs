@@ -211,3 +211,93 @@ test('imported details modal hides Open for wrong_account/stale items and respec
   assert.equal(storeUI.importedApps.length, 0);
   assert.equal(f.el('installedDetail').open, false);
 });
+
+test('direct #sideloaded open loads /api/imported without breaking Android, avoids duplicates after #apps, and guards headset switch', async () => {
+  const apiCalls = [];
+  const heroic = {
+    id: 'imp_bbbbbbbbbbbbbbbb',
+    kind: 'shortcut',
+    category: 'shortcut',
+    name: 'Heroic Games',
+    source_label: 'Steam non-Steam shortcut',
+    launcher: { method: 'steam_shortcut', appid: 3200000103, steam_account: '111111' },
+    steam_account: '111111',
+    status: 'ready',
+    status_label: 'Ready to open',
+    status_detail: 'Opens via existing Steam shortcut.',
+    launch_supported: true,
+    notes: [],
+  };
+
+  let importedResponse = () => Promise.resolve({ items: [heroic], target: { key: 'headset:aaa' } });
+  const { f, storeUI } = setup(async (path, body) => {
+    apiCalls.push([path, body]);
+    if (path === '/api/imported' && !body) return importedResponse();
+    if (path === '/api/android' && !body) {
+      return { apps: [{ package: 'org.fc.app', label: 'FC App', vr: false, running: false }], imported: [heroic] };
+    }
+    return { items: [] };
+  });
+  f.context.loadAndroid = () => storeUI.loadAndroid();
+  f.context.loadImported = () => storeUI.loadImported();
+  f.el('andApps').innerHTML = '<div class="sub">Loading…</div>';
+
+  // 1. Direct open #sideloaded loads /api/imported (not /api/android) and renders #importedShortcutsList
+  f.navigate('#sideloaded');
+  await new Promise(r => setImmediate(r));
+  assert.equal(apiCalls.filter(([p]) => p === '/api/imported').length, 1);
+  assert.equal(apiCalls.filter(([p]) => p === '/api/android').length, 0);
+  assert.equal(f.el('importedShortcutsList').hidden, false);
+  assert.match(f.el('importedShortcutsList').innerHTML, /Heroic Games/);
+  // Android tab remains dirty and #andApps placeholder untouched until Apps is visited
+  assert.equal(f.connUI.tabDirty.android, true);
+  assert.equal(f.el('andApps').innerHTML, '<div class="sub">Loading…</div>');
+
+  // 2. Visiting #apps loads /api/android; returning to #sideloaded does NOT trigger a duplicate /api/imported read
+  apiCalls.length = 0;
+  f.navigate('#apps');
+  await new Promise(r => setImmediate(r));
+  assert.equal(apiCalls.filter(([p]) => p === '/api/android').length, 1);
+  assert.equal(f.connUI.tabDirty.android, false);
+  assert.equal(f.connUI.tabDirty.imported, false);
+  assert.match(f.el('andApps').innerHTML, /FC App/);
+  assert.match(f.el('andApps').innerHTML, /Heroic Games/);
+
+  apiCalls.length = 0;
+  f.navigate('#sideloaded');
+  await new Promise(r => setImmediate(r));
+  assert.equal(apiCalls.filter(([p]) => p === '/api/imported').length, 0);
+  assert.equal(f.el('importedShortcutsList').hidden, false);
+  assert.match(f.el('importedShortcutsList').innerHTML, /Heroic Games/);
+
+  // 3. Stale /api/imported response across headset switch is discarded and new headset reloads cleanly
+  const stalePending = deferred();
+  importedResponse = () => stalePending.promise;
+  f.connUI.markTabsDirty();
+  f.connUI.loadActiveTab();
+  // Switch headset while previous /api/imported is still in flight
+  f.shared.devGen++;
+  storeUI.clearOnSwitch();
+  assert.equal(f.el('importedShortcutsList').hidden, true);
+  assert.equal(storeUI.importedApps.length, 0);
+
+  // Resolve stale Headset A response after switch -> must NOT leak into Headset B!
+  stalePending.resolve({ items: [heroic], target: { key: 'headset:aaa' } });
+  await new Promise(r => setImmediate(r));
+  assert.equal(storeUI.importedApps.length, 0);
+  assert.equal(f.el('importedShortcutsList').hidden, true);
+
+  // Now Headset B loads with empty imports, then switch back to Headset A restores Heroic Games
+  importedResponse = () => Promise.resolve({ items: [], target: { key: 'headset:bbb' } });
+  f.connUI.reloadAll();
+  await new Promise(r => setImmediate(r));
+  assert.equal(f.el('importedShortcutsList').hidden, true);
+
+  f.shared.devGen++;
+  storeUI.clearOnSwitch();
+  importedResponse = () => Promise.resolve({ items: [heroic], target: { key: 'headset:aaa' } });
+  f.connUI.reloadAll();
+  await new Promise(r => setImmediate(r));
+  assert.equal(f.el('importedShortcutsList').hidden, false);
+  assert.match(f.el('importedShortcutsList').innerHTML, /Heroic Games/);
+});

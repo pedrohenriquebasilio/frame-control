@@ -166,6 +166,7 @@ function workspaceFixture() {
       searchStore: (...a) => context.searchStore?.(...a),
       loadOwned: () => context.loadOwned(),
       loadAndroid: () => context.loadAndroid(),
+      loadImported: () => context.loadImported?.(),
       loadTitles: () => context.loadTitles(),
       loadRunning: () => context.loadRunning(),
       loadShots: q => context.loadShots(q),

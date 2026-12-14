@@ -279,7 +279,7 @@ print('success')
     }
 
 
-def run_probe_against_headset(hs, *, active_account=None, steam_running=False, extra_accounts=()):
+def run_probe_against_headset(hs, *, active_account=None, steam_running=False, extra_accounts=(), cef_shortcuts=()):
     """Execute the REAL frame_existing._build_probe_script() locally against a synthetic Frame."""
     script = frame_existing._build_probe_script()
     # Patch /etc/machine-id path to the synthetic headset's etc/machine-id
@@ -290,7 +290,7 @@ def run_probe_against_headset(hs, *, active_account=None, steam_running=False, e
             "running": True,
             "active_account": active_account,
             "running_appids": [],
-            "shortcuts": [],
+            "shortcuts": list(cef_shortcuts),
         }
         script = script.replace(
             "cef = _cef_probe()",
@@ -537,7 +537,12 @@ class SyntheticHeadsetDiscoveryAndLifecycleTests(unittest.TestCase):
                 steam_running=current["steam_running"],
             )
 
-        with mock.patch.object(frame_existing, "probe_frame", side_effect=fake_probe):
+        def fake_headset_id():
+            mid = (current["hs"]["etc"] / "machine-id").read_text(encoding="utf-8").strip()
+            return hashlib.sha256(("frame-control-headset:" + mid).encode("utf-8")).hexdigest()[:16]
+
+        with mock.patch.object(frame_existing, "probe_frame", side_effect=fake_probe), \
+             mock.patch.object(frame_existing, "probe_headset_id", side_effect=fake_headset_id):
             # On Headset A, Account 111111: Account 222222's shortcut is skipped as other_account
             scan_a = frame_existing.scan(device_id="dev-a")
             self.assertTrue(any(
@@ -697,6 +702,287 @@ class SyntheticHeadsetDiscoveryAndLifecycleTests(unittest.TestCase):
                 f"Expected {blocked} in skipped as unsupported, got: {report['skipped']}",
             )
 
+    def test_external_devkit_cross_account_ownership_blocks_unsafe_import_and_launch(self):
+        """Finding 2 regression: multi-account Devkit ownership, no dual listing, legacy unscoped save guard, valid same-account launch."""
+        acct2_cfg = self.hs["home"] / ".local/share/Steam/userdata/222222/config"
+        acct2_cfg.mkdir(parents=True)
+        (acct2_cfg / "shortcuts.vdf").write_bytes(build_shortcuts_vdf([]))
+        before = snapshot_tree(self.hs["home"])
+
+        # Case A: Account 222222 is active while account 111111 owns ValveClientBuild
+        probe_acct2 = run_probe_against_headset(self.hs, active_account="222222", steam_running=True)
+        with mock.patch.object(frame_existing, "probe_frame", return_value=probe_acct2):
+            scan_acct2 = frame_existing.scan(device_id="dev-a")
+            self.assertFalse(
+                any(c.get("devkit_id") == "ValveClientBuild" for c in scan_acct2["candidates"]),
+                "Account 111111's Devkit game must not be importable on account 222222",
+            )
+            devkit_skips = [
+                s for s in scan_acct2["skipped"]
+                if "Valve Client Build" in s.get("name", "") or "ValveClientBuild" in s.get("location", "")
+            ]
+            self.assertEqual(len(devkit_skips), 1, f"Expected single skipped entry (no dual listing): {devkit_skips}")
+            self.assertEqual(devkit_skips[0]["status"], "other_account")
+            self.assertIn("111111", devkit_skips[0]["reason"])
+
+        # Case B: Steam closed (ambiguous multi-account state) -> not importable, no dual listing
+        probe_closed = run_probe_against_headset(self.hs, steam_running=False)
+        with mock.patch.object(frame_existing, "probe_frame", return_value=probe_closed):
+            scan_closed = frame_existing.scan(device_id="dev-a")
+            self.assertEqual(scan_closed["steam_account_state"], "ambiguous")
+            self.assertFalse(
+                any(c.get("devkit_id") == "ValveClientBuild" for c in scan_closed["candidates"]),
+                "Devkit game must not be importable under ambiguous Steam account state",
+            )
+            closed_skips = [
+                s for s in scan_closed["skipped"]
+                if "Valve Client Build" in s.get("name", "") or "ValveClientBuild" in s.get("location", "")
+            ]
+            self.assertEqual(len(closed_skips), 1, f"Expected single skipped entry (no dual listing): {closed_skips}")
+            self.assertEqual(closed_skips[0]["status"], "ambiguous")
+
+        # Case C: Legacy unscoped Devkit save (no steam_account / no appid) must be blocked on 222222 & ambiguous state
+        hid = probe_acct2["headset_id"]
+        legacy_id = frame_existing._import_id("devkit", "ValveClientBuild")
+        legacy_record = {
+            "id": legacy_id,
+            "kind": "devkit",
+            "category": "devkit",
+            "name": "Valve Client Build",
+            "source_label": "External Devkit game",
+            "devkit_id": "ValveClientBuild",
+            "launcher": {"method": "devkit", "devkit_id": "ValveClientBuild"},
+            "steam_account": None,
+            "imported_at": 1700000000,
+        }
+        frame_existing._save_store({
+            "version": frame_existing.STORE_VERSION,
+            "targets": {
+                f"headset:{hid}": {
+                    "headset_id": hid,
+                    "device_id": "dev-a",
+                    "updated_at": 1700000000,
+                    "items": [frame_existing._normalize_saved_item(legacy_record)],
+                }
+            },
+        })
+
+        launched = []
+        with mock.patch.object(frame_titles, "launch", side_effect=lambda gid: launched.append(gid) or {"id": gid}):
+            # Legacy unscoped save on wrong account 222222 -> wrong_account & launch rejected
+            rec_wrong = frame_existing.reconcile_items([legacy_record], probe_acct2)[0]
+            self.assertEqual(rec_wrong["status"], "wrong_account")
+            self.assertFalse(rec_wrong["launch_supported"])
+            with mock.patch.object(frame_existing, "probe_frame", return_value=probe_acct2):
+                with self.assertRaises(frame_existing.ConflictError):
+                    frame_existing.launch_imported(legacy_id, device_id="dev-a")
+
+            # Legacy unscoped save under ambiguous Steam state -> account_unconfirmed & launch rejected
+            rec_ambig = frame_existing.reconcile_items([legacy_record], probe_closed)[0]
+            self.assertEqual(rec_ambig["status"], "account_unconfirmed")
+            self.assertFalse(rec_ambig["launch_supported"])
+            with mock.patch.object(frame_existing, "probe_frame", return_value=probe_closed):
+                with self.assertRaises(frame_existing.ConflictError):
+                    frame_existing.launch_imported(legacy_id, device_id="dev-a")
+
+            # Multi-account headset where neither account has a VDF shortcut (registered=True only) -> blocked on 222222
+            probe_no_sc = {
+                "headset_id": hid,
+                "steam_accounts": ["111111", "222222"],
+                "cef": {"running": True, "active_account": "222222", "running_appids": [], "shortcuts": []},
+                "vdf_shortcuts": {"111111": [], "222222": []},
+                "devkit": [{
+                    "id": "ValveClientBuild", "valid_id": True, "reserved": False,
+                    "is_symlink": False, "escapes_home": False, "registered": True, "frame_control": False,
+                }],
+            }
+            rec_unproven = frame_existing.reconcile_items([legacy_record], probe_no_sc)[0]
+            self.assertEqual(rec_unproven["status"], "account_unconfirmed")
+            self.assertFalse(rec_unproven["launch_supported"])
+            with mock.patch.object(frame_existing, "probe_frame", return_value=probe_no_sc):
+                with self.assertRaises(frame_existing.ConflictError):
+                    frame_existing.launch_imported(legacy_id, device_id="dev-a")
+            self.assertEqual(launched, [])
+
+            # Case D (genuine positive): Account 111111 active -> valid same-account import & launch succeeds
+            probe_acct1 = run_probe_against_headset(self.hs, active_account="111111", steam_running=True)
+            with mock.patch.object(frame_existing, "probe_frame", return_value=probe_acct1):
+                # Legacy unscoped save reconciles as ready when active account 111111 owns the live shortcut
+                rec_ok_legacy = frame_existing.reconcile_items([legacy_record], probe_acct1)[0]
+                self.assertEqual(rec_ok_legacy["status"], "ready")
+                self.assertTrue(rec_ok_legacy["launch_supported"])
+
+                # Fresh scan & import on 111111 scopes steam_account='111111' and launches cleanly
+                frame_existing._save_store(frame_existing._empty_store())
+                scan_acct1 = frame_existing.scan(device_id="dev-a")
+                cand1 = next(c for c in scan_acct1["candidates"] if c.get("devkit_id") == "ValveClientBuild")
+                self.assertTrue(cand1["launch_supported"])
+                self.assertEqual(cand1["steam_account"], "111111")
+                self.assertEqual(cand1["launcher"]["steam_account"], "111111")
+                frame_existing.import_selected(scan_acct1["scan_token"], [cand1["id"]], device_id="dev-a")
+                out = frame_existing.launch_imported(cand1["id"], device_id="dev-a")
+                self.assertIn("Valve Client Build", out["message"])
+                self.assertEqual(launched, ["ValveClientBuild"])
+
+        self.assertEqual(before, snapshot_tree(self.hs["home"]))
+
+    def test_cef_vdf_merge_normalizes_checks_without_accepting_mismatched_or_unverified(self):
+        """Finding 3 regression: CEF unquoted exe + empty start_dir merged with VDF quoted exe + filled start_dir."""
+        before = snapshot_tree(self.hs["home"])
+        heroic_path = str(self.hs["heroic"])
+        cef_sc = [{
+            "appid": 3200000103,
+            "name": "Heroic Games",
+            "devkit_gameid": "",
+            "vr": False,
+            "exe": heroic_path,  # unquoted from CEF
+            "start_dir": "",     # empty from CEF; VDF has quoted exe + filled start_dir
+            "launch_options": "",
+            "source": "cef",
+        }]
+        probe = run_probe_against_headset(
+            self.hs, active_account="111111", steam_running=True, cef_shortcuts=cef_sc,
+        )
+        report = frame_existing.analyze_probe(probe, saved_items=(), device_id="dev-a")
+        heroic_cand = next((c for c in report["candidates"] if c["name"] == "Heroic Games"), None)
+        self.assertIsNotNone(heroic_cand, f"Heroic Games wrongly skipped: {report['skipped']}")
+        self.assertTrue(heroic_cand["launch_supported"])
+
+        saved_heroic = [{
+            "id": frame_existing._import_id("shortcut", "111111:3200000103"),
+            "kind": "shortcut",
+            "category": "shortcut",
+            "name": "Heroic Games",
+            "source_label": "Steam non-Steam shortcut",
+            "launcher": {
+                "method": "steam_shortcut",
+                "appid": 3200000103,
+                "game_id": frame_existing._shortcut_game_id(3200000103),
+                "steam_account": "111111",
+            },
+            "steam_account": "111111",
+        }]
+        rec = frame_existing.reconcile_items(saved_heroic, probe)[0]
+        self.assertEqual(rec["status"], "ready")
+        self.assertTrue(rec["launch_supported"])
+
+        # Negative 1: Missing binary on disk must STILL be stale under CEF+VDF merge
+        saved_bytes = self.hs["heroic"].read_bytes()
+        try:
+            self.hs["heroic"].unlink()
+            probe_missing_bin = run_probe_against_headset(
+                self.hs, active_account="111111", steam_running=True, cef_shortcuts=cef_sc,
+            )
+            rep_missing = frame_existing.analyze_probe(probe_missing_bin, saved_items=(), device_id="dev-a")
+            self.assertFalse(any(c["name"] == "Heroic Games" for c in rep_missing["candidates"]))
+            self.assertTrue(any(s["name"] == "Heroic Games" and s["status"] == "stale" for s in rep_missing["skipped"]))
+            rec_missing = frame_existing.reconcile_items(saved_heroic, probe_missing_bin)[0]
+            self.assertEqual(rec_missing["status"], "stale")
+            self.assertFalse(rec_missing["launch_supported"])
+        finally:
+            self.hs["heroic"].write_bytes(saved_bytes)
+            self.hs["heroic"].chmod(0o755)
+
+        # Negative 2: Mismatched CEF exe (missing new path) vs VDF exe (existing old path) must NEVER borrow VDF's valid check
+        cef_mismatch = [{
+            "appid": 3200000103,
+            "name": "Heroic Games",
+            "devkit_gameid": "",
+            "vr": False,
+            "exe": str(self.hs["home"] / "Apps/Heroic/missing-moved.AppImage"),
+            "start_dir": "",
+            "launch_options": "",
+            "source": "cef",
+        }]
+        probe_mismatch = run_probe_against_headset(
+            self.hs, active_account="111111", steam_running=True, cef_shortcuts=cef_mismatch,
+        )
+        rep_mismatch = frame_existing.analyze_probe(probe_mismatch, saved_items=(), device_id="dev-a")
+        self.assertFalse(any(c["name"] == "Heroic Games" for c in rep_mismatch["candidates"]))
+        self.assertTrue(any(s["name"] == "Heroic Games" and s["status"] == "stale" for s in rep_mismatch["skipped"]))
+        rec_mismatch = frame_existing.reconcile_items(saved_heroic, probe_mismatch)[0]
+        self.assertEqual(rec_mismatch["status"], "stale")
+        self.assertFalse(rec_mismatch["launch_supported"])
+
+        # Negative 3: Unverified target (empty shortcut_checks) still fails closed
+        probe_unverified = dict(probe, shortcut_checks={})
+        rec_unverified = frame_existing.reconcile_items(saved_heroic, probe_unverified)[0]
+        self.assertEqual(rec_unverified["status"], "stale")
+        self.assertFalse(rec_unverified["launch_supported"])
+
+        self.assertEqual(before, snapshot_tree(self.hs["home"]))
+
+    def test_headset_b_zero_imports_avoids_full_discovery_and_preserves_reconnect(self):
+        """Finding 4 regression: zero probes on empty store, no full discovery on Headset B, preserves reconnect under new device_id."""
+        hs_b = make_synthetic_headset(Path(self.tmp.name) / "headset-b", machine_id="headset-beta-2222")
+        before_a = snapshot_tree(self.hs["home"])
+        before_b = snapshot_tree(hs_b["home"])
+
+        # Instrument Headset B's flatpak & podman to catch any accidental full discovery
+        b_exec_log = Path(self.tmp.name) / "hs-b-cmds.log"
+        for tool in ("flatpak", "podman"):
+            p = hs_b["bin"] / tool
+            lines = p.read_text(encoding="utf-8").splitlines()
+            p.write_text("\n".join([
+                lines[0],
+                f"import pathlib; pathlib.Path({str(b_exec_log)!r}).open('a').write({tool!r} + '\\n')",
+                *lines[1:],
+            ]) + "\n", encoding="utf-8")
+            p.chmod(0o755)
+
+        current_hs = {"hs": hs_b}
+        ssh_calls = []
+
+        def fake_ssh(cmd, input=None, timeout=120):
+            hs = current_hs["hs"]
+            is_full = bool(input and "_scan_lepton_compat" in input)
+            ssh_calls.append({"hs": hs["etc"].parent.name, "cmd": cmd, "is_full": is_full})
+            script = input or ""
+            if '"/etc/machine-id"' in script:
+                script = script.replace('"/etc/machine-id"', repr(str(hs["etc"] / "machine-id")))
+            if "cef = _cef_probe()" in script:
+                script = script.replace("cef = _cef_probe()", 'cef = {"running": False}')
+            env = {
+                **os.environ,
+                "HOME": str(hs["home"]),
+                "PATH": str(hs["bin"]) + os.pathsep + os.environ.get("PATH", ""),
+            }
+            res = subprocess.run([sys.executable, "-"], input=script, capture_output=True, text=True, env=env, timeout=30)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            return res.stdout
+
+        with mock.patch.object(frame_android, "ssh", side_effect=fake_ssh):
+            # 1. Empty global store -> ZERO SSH calls on Headset B
+            res_empty = frame_existing.list_imported(device_id="dev-b", force_probe=False)
+            self.assertEqual(res_empty["items"], [])
+            self.assertEqual(ssh_calls, [])
+
+            # 2. Save an import on Headset A
+            current_hs["hs"] = self.hs
+            scan_a = frame_existing.scan(device_id="dev-a")
+            heroic_id = next(c["id"] for c in scan_a["candidates"] if c["name"] == "Heroic Games")
+            frame_existing.import_selected(scan_a["scan_token"], [heroic_id], device_id="dev-a")
+
+            # 3. Ordinary list_imported on Headset B (0 saved imports) -> NO full discovery, NO flatpak/podman!
+            ssh_calls.clear()
+            current_hs["hs"] = hs_b
+            res_b = frame_existing.list_imported(device_id="dev-b", force_probe=False)
+            self.assertEqual(res_b["items"], [])
+            full_calls_b = [c for c in ssh_calls if c["is_full"]]
+            self.assertEqual(full_calls_b, [], f"Headset B must not run full discovery: {ssh_calls}")
+            cmds_b = b_exec_log.read_text(encoding="utf-8").splitlines() if b_exec_log.exists() else []
+            self.assertEqual(cmds_b, [], f"Headset B ran external discovery binaries: {cmds_b}")
+
+            # 4. Reconnect physical Headset A under a DIFFERENT device_id -> preserves persisted references!
+            ssh_calls.clear()
+            current_hs["hs"] = self.hs
+            res_a_reconnected = frame_existing.list_imported(device_id="dev-a-renamed", force_probe=False)
+            self.assertEqual([i["id"] for i in res_a_reconnected["items"]], [heroic_id])
+            self.assertEqual(res_a_reconnected["items"][0]["status"], "ready")
+
+        self.assertEqual(before_a, snapshot_tree(self.hs["home"]))
+        self.assertEqual(before_b, snapshot_tree(hs_b["home"]))
+
 
 class CrossPlatformAccountTargetAndPackagingTests(unittest.TestCase):
     """Cross-platform safety, account/target isolation, and multi-platform packaging checks."""
@@ -720,6 +1006,7 @@ class CrossPlatformAccountTargetAndPackagingTests(unittest.TestCase):
 
     def test_remote_probe_compiles_cleanly_on_current_python(self):
         compile(frame_existing.REMOTE_PROBE_BODY, "frame_existing_remote_probe.py", "exec")
+        compile(frame_existing.REMOTE_HEADSET_ID_SCRIPT, "frame_existing_headset_id.py", "exec")
 
     def test_packaging_includes_frame_existing_across_all_platforms(self):
         # Desktop extraResources filter (app/package.json)
@@ -1307,6 +1594,292 @@ sys.exit(p.returncode)
 
                 # Data preservation proof: synthetic headset files & saves are byte-for-byte identical!
                 self.assertEqual(before_tree, snapshot_tree(hs["home"]))
+            finally:
+                if page:
+                    page.close()
+                if chrome:
+                    try:
+                        os.killpg(chrome.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    chrome.wait(timeout=5)
+                    wait_browser_group(chrome.pid)
+                srv.terminate()
+                srv.wait(timeout=10)
+                server_log.close()
+                chrome_log.close()
+
+    def test_sideloaded_direct_open_reload_and_device_switch_in_browser(self):
+        """Finding 1 & 4 browser E2E: direct #sideloaded open, reload, and Frame A <-> B switch without visiting Apps."""
+        with tempfile.TemporaryDirectory(prefix="fc-e2e-sideloaded-") as tmp:
+            tmp_path = Path(tmp)
+            hs_a = make_synthetic_headset(tmp_path / "headset-a", machine_id="headset-browser-a-01")
+            hs_b = make_synthetic_headset(tmp_path / "headset-b", machine_id="headset-browser-b-02")
+            before_a = snapshot_tree(hs_a["home"])
+            before_b = snapshot_tree(hs_b["home"])
+            ssh_log = tmp_path / "ssh-calls.jsonl"
+
+            data_dir = tmp_path / "data"
+            ssh_dir = tmp_path / "ssh_dir"
+            shim_dir = tmp_path / "shim_bin"
+            profile_dir = tmp_path / "chrome-profile"
+            for d in (data_dir, ssh_dir, shim_dir, profile_dir):
+                d.mkdir()
+
+            import threading
+            sockets = []
+            ports = []
+            for _ in range(2):
+                sock = socket.socket()
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sock.bind(("127.0.0.1", 0))
+                sock.listen(16)
+                sockets.append(sock)
+                ports.append(sock.getsockname()[1])
+                self.addCleanup(sock.close)
+
+                def _accept(s=sock):
+                    while True:
+                        try:
+                            conn, _ = s.accept()
+                            conn.close()
+                        except OSError:
+                            return
+
+                threading.Thread(target=_accept, daemon=True).start()
+
+            port_a, port_b = ports
+            (ssh_dir / "config").write_text(
+                "# >>> steam-frame (frame) >>>\n"
+                "Host frame\n"
+                "  HostName 127.0.0.1\n"
+                f"  Port {port_a}\n"
+                "  User steamos\n"
+                "# <<< steam-frame (frame) <<<\n"
+                "# >>> steam-frame (frame-b) >>>\n"
+                "Host frame-b\n"
+                "  HostName 127.0.0.1\n"
+                f"  Port {port_b}\n"
+                "  User steamos\n"
+                "# <<< steam-frame (frame-b) <<<\n",
+                encoding="utf-8",
+            )
+
+            ssh_shim = shim_dir / "ssh"
+            ssh_shim.write_text(f"""#!{sys.executable}
+import json, os, subprocess, sys, time
+args = sys.argv[1:]
+is_master = False
+target_port = None
+i = 0
+while i < len(args):
+    if args[i] == '-O':
+        sys.exit(0)
+    if args[i] == '-p' and i + 1 < len(args):
+        target_port = args[i + 1]
+        i += 2
+        continue
+    if args[i] in ('-o', '-F', '-i', '-l', '-S'):
+        if args[i] == '-o' and i + 1 < len(args) and args[i + 1].lower().startswith('port='):
+            target_port = args[i + 1].split('=', 1)[1]
+        i += 2
+        continue
+    if args[i].startswith('-'):
+        if 'M' in args[i] or 'N' in args[i]:
+            is_master = True
+        i += 1
+        continue
+    break
+host_arg = args[i] if i < len(args) else ''
+cmd_parts = args[i+1:]
+if not cmd_parts:
+    if is_master:
+        try:
+            time.sleep(600)
+        except KeyboardInterrupt:
+            pass
+    sys.exit(0)
+use_b = (target_port == {str(port_b)!r}) or (host_arg == 'frame-b')
+hs_name = 'b' if use_b else 'a'
+hs_home = {str(hs_b["home"])!r} if use_b else {str(hs_a["home"])!r}
+hs_bin = {str(hs_b["bin"])!r} if use_b else {str(hs_a["bin"])!r}
+hs_mid = {str(hs_b["etc"] / "machine-id")!r} if use_b else {str(hs_a["etc"] / "machine-id")!r}
+cmd = ' '.join(cmd_parts) if len(cmd_parts) > 1 else cmd_parts[0]
+stdin_data = sys.stdin.buffer.read() if not sys.stdin.isatty() else b''
+is_full_probe = b'def _scan_lepton_compat():' in stdin_data
+with open({str(ssh_log)!r}, 'a', encoding='utf-8') as lf:
+    lf.write(json.dumps({{"hs": hs_name, "cmd": cmd[:120], "is_full_probe": is_full_probe}}) + '\\n')
+if b'"/etc/machine-id"' in stdin_data:
+    stdin_data = stdin_data.replace(b'"/etc/machine-id"', repr(hs_mid).encode())
+if b'cef = _cef_probe()' in stdin_data:
+    stdin_data = stdin_data.replace(b'cef = _cef_probe()', b'cef = {{"running": False}}')
+env = dict(os.environ)
+env['HOME'] = hs_home
+env['PATH'] = hs_bin + os.pathsep + env.get('PATH', '')
+p = subprocess.run(['bash', '-c', cmd], input=stdin_data, env=env, cwd=hs_home)
+sys.exit(p.returncode)
+""", encoding="utf-8")
+            ssh_shim.chmod(0o755)
+
+            port = _free_port()
+            server_env = {
+                **os.environ,
+                "FRAME_ALIAS": "frame",
+                "FRAME_CONTROL_DATA_DIR": str(data_dir),
+                "FRAME_CONTROL_SSH_DIR": str(ssh_dir),
+                "FRAME_CONTROL_TELEMETRY": "0",
+                "FRAME_COMPAT_DB_URL": "http://127.0.0.1:9",
+                "PYTHONDONTWRITEBYTECODE": "1",
+                "PATH": str(shim_dir) + os.pathsep + os.environ.get("PATH", ""),
+            }
+            server_log = tempfile.TemporaryFile()
+            chrome_log = (tmp_path / "chrome.log").open("w+", encoding="utf-8", errors="replace")
+            srv = subprocess.Popen(
+                [sys.executable, str(ROOT / "ui" / "server.py"), "--port", str(port)],
+                env=server_env,
+                stdout=server_log,
+                stderr=subprocess.STDOUT,
+            )
+            chrome = None
+            page = None
+            try:
+                srv_deadline = time.monotonic() + 15
+                while time.monotonic() < srv_deadline:
+                    if srv.poll() is not None:
+                        server_log.seek(0)
+                        raise RuntimeError("server exited early:\n" + server_log.read().decode(errors="replace"))
+                    try:
+                        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+                        conn.request("GET", "/")
+                        if conn.getresponse().status == 200:
+                            conn.close()
+                            break
+                        conn.close()
+                    except OSError:
+                        pass
+                    time.sleep(0.05)
+
+                # Wait until server connects to frame (Headset A) and import recommended apps via HTTP API
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+                conn.request("POST", "/api/imported", body=json.dumps({"action": "scan"}),
+                             headers={"X-Frame-UI": "1", "Content-Type": "application/json"})
+                r = conn.getresponse()
+                scan_data = json.loads(r.read().decode("utf-8"))
+                conn.close()
+                self.assertEqual(r.status, 200, scan_data)
+                heroic_id = next(c["id"] for c in scan_data["candidates"] if c["name"] == "Heroic Games")
+
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+                conn.request("POST", "/api/imported",
+                             body=json.dumps({"action": "import", "scan_token": scan_data["scan_token"], "ids": [heroic_id]}),
+                             headers={"X-Frame-UI": "1", "Content-Type": "application/json"})
+                r = conn.getresponse()
+                imp_data = json.loads(r.read().decode("utf-8"))
+                conn.close()
+                self.assertEqual(r.status, 200, imp_data)
+
+                # Launch Chrome DIRECTLY on #sideloaded (never visiting #apps!)
+                chrome = subprocess.Popen(
+                    [
+                        BROWSER, "--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
+                        "--disable-background-networking", "--disable-component-extensions-with-background-pages",
+                        "--window-size=1280,900", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
+                        f"--user-data-dir={profile_dir}",
+                        f"http://127.0.0.1:{port}/#sideloaded",
+                    ],
+                    stdout=chrome_log, stderr=chrome_log, start_new_session=True,
+                )
+                ws_url = None
+                cdp_deadline = time.monotonic() + 20
+                while time.monotonic() < cdp_deadline:
+                    try:
+                        active_port = (profile_dir / "DevToolsActivePort").read_text(encoding="utf-8").splitlines()[0]
+                        conn = http.client.HTTPConnection("127.0.0.1", int(active_port), timeout=2)
+                        conn.request("GET", "/json/list")
+                        r = conn.getresponse()
+                        if r.status == 200:
+                            for t in json.loads(r.read()):
+                                if t.get("type") == "page" and t.get("webSocketDebuggerUrl"):
+                                    ws_url = t["webSocketDebuggerUrl"]
+                                    break
+                        conn.close()
+                        if ws_url:
+                            break
+                    except (OSError, IndexError, ValueError):
+                        pass
+                    time.sleep(0.05)
+                self.assertIsNotNone(ws_url, "Chrome CDP target did not appear")
+
+                page = _CdpPage(ws_url)
+                page.call("Page.enable")
+
+                # 1. Direct open #sideloaded shows Heroic Games without visiting #apps
+                page.wait_for(
+                    "document.getElementById('sideloaded')?.hidden === false"
+                    " && document.getElementById('importedShortcutsList')?.hidden === false"
+                    " && document.getElementById('importedShortcutsList')?.textContent?.includes('Heroic Games')"
+                )
+
+                # 2. Full browser reload while staying on #sideloaded preserves Heroic Games!
+                page.call("Page.reload", {"ignoreCache": True})
+                page.wait_for(
+                    "document.getElementById('sideloaded')?.hidden === false"
+                    " && document.getElementById('importedShortcutsList')?.hidden === false"
+                    " && document.getElementById('importedShortcutsList')?.textContent?.includes('Heroic Games')"
+                )
+
+                # 3. Wait for device selector with both headsets, then switch to Headset B while on #sideloaded
+                page.wait_for(
+                    "window.connDevice && [...document.querySelectorAll('#devSel option')].some(o => o.value === window.connDevice)"
+                    " && document.querySelectorAll('#devSel option').length >= 2"
+                )
+                dev_a_id = page.eval(
+                    "([...document.querySelectorAll('#devSel option')].find(o => o.textContent.trim() === 'Steam Frame') || {}).value"
+                )
+                dev_b_id = page.eval(
+                    "([...document.querySelectorAll('#devSel option')].find(o => o.textContent.trim() === 'frame-b') || {}).value"
+                )
+                self.assertTrue(dev_a_id and dev_b_id and dev_a_id != dev_b_id, (dev_a_id, dev_b_id))
+                ssh_log.write_text("", encoding="utf-8")
+                page.eval(f"""(() => {{
+                    const sel = document.getElementById('devSel');
+                    sel.value = {dev_b_id!r};
+                    sel.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                }})()""")
+                page.wait_for(
+                    f"window.connDevice === {dev_b_id!r}"
+                    " && window.frameConnectionUI?.link?.s?.phase === 'connected'"
+                    " && document.getElementById('importedShortcutsList')?.hidden === true"
+                    " && document.querySelector('#titleList') && !document.querySelector('#titleList').textContent.includes('Waiting for')"
+                )
+                time.sleep(0.4)
+                calls_b = [json.loads(l) for l in ssh_log.read_text(encoding="utf-8").splitlines() if l.strip()]
+                full_b = [c for c in calls_b if c["hs"] == "b" and c["is_full_probe"]]
+                self.assertEqual(full_b, [], f"Headset B (0 imports) ran full discovery on switch: {calls_b}")
+
+                # 4. Switch BACK to Headset A while staying on #sideloaded -> Heroic Games reappears!
+                page.wait_for(f"window.frameConnectionUI?.dv?.list?.some(d => d.id === {dev_a_id!r} && !d.active)")
+                page.eval(f"""(() => {{
+                    const sel = document.getElementById('devSel');
+                    sel.value = {dev_a_id!r};
+                    sel.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                }})()""")
+                page.wait_for(
+                    f"window.connDevice === {dev_a_id!r}"
+                    " && window.frameConnectionUI?.link?.s?.phase === 'connected'"
+                    " && document.getElementById('importedShortcutsList')?.hidden === false"
+                    " && document.getElementById('importedShortcutsList')?.textContent?.includes('Heroic Games')"
+                )
+
+                # 5. Now visit #apps -> normal Android apps + imported apps still render cleanly
+                page.eval("location.hash = '#apps'")
+                page.wait_for(
+                    "document.querySelector('#andApps')?.textContent?.includes('FC Managed App')"
+                    " && document.querySelector('#andApps')?.textContent?.includes('Heroic Games')"
+                )
+
+                self.assertEqual(before_a, snapshot_tree(hs_a["home"]))
+                self.assertEqual(before_b, snapshot_tree(hs_b["home"]))
             finally:
                 if page:
                     page.close()

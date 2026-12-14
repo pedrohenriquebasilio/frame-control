@@ -1375,10 +1375,11 @@ def _active_device_id():
 
 def imported_list(query=""):
     refresh = parse_qs(query).get("refresh") == ["1"]
-    if refresh or frame_existing.has_any_saved():
+    dev_id = _active_device_id()
+    if refresh or frame_existing.needs_headset_lookup(device_id=dev_id):
         ensure_master()
     try:
-        return frame_existing.list_imported(device_id=_active_device_id(), force_probe=refresh)
+        return frame_existing.list_imported(device_id=dev_id, force_probe=refresh)
     except frame_existing.ConflictError as e:
         raise Failure(str(e), 409) from e
     except frame_existing.NotFoundError as e:

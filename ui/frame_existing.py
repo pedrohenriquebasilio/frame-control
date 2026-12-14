@@ -298,6 +298,38 @@ def has_any_saved():
         return any(bool(b.get("items")) for b in store["targets"].values())
 
 
+def has_saved_for_device(device_id=None):
+    """True when the local store already associates saved imports with this device_id."""
+    dev_key = target_key_for(device_id=device_id)
+    with _store_lock:
+        store = _load_store()
+        for tkey, bucket in store["targets"].items():
+            if not bucket.get("items"):
+                continue
+            if tkey == dev_key:
+                return True
+            if device_id is not None and bucket.get("device_id") == device_id:
+                return True
+            if device_id is None and bucket.get("device_id") is None:
+                return True
+        return False
+
+
+def has_any_headset_saved():
+    """True when at least one headset-scoped (machine-id) bucket has saved imports."""
+    with _store_lock:
+        store = _load_store()
+        return any(
+            tkey.startswith("headset:") and bool(b.get("items"))
+            for tkey, b in store["targets"].items()
+        )
+
+
+def needs_headset_lookup(device_id=None):
+    """True when listing imports for device_id needs any contact with the Frame."""
+    return has_saved_for_device(device_id=device_id) or has_any_headset_saved()
+
+
 def saved_items_for(headset_id=None, device_id=None):
     """Read persisted reference imports for one target without touching the headset."""
     tkey = target_key_for(headset_id=headset_id, device_id=device_id)
@@ -308,6 +340,17 @@ def saved_items_for(headset_id=None, device_id=None):
 
 
 # ---- Frame-side read-only discovery script ----------------------------------
+
+REMOTE_HEADSET_ID_SCRIPT = (
+    'import hashlib, json\n'
+    'try:\n'
+    '    with open("/etc/machine-id", "r", encoding="utf-8", errors="replace") as f:\n'
+    '        mid = f.read(256).strip()\n'
+    'except OSError:\n'
+    '    mid = ""\n'
+    'hid = hashlib.sha256(("frame-control-headset:" + mid).encode("utf-8")).hexdigest()[:16] if mid else None\n'
+    'print(json.dumps({"headset_id": hid}))\n'
+)
 
 REMOTE_PROBE_BODY = r'''
 import base64, glob, hashlib, json, os, posixpath, re, shlex, shutil, socket, struct, subprocess, urllib.request, zlib
@@ -907,8 +950,10 @@ def _parse_exec_token(raw_exec):
     s = raw_exec.strip()
     if s.startswith('"') and s.endswith('"') and len(s) >= 2:
         inner = s[1:-1].strip()
-        if os.path.exists(inner):
+        if os.path.exists(os.path.expanduser(inner)):
             return inner
+    if os.path.exists(os.path.expanduser(s)):
+        return s
     try:
         tokens = shlex.split(s)
     except ValueError:
@@ -918,6 +963,26 @@ def _parse_exec_token(raw_exec):
             continue
         return tok
     return ""
+
+
+def _normalize_shortcut_exe(raw_exe):
+    s = str(raw_exe or "").strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"' and '"' not in s[1:-1]:
+        s = s[1:-1].strip()
+    return s
+
+
+def _normalize_shortcut_start_dir(raw_start_dir):
+    s = str(raw_start_dir or "").strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"' and '"' not in s[1:-1]:
+        s = s[1:-1].strip()
+    else:
+        s = s.strip('"').strip()
+    return posixpath.normpath(s) if s else ""
+
+
+def _shortcut_check_key(exe, start_dir=""):
+    return f"{_normalize_shortcut_exe(exe)}\x00{_normalize_shortcut_start_dir(start_dir)}"
 
 
 def _inspect_apk_dir(folder):
@@ -1093,8 +1158,8 @@ def _inspect_shortcuts(cef, vdf_by_account):
         all_rows.extend(rows)
     for row in all_rows:
         exe = row.get("exe") or ""
-        sdir = (row.get("start_dir") or "").strip().strip('"')
-        key = f"{exe}\x00{sdir}"
+        sdir = _normalize_shortcut_start_dir(row.get("start_dir"))
+        key = _shortcut_check_key(exe, sdir)
         if key not in inspected:
             inspected[key] = _resolve_exec_check(exe, sdir)
     return inspected
@@ -1135,6 +1200,21 @@ main()
 
 def _build_probe_script():
     return frame_android._apk_parser_script() + "\n" + REMOTE_PROBE_BODY
+
+
+def probe_headset_id(timeout=10):
+    """Cheap read-only lookup of the connected Frame's one-way headset ID (no full discovery)."""
+    raw = frame_android.ssh("python3 -", input=REMOTE_HEADSET_ID_SCRIPT, timeout=timeout)
+    lines = [line for line in raw.splitlines() if line.strip()]
+    if not lines:
+        raise FrameError("Could not identify the connected Frame: empty response")
+    try:
+        data = json.loads(lines[-1])
+    except ValueError as exc:
+        raise FrameError(f"Could not identify the connected Frame: {exc}") from None
+    if not isinstance(data, dict):
+        raise FrameError("Could not identify the connected Frame: unexpected response")
+    return _valid_headset_id(data.get("headset_id"))
 
 
 def probe_frame(timeout=45):
@@ -1218,10 +1298,78 @@ def _shortcut_is_inside(path_val, folder_path, *, home=None, home_aliases=(), re
     return False
 
 
+def _normalize_shortcut_exe(raw_exe):
+    s = str(raw_exe or "").strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"' and '"' not in s[1:-1]:
+        s = s[1:-1].strip()
+    return s
+
+
+def _normalize_shortcut_start_dir(raw_start_dir):
+    s = str(raw_start_dir or "").strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"' and '"' not in s[1:-1]:
+        s = s[1:-1].strip()
+    else:
+        s = s.strip('"').strip()
+    return posixpath.normpath(s) if s else ""
+
+
+def _shortcut_check_key(exe, start_dir=""):
+    return f"{_normalize_shortcut_exe(exe)}\x00{_normalize_shortcut_start_dir(start_dir)}"
+
+
 def _shortcut_check_lookup(shortcut_checks, sc):
+    if not isinstance(shortcut_checks, dict) or not shortcut_checks:
+        return {}
     exe = sc.get("exe") or ""
-    start_dir = (sc.get("start_dir") or "").strip().strip('"')
-    return shortcut_checks.get(f"{exe}\x00{start_dir}", {})
+    raw_start_dir = (sc.get("start_dir") or "").strip().strip('"')
+    norm_key = _shortcut_check_key(exe, sc.get("start_dir"))
+    if norm_key in shortcut_checks and isinstance(shortcut_checks[norm_key], dict):
+        return shortcut_checks[norm_key]
+    raw_key = f"{exe}\x00{raw_start_dir}"
+    if raw_key in shortcut_checks and isinstance(shortcut_checks[raw_key], dict):
+        return shortcut_checks[raw_key]
+    matched = []
+    for k, val in shortcut_checks.items():
+        if not isinstance(k, str) or not isinstance(val, dict):
+            continue
+        k_exe, sep, k_sdir = k.partition("\x00")
+        if sep and _shortcut_check_key(k_exe, k_sdir) == norm_key:
+            matched.append(val)
+    if len(matched) == 1:
+        return matched[0]
+    if len(matched) > 1:
+        sigs = {(bool(v.get("exists")), bool(v.get("escapes_home")), v.get("resolved") or "") for v in matched}
+        if len(sigs) == 1:
+            return matched[0]
+    return {}
+
+
+def _shortcut_matches_devkit(sc, check, d, *, home=None, home_aliases=()):
+    gid = d.get("id")
+    if not isinstance(gid, str) or not gid:
+        return False
+    if sc.get("devkit_gameid") and sc["devkit_gameid"] == gid:
+        return True
+    folder_path = d.get("path")
+    if not folder_path:
+        return False
+    return (
+        _shortcut_is_inside(
+            sc.get("exe"),
+            folder_path,
+            home=home,
+            home_aliases=home_aliases,
+            resolved_path=check.get("resolved") if isinstance(check, dict) else None,
+        )
+        or _shortcut_is_inside(
+            sc.get("start_dir"),
+            folder_path,
+            home=home,
+            home_aliases=home_aliases,
+            resolved_path=check.get("resolved_start_dir") if isinstance(check, dict) else None,
+        )
+    )
 
 
 def _collect_live_shortcuts(probe, active_account, account_state):
@@ -1288,15 +1436,18 @@ def _collect_live_shortcuts(probe, active_account, account_state):
             local_seen.add(appid)
             if is_active:
                 if appid in seen_active:
-                    # Merge missing fields from VDF into CEF (e.g. launch_options or openvr)
+                    # Merge missing fields from VDF into CEF only when exe matches (after normalization) or is empty.
                     prev = seen_active[appid]
+                    prev_exe_norm = _normalize_shortcut_exe(prev["exe"])
+                    new_exe_norm = _normalize_shortcut_exe(exe)
+                    same_or_missing_exe = (not prev_exe_norm) or (not new_exe_norm) or (prev_exe_norm == new_exe_norm)
                     if not prev["exe"] and exe:
                         prev["exe"] = exe
-                    if not prev["start_dir"] and start_dir:
+                    if same_or_missing_exe and not prev["start_dir"] and start_dir:
                         prev["start_dir"] = start_dir
-                    if not prev["launch_options"] and launch_options:
+                    if same_or_missing_exe and not prev["launch_options"] and launch_options:
                         prev["launch_options"] = launch_options
-                    if not prev["devkit_gameid"] and devkit_gameid:
+                    if same_or_missing_exe and not prev["devkit_gameid"] and devkit_gameid:
                         prev["devkit_gameid"] = devkit_gameid
                     prev["vr"] = prev["vr"] or entry["vr"]
                 else:
@@ -1805,6 +1956,32 @@ def analyze_probe(probe, saved_items=(), device_id=None):
         })
 
     # 4. External Devkit games (installed outside Frame Control, e.g. Valve SteamOS Devkit Client)
+    matched_other_devkit_shortcuts = {}  # devkit_id -> [(other_idx, sc, check), ...]
+    claimed_other_shortcut_indices = set()
+    valid_ext_devkits = [
+        d for d in devkit_list
+        if not d.get("frame_control")
+        and d.get("valid_id")
+        and not d.get("reserved")
+        and not d.get("is_symlink")
+        and not d.get("escapes_home")
+    ]
+    valid_ext_devkit_by_id = {d["id"]: d for d in valid_ext_devkits if isinstance(d.get("id"), str)}
+    for idx, sc in enumerate(other_shortcuts):
+        check = get_check(sc)
+        ext_devkit = None
+        if sc["devkit_gameid"] and sc["devkit_gameid"] in valid_ext_devkit_by_id:
+            ext_devkit = valid_ext_devkit_by_id[sc["devkit_gameid"]]
+        else:
+            ext_devkit = next(
+                (d for d in valid_ext_devkits if _shortcut_matches_devkit(
+                    sc, check, d, home=probe_home, home_aliases=home_aliases,
+                )),
+                None,
+            )
+        if ext_devkit:
+            matched_other_devkit_shortcuts.setdefault(ext_devkit["id"], []).append((idx, sc, check))
+
     for d in devkit_list:
         if d.get("frame_control"):
             continue
@@ -1820,6 +1997,9 @@ def analyze_probe(probe, saved_items=(), device_id=None):
             })
             continue
         linked = matched_devkit_shortcuts.get(gid, [])
+        other_linked = matched_other_devkit_shortcuts.get(gid, [])
+        for idx, _, _ in other_linked:
+            claimed_other_shortcut_indices.add(idx)
         if len(linked) > 1:
             skipped.append({
                 "name": d.get("name") or gid,
@@ -1833,20 +2013,92 @@ def analyze_probe(probe, saved_items=(), device_id=None):
         sc = linked[0][0] if linked else None
         if linked and linked[0][1].get("resolved"):
             claimed_resolved_exes.add(linked[0][1]["resolved"])
-        is_registered = bool(sc or d.get("registered"))
-        if is_registered:
-            launcher = {"method": "devkit", "devkit_id": gid}
-            if sc:
-                launcher["appid"] = sc["appid"]
-                launcher["game_id"] = sc["game_id"]
-                if sc["steam_account"]:
-                    launcher["steam_account"] = sc["steam_account"]
+
+        if sc:
+            acct = sc["steam_account"] or active_account
+            launcher = {
+                "method": "devkit",
+                "devkit_id": gid,
+                "appid": sc["appid"],
+                "game_id": sc["game_id"],
+                **({"steam_account": acct} if acct else {}),
+            }
             launch_supported = True
             launch_note = "Safe open via existing Steam Devkit game ID"
+            owner_account = acct
+        elif other_linked:
+            other_accts = sorted({osc["steam_account"] for _, osc, _ in other_linked if osc.get("steam_account")})
+            disp_name = next((osc["name"] for _, osc, _ in other_linked if osc.get("name")), None) or d.get("name") or gid
+            if account_state == "ambiguous" or not active_account or not other_accts:
+                acct_label = f"account #{other_accts[0]}" if len(other_accts) == 1 else "unconfirmed account"
+                skipped.append({
+                    "name": disp_name,
+                    "source_label": f"External Devkit game ({acct_label})",
+                    "category": "devkit",
+                    "status": "ambiguous",
+                    "reason": (
+                        "Multiple Steam accounts exist on this Frame and Steam is not running; start Steam to confirm the active account."
+                        if account_state == "ambiguous" and not steam_running
+                        else "Steam did not confirm the active account; sign in to Steam on the Frame to import this Devkit game."
+                    ),
+                    "location": d.get("display_path") or "",
+                })
+            else:
+                acct_desc = f"account #{other_accts[0]}" if len(other_accts) == 1 else "another Steam account"
+                reason = (
+                    f"Belongs to Steam account #{other_accts[0]}; switch to that Steam account on the Frame to import and open it."
+                    if len(other_accts) == 1
+                    else f"Belongs to Steam accounts {', '.join('#' + a for a in other_accts)}; switch to an owning account on the Frame to import and open it."
+                )
+                skipped.append({
+                    "name": disp_name,
+                    "source_label": f"External Devkit game ({acct_desc})",
+                    "category": "devkit",
+                    "status": "other_account",
+                    "reason": reason,
+                    "location": d.get("display_path") or "",
+                })
+            continue
+        elif d.get("registered"):
+            if account_state == "ambiguous":
+                skipped.append({
+                    "name": d.get("name") or gid,
+                    "source_label": "External Devkit game",
+                    "category": "devkit",
+                    "status": "ambiguous",
+                    "reason": (
+                        "Multiple Steam accounts exist on this Frame and Steam is not running; start Steam to confirm the active account."
+                        if not steam_running
+                        else "Steam did not confirm the active account; sign in to Steam on the Frame to import this Devkit game."
+                    ),
+                    "location": d.get("display_path") or "",
+                })
+                continue
+            if len(steam_accounts) > 1:
+                skipped.append({
+                    "name": d.get("name") or gid,
+                    "source_label": "External Devkit game",
+                    "category": "devkit",
+                    "status": "ambiguous",
+                    "reason": "Multiple Steam accounts exist on this Frame and this Devkit game is not linked to the active Steam account.",
+                    "location": d.get("display_path") or "",
+                })
+                continue
+            if active_account:
+                launcher = {"method": "devkit", "devkit_id": gid, "steam_account": active_account}
+                launch_supported = True
+                launch_note = "Safe open via existing Steam Devkit game ID"
+                owner_account = active_account
+            else:
+                launcher = {"method": "none"}
+                launch_supported = False
+                launch_note = "Reference only — no Steam account confirmed on this Frame"
+                owner_account = None
         else:
             launcher = {"method": "none"}
             launch_supported = False
             launch_note = "Reference only — Devkit folder is not registered with Steam"
+            owner_account = None
         add_candidate({
             "id": _import_id("devkit", gid),
             "kind": "devkit",
@@ -1864,7 +2116,7 @@ def analyze_probe(probe, saved_items=(), device_id=None):
             "launcher": launcher,
             "launch_supported": launch_supported,
             "launch_note": launch_note,
-            "steam_account": sc["steam_account"] if sc else None,
+            "steam_account": owner_account,
             "location": d.get("display_path") or "",
             "recommended": False,
             "already_visible_in": "Games → Sideloaded",
@@ -1986,7 +2238,9 @@ def analyze_probe(probe, saved_items=(), device_id=None):
         })
 
     # 7. Shortcuts belonging to OTHER Steam accounts (or unconfirmed when account_state == ambiguous)
-    for sc in other_shortcuts:
+    for idx, sc in enumerate(other_shortcuts):
+        if idx in claimed_other_shortcut_indices:
+            continue
         check = get_check(sc)
         acct_label = f"account #{sc['steam_account']}" if sc.get("steam_account") else "unconfirmed account"
         if account_state == "ambiguous" or not sc.get("steam_account"):
@@ -2055,6 +2309,34 @@ def reconcile_items(saved_items, probe):
         d["id"]: d for d in (probe.get("devkit") or [])
         if isinstance(d, dict) and d.get("valid_id") and not d.get("reserved") and not d.get("is_symlink") and not d.get("escapes_home")
     }
+    probe_home = probe.get("home") if isinstance(probe.get("home"), str) and probe.get("home") else None
+    home_aliases = tuple(a for a in (probe.get("home_aliases") or []) if isinstance(a, str) and a)
+    active_devkit_shortcuts = {}
+    other_devkit_shortcuts = {}
+    for sc in active_shortcuts:
+        check = _shortcut_check_lookup(shortcut_checks, sc)
+        matched_d = devkit_by_id.get(sc["devkit_gameid"]) if sc.get("devkit_gameid") else None
+        if matched_d is None:
+            matched_d = next(
+                (d for d in devkit_by_id.values() if _shortcut_matches_devkit(
+                    sc, check, d, home=probe_home, home_aliases=home_aliases,
+                )),
+                None,
+            )
+        if matched_d is not None:
+            active_devkit_shortcuts.setdefault(matched_d["id"], []).append((sc, check))
+    for sc in other_shortcuts:
+        check = _shortcut_check_lookup(shortcut_checks, sc)
+        matched_d = devkit_by_id.get(sc["devkit_gameid"]) if sc.get("devkit_gameid") else None
+        if matched_d is None:
+            matched_d = next(
+                (d for d in devkit_by_id.values() if _shortcut_matches_devkit(
+                    sc, check, d, home=probe_home, home_aliases=home_aliases,
+                )),
+                None,
+            )
+        if matched_d is not None:
+            other_devkit_shortcuts.setdefault(matched_d["id"], []).append((sc, check))
     flatpak_ids = {f["id"] for f in (probe.get("flatpaks") or []) if isinstance(f, dict) and f.get("id")}
     unmanaged_folders = {
         u["folder"] for u in (probe.get("unmanaged_android") or [])
@@ -2139,10 +2421,16 @@ def reconcile_items(saved_items, probe):
             did = launcher.get("devkit_id")
             expected_acct = item.get("steam_account") or launcher.get("steam_account")
             d = devkit_by_id.get(did) if did else None
-            if expected_acct and (account_state == "ambiguous" or not active_account):
+            active_matches = active_devkit_shortcuts.get(did, []) if did else []
+            other_matches = other_devkit_shortcuts.get(did, []) if did else []
+            if account_state == "ambiguous" or not active_account:
                 status = "account_unconfirmed"
                 status_label = "Steam account unconfirmed"
-                status_detail = "Active Steam account could not be confirmed on this Frame. Start or sign in to Steam before opening."
+                status_detail = (
+                    "Multiple Steam accounts exist on this Frame and Steam did not confirm the active account. Start or sign in to Steam before opening."
+                    if account_state == "ambiguous" or len(steam_accounts) > 1
+                    else "Active Steam account could not be confirmed on this Frame. Start or sign in to Steam before opening."
+                )
             elif expected_acct and expected_acct != active_account:
                 status = "wrong_account"
                 status_label = "Different Steam account"
@@ -2151,12 +2439,49 @@ def reconcile_items(saved_items, probe):
                 status = "missing"
                 status_label = "Missing on Frame"
                 status_detail = "Original Devkit game folder is no longer present on this Frame."
-            elif not (d.get("registered") or (launcher.get("appid") in active_by_appid)):
+            elif (
+                len(active_matches) > 1
+                or (launcher.get("appid") and (active_account, launcher["appid"]) in dup_appids)
+                or any((active_account, sc["appid"]) in dup_appids for sc, _ in active_matches)
+            ):
+                status = "ambiguous"
+                status_label = "Ambiguous Devkit shortcut"
+                status_detail = "Multiple or duplicate Steam shortcuts match this Devkit game; launch disabled for safety."
+            elif not active_matches and other_matches:
+                other_accts = sorted({sc["steam_account"] for sc, _ in other_matches if sc.get("steam_account")})
+                if other_accts:
+                    status = "wrong_account"
+                    status_label = "Different Steam account"
+                    status_detail = f"This Devkit game belongs to Steam account #{other_accts[0]}, but account #{active_account} is active on the Frame."
+                else:
+                    status = "account_unconfirmed"
+                    status_label = "Steam account unconfirmed"
+                    status_detail = "Could not confirm ownership of this Devkit game for the active Steam account."
+            elif not active_matches and len(steam_accounts) > 1:
+                if expected_acct and launcher.get("appid") in other_by_appid:
+                    other_acct = other_by_appid[launcher["appid"]][0].get("steam_account")
+                    status = "wrong_account"
+                    status_label = "Different Steam account"
+                    status_detail = f"This Devkit game belongs to Steam account #{other_acct}, but account #{active_account} is active on the Frame."
+                elif expected_acct:
+                    status = "stale"
+                    status_label = "Not registered on active account"
+                    status_detail = f"The Devkit game folder exists, but no Steam shortcut for it was found on active account #{active_account}."
+                else:
+                    status = "account_unconfirmed"
+                    status_label = "Steam account unconfirmed"
+                    status_detail = "Multiple Steam accounts exist on this Frame and this Devkit game is not linked to the active Steam account; launch disabled for safety."
+            elif active_matches and active_matches[0][1].get("escapes_home"):
+                status = "unsupported"
+                status_label = "Unsupported launcher"
+                status_detail = "Devkit shortcut launcher resolves outside allowed locations; launch disabled."
+            elif not (active_matches or (len(steam_accounts) == 1 and d.get("registered"))):
                 status = "stale"
                 status_label = "Not registered in Steam"
                 status_detail = "The Devkit game folder exists, but it is no longer registered with Steam."
             else:
-                if launcher.get("appid") in running_appids:
+                matched_appid = active_matches[0][0]["appid"] if active_matches else launcher.get("appid")
+                if matched_appid in running_appids or launcher.get("appid") in running_appids:
                     running = True
                 status = "ready"
                 status_label = "Running" if running else "Ready to open"
@@ -2249,15 +2574,36 @@ def scan(device_id=None):
 
 def list_imported(device_id=None, force_probe=False):
     """Return reconciled reference imports for the active headset target."""
-    if not force_probe and not has_any_saved():
-        tkey = target_key_for(device_id=device_id)
-        return {
-            "target": {"key": tkey, "headset_id": None, "device_id": device_id},
-            "steam_account": None,
-            "steam_account_state": "none",
-            "steam_running": None,
-            "items": [],
-        }
+    if not force_probe:
+        if not has_any_saved():
+            tkey = target_key_for(device_id=device_id)
+            return {
+                "target": {"key": tkey, "headset_id": None, "device_id": device_id},
+                "steam_account": None,
+                "steam_account_state": "none",
+                "steam_running": None,
+                "items": [],
+            }
+        if not has_saved_for_device(device_id=device_id):
+            if not has_any_headset_saved():
+                tkey = target_key_for(device_id=device_id)
+                return {
+                    "target": {"key": tkey, "headset_id": None, "device_id": device_id},
+                    "steam_account": None,
+                    "steam_account_state": "none",
+                    "steam_running": None,
+                    "items": [],
+                }
+            live_hid = probe_headset_id()
+            if not saved_items_for(headset_id=live_hid, device_id=device_id):
+                tkey = target_key_for(headset_id=live_hid, device_id=device_id)
+                return {
+                    "target": {"key": tkey, "headset_id": live_hid, "device_id": device_id},
+                    "steam_account": None,
+                    "steam_account_state": "none",
+                    "steam_running": None,
+                    "items": [],
+                }
     probe = probe_frame()
     headset_id = _valid_headset_id(probe.get("headset_id"))
     tkey = target_key_for(headset_id=headset_id, device_id=device_id)
