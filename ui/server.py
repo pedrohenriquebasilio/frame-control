@@ -3114,7 +3114,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/apk-versions":
                 self.send_json(apk_versions(url.query))
             elif path == "/api/android":
-                with working(self.headers.get("X-Frame-Device")):
+                meant = self.headers.get("X-Frame-Device") if getattr(self, "headers", None) else None
+                with working(meant):
                     ensure_master()
                     apps = frame_android.list_apps()
                     backfill_art(apps=apps)
@@ -3144,7 +3145,8 @@ class Handler(BaseHTTPRequestHandler):
                     payload["imported_error"] = imported_error
                 self.send_json(payload)
             elif path == "/api/imported":
-                with working(self.headers.get("X-Frame-Device")):
+                meant = self.headers.get("X-Frame-Device") if getattr(self, "headers", None) else None
+                with working(meant):
                     self.send_json(imported_list(url.query))
             elif path == "/api/quest":
                 self.send_json(quest_status(url.query))

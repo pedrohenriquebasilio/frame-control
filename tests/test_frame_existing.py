@@ -5,6 +5,8 @@ import sandbox  # noqa: F401  (first: keeps tests off real data and services)
 import base64
 import hashlib
 import http.client
+import importlib.util
+import io
 import json
 import os
 import shutil
@@ -13,6 +15,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -25,6 +28,7 @@ sys.path.insert(0, str(ROOT / "ui"))
 import apk_fixtures  # noqa: E402
 import frame_android  # noqa: E402
 import frame_existing  # noqa: E402
+import frame_headset  # noqa: E402
 import frame_titles  # noqa: E402
 import server  # noqa: E402
 from test_framey_textfield_browser import BROWSER, wait_browser_group  # noqa: E402
@@ -230,6 +234,10 @@ def make_synthetic_headset(root, *, machine_id="synthetic-headset-alpha-0001"):
         p.chmod(0o755)
         return p
 
+    write_bin("python3", f"""
+import os, sys
+os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
+""")
     write_bin("flatpak", """
 import sys
 if sys.argv[1:3] == ['list', '--app']:
@@ -583,6 +591,233 @@ class SyntheticHeadsetDiscoveryAndLifecycleTests(unittest.TestCase):
         self.assertIn("flatpak", kinds)
         self.assertIn("android_unlinked", kinds)
 
+    def test_parent_directory_symlink_escape_is_rejected_as_unsupported(self):
+        escape_parent = self.hs["home"] / "Apps/EscapeDir"
+        os.symlink(str(self.hs["root"] / "outside"), str(escape_parent))
+        orig_vdf = self.hs["acct1_vdf"].read_bytes()
+        try:
+            self.hs["acct1_vdf"].write_bytes(build_shortcuts_vdf([
+                {"appid": 3200000199, "name": "Escaped Script", "exe": f'"{escape_parent}/secret.sh"', "start_dir": f'"{escape_parent}"'},
+            ]))
+            probe = run_probe_against_headset(self.hs)
+            report = frame_existing.analyze_probe(probe, device_id="dev-a")
+            self.assertFalse(any(c["name"] == "Escaped Script" for c in report["candidates"]))
+            self.assertTrue(any(
+                s["name"] == "Escaped Script" and s["status"] == "unsupported"
+                for s in report["skipped"]
+            ))
+        finally:
+            self.hs["acct1_vdf"].write_bytes(orig_vdf)
+            escape_parent.unlink()
+
+
+class CrossPlatformAccountTargetAndPackagingTests(unittest.TestCase):
+    """Cross-platform safety, account/target isolation, and multi-platform packaging checks."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="fc-existing-unit-")
+        self.addCleanup(self.tmp.cleanup)
+        self.data_dir = Path(self.tmp.name) / "data"
+        self.data_dir.mkdir()
+        self.old_data_env = os.environ.get("FRAME_CONTROL_DATA_DIR")
+        os.environ["FRAME_CONTROL_DATA_DIR"] = str(self.data_dir)
+        self.addCleanup(self._restore_env)
+        frame_existing.clear_scans()
+
+    def _restore_env(self):
+        frame_existing.clear_scans()
+        if self.old_data_env is None:
+            os.environ.pop("FRAME_CONTROL_DATA_DIR", None)
+        else:
+            os.environ["FRAME_CONTROL_DATA_DIR"] = self.old_data_env
+
+    def test_remote_probe_compiles_cleanly_on_current_python(self):
+        compile(frame_existing.REMOTE_PROBE_BODY, "frame_existing_remote_probe.py", "exec")
+
+    def test_packaging_includes_frame_existing_across_all_platforms(self):
+        # Desktop extraResources filter (app/package.json)
+        pkg = json.loads((ROOT / "app" / "package.json").read_text(encoding="utf-8"))
+        ui_entry = next(r for r in pkg["build"]["extraResources"] if r.get("from") == "../ui")
+        self.assertIn("*.py", ui_entry["filter"])
+
+        # Desktop afterPack / installer check (app/build/check-resources.js)
+        checker_text = (ROOT / "app" / "build" / "check-resources.js").read_text(encoding="utf-8")
+        self.assertIn('"ui/frame_existing.py"', checker_text)
+        if shutil.which("node"):
+            r = subprocess.run(
+                ["node", "-e", "const cr = require('./app/build/check-resources'); console.log(JSON.stringify(cr.REQUIRED));"],
+                cwd=str(ROOT), capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("ui/frame_existing.py", json.loads(r.stdout))
+
+        # iOS companion bundle (ios/scripts/make_frame_bundle.py)
+        spec = importlib.util.spec_from_file_location(
+            "make_frame_bundle", ROOT / "ios" / "scripts" / "make_frame_bundle.py"
+        )
+        make_frame_bundle = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(make_frame_bundle)
+        ios_bundled = {p.relative_to(ROOT).as_posix() for p in make_frame_bundle.files()}
+        self.assertIn("ui/frame_existing.py", ios_bundled)
+
+        # Headset panel bundle (ui/frame_headset.py)
+        with tarfile.open(fileobj=io.BytesIO(frame_headset.bundle()), mode="r:gz") as archive:
+            self.assertIn("ui/frame_existing.py", set(archive.getnames()))
+
+        # Android companion bundle (android/app/build.gradle)
+        gradle = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
+        self.assertIn("ui/**", gradle)
+
+    def test_cef_running_without_active_account_never_imports_or_launches_shortcuts(self):
+        probe = {
+            "headset_id": "1111222233334444",
+            "steam_accounts": ["111111", "222222"],
+            "cef": {
+                "running": True,
+                "active_account": None,
+                "running_appids": [3200000103],
+                "shortcuts": [
+                    {"appid": 3200000103, "name": "Unattributed CEF App", "exe": '"/home/deck/app.sh"', "start_dir": '"/home/deck"'},
+                ],
+            },
+            "vdf_shortcuts": {
+                "111111": [{"appid": 3200000103, "name": "Account One App", "exe": '"/home/deck/app.sh"', "start_dir": '"/home/deck"'}],
+                "222222": [{"appid": 3200000203, "name": "Account Two App", "exe": '"/home/deck/app2.sh"', "start_dir": '"/home/deck"'}],
+            },
+            "shortcut_checks": {
+                '"/home/deck/app.sh"\x00/home/deck': {"exists": True, "resolved": "/home/deck/app.sh", "escapes_home": False},
+                '"/home/deck/app2.sh"\x00/home/deck': {"exists": True, "resolved": "/home/deck/app2.sh", "escapes_home": False},
+            },
+        }
+        report = frame_existing.analyze_probe(probe, device_id="dev-a")
+        self.assertEqual(report["steam_account_state"], "ambiguous")
+        self.assertEqual(report["candidates"], [])
+        self.assertTrue(any("did not report the active account" in w for w in report["warnings"]))
+        self.assertTrue(all(s["status"] == "ambiguous" for s in report["skipped"]))
+
+        saved = [{
+            "id": frame_existing._import_id("shortcut", "111111:3200000103"),
+            "kind": "shortcut",
+            "category": "shortcut",
+            "name": "Account One App",
+            "source_label": "Steam non-Steam shortcut",
+            "launcher": {"method": "steam_shortcut", "appid": 3200000103, "game_id": frame_existing._shortcut_game_id(3200000103), "steam_account": "111111"},
+            "steam_account": "111111",
+        }]
+        reconciled = frame_existing.reconcile_items(saved, probe)
+        self.assertEqual(reconciled[0]["status"], "account_unconfirmed")
+        self.assertFalse(reconciled[0]["launch_supported"])
+        self.assertFalse(reconciled[0]["running"])
+
+    def test_reconcile_blocks_unconfirmed_account_missing_check_and_wrong_devkit_account(self):
+        # 1. Shortcut with expected_acct when active_account is None (account_state == "none") -> blocked
+        probe_no_acct = {
+            "headset_id": "1111222233334444",
+            "steam_accounts": [],
+            "cef": {
+                "running": True,
+                "active_account": None,
+                "running_appids": [],
+                "shortcuts": [
+                    {"appid": 3200000103, "name": "Heroic", "exe": '"/home/deck/heroic"', "start_dir": '"/home/deck"'},
+                ],
+            },
+            "shortcut_checks": {
+                '"/home/deck/heroic"\x00/home/deck': {"exists": True, "resolved": "/home/deck/heroic", "escapes_home": False},
+            },
+        }
+        saved_sc = [{
+            "id": frame_existing._import_id("shortcut", "111111:3200000103"),
+            "kind": "shortcut",
+            "category": "shortcut",
+            "name": "Heroic",
+            "source_label": "Steam non-Steam shortcut",
+            "launcher": {"method": "steam_shortcut", "appid": 3200000103, "game_id": frame_existing._shortcut_game_id(3200000103), "steam_account": "111111"},
+            "steam_account": "111111",
+        }]
+        rec_no_acct = frame_existing.reconcile_items(saved_sc, probe_no_acct)
+        self.assertEqual(rec_no_acct[0]["status"], "account_unconfirmed")
+        self.assertFalse(rec_no_acct[0]["launch_supported"])
+
+        # 2. Missing shortcut_checks entry must fail closed (stale), NEVER ready
+        probe_missing_check = {
+            "headset_id": "1111222233334444",
+            "steam_accounts": ["111111"],
+            "cef": {"running": True, "active_account": "111111", "running_appids": [], "shortcuts": []},
+            "vdf_shortcuts": {
+                "111111": [{"appid": 3200000103, "name": "Heroic", "exe": '"/home/deck/heroic"', "start_dir": '"/home/deck"'}],
+            },
+            "shortcut_checks": {},
+        }
+        rec_missing = frame_existing.reconcile_items(saved_sc, probe_missing_check)
+        self.assertEqual(rec_missing[0]["status"], "stale")
+        self.assertFalse(rec_missing[0]["launch_supported"])
+
+        # 3. Devkit game bound to account 111111 cannot open when account 222222 is active
+        probe_wrong_devkit = {
+            "headset_id": "1111222233334444",
+            "steam_accounts": ["111111", "222222"],
+            "cef": {"running": True, "active_account": "222222", "running_appids": [3200000105], "shortcuts": []},
+            "devkit": [{"id": "ValveClientBuild", "valid_id": True, "reserved": False, "is_symlink": False, "escapes_home": False, "registered": True, "frame_control": False}],
+        }
+        saved_devkit = [{
+            "id": frame_existing._import_id("devkit", "ValveClientBuild"),
+            "kind": "devkit",
+            "category": "devkit",
+            "name": "Valve Client Build",
+            "source_label": "External Devkit game",
+            "devkit_id": "ValveClientBuild",
+            "launcher": {"method": "devkit", "devkit_id": "ValveClientBuild", "appid": 3200000105, "steam_account": "111111"},
+            "steam_account": "111111",
+        }]
+        rec_devkit = frame_existing.reconcile_items(saved_devkit, probe_wrong_devkit)
+        self.assertEqual(rec_devkit[0]["status"], "wrong_account")
+        self.assertFalse(rec_devkit[0]["launch_supported"])
+        self.assertFalse(rec_devkit[0]["running"])
+
+        # 4. Unregistered Devkit folder is imported as reference-only (launch_supported=False)
+        probe_unreg_devkit = {
+            "headset_id": "1111222233334444",
+            "steam_accounts": ["111111"],
+            "cef": {"running": False},
+            "devkit": [{"id": "LooseFolder", "valid_id": True, "reserved": False, "is_symlink": False, "escapes_home": False, "registered": False, "frame_control": False, "display_path": "~/devkit-game/LooseFolder"}],
+        }
+        report_unreg = frame_existing.analyze_probe(probe_unreg_devkit, device_id="dev-a")
+        loose = next(c for c in report_unreg["candidates"] if c["devkit_id"] == "LooseFolder")
+        self.assertFalse(loose["launch_supported"])
+        self.assertEqual(loose["launcher"]["method"], "none")
+        rec_loose = frame_existing.reconcile_items([loose], probe_unreg_devkit)
+        self.assertEqual(rec_loose[0]["status"], "reference_only")
+
+    def test_uninstalled_flatpak_shortcut_is_skipped_as_stale_and_device_mismatch_rejected(self):
+        probe = {
+            "headset_id": "1111222233334444",
+            "steam_accounts": ["111111"],
+            "cef": {"running": True, "active_account": "111111", "running_appids": [], "shortcuts": []},
+            "vdf_shortcuts": {
+                "111111": [
+                    {"appid": 3200000188, "name": "Removed Flatpak", "exe": '"/usr/bin/flatpak"', "start_dir": '"/usr/bin"', "launch_options": "run org.example.RemovedApp"},
+                    {"appid": 3200000189, "name": "Keep Me", "exe": '"/home/deck/keep.sh"', "start_dir": '"/home/deck"'},
+                ],
+            },
+            "flatpaks": [],
+            "shortcut_checks": {
+                '"/usr/bin/flatpak"\x00/usr/bin': {"exists": True, "resolved": "/usr/bin/flatpak", "escapes_home": False},
+                '"/home/deck/keep.sh"\x00/home/deck': {"exists": True, "resolved": "/home/deck/keep.sh", "escapes_home": False},
+            },
+        }
+        with mock.patch.object(frame_existing, "probe_frame", return_value=probe):
+            scan_res = frame_existing.scan(device_id="dev-a")
+            self.assertFalse(any(c["name"] == "Removed Flatpak" for c in scan_res["candidates"]))
+            self.assertTrue(any(
+                s["name"] == "Removed Flatpak" and s["status"] == "stale"
+                for s in scan_res["skipped"]
+            ))
+            keep_id = next(c["id"] for c in scan_res["candidates"] if c["name"] == "Keep Me")
+            # Switching between named device and None must reject the scan token
+            with self.assertRaises(frame_existing.ConflictError):
+                frame_existing.import_selected(scan_res["scan_token"], [keep_id], device_id=None)
+
 
 class ServerImportedEndpointGuardTests(unittest.TestCase):
     """Input validation and route-switch guards on /api/imported."""
@@ -800,7 +1035,6 @@ sys.exit(p.returncode)
             ssh_shim.chmod(0o755)
 
             port = _free_port()
-            cdp_port = _free_port()
             server_env = {
                 **os.environ,
                 "FRAME_ALIAS": "frame",
@@ -812,6 +1046,7 @@ sys.exit(p.returncode)
                 "PATH": str(shim_dir) + os.pathsep + os.environ.get("PATH", ""),
             }
             server_log = tempfile.TemporaryFile()
+            chrome_log = (tmp_path / "chrome.log").open("w+", encoding="utf-8", errors="replace")
             srv = subprocess.Popen(
                 [sys.executable, str(ROOT / "ui" / "server.py"), "--port", str(port)],
                 env=server_env,
@@ -822,7 +1057,11 @@ sys.exit(p.returncode)
             page = None
             try:
                 # Wait for ui/server.py
-                for _ in range(120):
+                srv_deadline = time.monotonic() + 15
+                while time.monotonic() < srv_deadline:
+                    if srv.poll() is not None:
+                        server_log.seek(0)
+                        raise RuntimeError("server exited early:\n" + server_log.read().decode(errors="replace"))
                     try:
                         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
                         conn.request("GET", "/")
@@ -837,27 +1076,35 @@ sys.exit(p.returncode)
                     server_log.seek(0)
                     raise RuntimeError("server failed to start:\n" + server_log.read().decode(errors="replace"))
 
-                # Launch headless Chrome with CDP
+                # Launch headless Chrome with CDP on an ephemeral port (matches repo browser tests)
                 chrome = subprocess.Popen(
                     [
                         BROWSER,
-                        "--headless=new",
+                        "--headless",
                         "--disable-gpu",
                         "--no-first-run",
+                        "--no-default-browser-check",
                         "--disable-background-networking",
+                        "--disable-component-extensions-with-background-pages",
                         "--window-size=1280,900",
-                        f"--remote-debugging-port={cdp_port}",
+                        "--remote-debugging-address=127.0.0.1",
+                        "--remote-debugging-port=0",
                         f"--user-data-dir={profile_dir}",
                         f"http://127.0.0.1:{port}/#apps",
                     ],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
+                    stdout=chrome_log,
+                    stderr=chrome_log,
                     start_new_session=True,
                 )
                 ws_url = None
-                for _ in range(120):
+                cdp_deadline = time.monotonic() + 20
+                while time.monotonic() < cdp_deadline:
+                    if chrome.poll() is not None:
+                        chrome_log.seek(0)
+                        raise RuntimeError(f"Chrome exited early ({chrome.returncode}):\n" + chrome_log.read()[-4000:])
                     try:
-                        conn = http.client.HTTPConnection("127.0.0.1", cdp_port, timeout=2)
+                        active_port = (profile_dir / "DevToolsActivePort").read_text(encoding="utf-8").splitlines()[0]
+                        conn = http.client.HTTPConnection("127.0.0.1", int(active_port), timeout=2)
                         conn.request("GET", "/json/list")
                         r = conn.getresponse()
                         if r.status == 200:
@@ -869,10 +1116,12 @@ sys.exit(p.returncode)
                         conn.close()
                         if ws_url:
                             break
-                    except OSError:
+                    except (OSError, IndexError, ValueError):
                         pass
                     time.sleep(0.05)
-                self.assertIsNotNone(ws_url, "Chrome CDP target did not appear")
+                if not ws_url:
+                    chrome_log.seek(0)
+                    self.fail("Chrome CDP target did not appear:\n" + chrome_log.read()[-4000:])
 
                 page = _CdpPage(ws_url)
                 page.call("Page.enable")
@@ -984,6 +1233,7 @@ sys.exit(p.returncode)
                 srv.terminate()
                 srv.wait(timeout=10)
                 server_log.close()
+                chrome_log.close()
 
 
 if __name__ == "__main__":

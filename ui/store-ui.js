@@ -1151,6 +1151,7 @@
       if (running) summaryBits.push(`${running} running`);
       if (vr) summaryBits.push(`${vr} VR`);
       if ($("libSummary")) $("libSummary").textContent = summaryBits.join(" · ");
+      if ($("andCount")) $("andCount").textContent = String(total);
       if ($("libFilterLabel")) $("libFilterLabel").textContent = f === "all" ? "Filters" : ({ vr: "VR", flat: "Flat-screen", running: "Running", imported: "Imported" })[f];
       $("libFilters")?.querySelectorAll("[data-lib]").forEach(b => b.setAttribute("aria-pressed", b.dataset.lib === f));
       if ($("andApps")) {
@@ -1765,7 +1766,12 @@
         };
       }
       if ($("existingImportDlg")) {
-        $("existingImportDlg").addEventListener("cancel", () => { existingScan.seq++; existingScan.selected.clear(); });
+        $("existingImportDlg").addEventListener("cancel", () => {
+          existingScan.seq++;
+          existingScan.busy = false;
+          existingScan.importing = false;
+          existingScan.selected.clear();
+        });
       }
 
       if (doc?.body?.addEventListener) {
@@ -1815,7 +1821,7 @@
                 }
               } else if (action === "launch") {
                 await act(`Open ${name}`, () => api("/api/imported", { action: "launch", id }), null);
-                await loadAndroid();
+                if (actionGeneration === shared.devGen) await loadAndroid();
               }
             } finally {
               impBtn.disabled = false;

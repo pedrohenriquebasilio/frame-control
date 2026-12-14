@@ -935,7 +935,9 @@ def _resolve_exec_check(raw_exe, start_dir=""):
     if exists:
         try:
             resolved = os.path.realpath(candidate)
-            escapes = is_link and not _inside_home(candidate) and not resolved.startswith(("/usr/", "/bin/", "/opt/", "/app/"))
+            norm_cand = os.path.normpath(candidate)
+            declared_in_home = norm_cand == HOME or norm_cand.startswith(HOME + os.sep)
+            escapes = (is_link or declared_in_home) and not _inside_home(candidate) and not resolved.startswith(("/usr/", "/bin/", "/opt/", "/app/"))
         except OSError:
             resolved = candidate
     hint = None
@@ -1137,6 +1139,12 @@ def _shortcut_is_inside(path_val, folder_path):
     return norm_p == norm_f or norm_p.startswith(norm_f + "/")
 
 
+def _shortcut_check_lookup(shortcut_checks, sc):
+    exe = sc.get("exe") or ""
+    start_dir = (sc.get("start_dir") or "").strip().strip('"')
+    return shortcut_checks.get(f"{exe}\x00{start_dir}", {})
+
+
 def _collect_live_shortcuts(probe, active_account, account_state):
     """Build normalized per-account shortcut list + duplicate/invalid diagnostics.
 
@@ -1219,17 +1227,16 @@ def _collect_live_shortcuts(probe, active_account, account_state):
                 other_list.append(entry)
 
     if cef.get("running") and isinstance(cef.get("shortcuts"), list):
-        ingest(cef["shortcuts"], active_account, True, "cef")
+        if active_account and account_state != "ambiguous":
+            ingest(cef["shortcuts"], active_account, True, "cef")
+        else:
+            ingest(cef["shortcuts"], None, False, "cef")
 
     for acct, rows in sorted(vdf_map.items()):
         if not isinstance(rows, list):
             continue
-        is_active = bool(active_account and acct == active_account)
-        if account_state == "ambiguous" and not cef.get("running"):
-            # Cannot tell which userdata account is active while Steam is stopped.
-            ingest(rows, acct, False, "vdf")
-        else:
-            ingest(rows, acct, is_active, "vdf")
+        is_active = bool(active_account and acct == active_account and account_state != "ambiguous")
+        ingest(rows, acct, is_active, "vdf")
 
     return active_list, other_list, invalid_list, duplicate_appids
 
@@ -1246,10 +1253,16 @@ def analyze_probe(probe, saved_items=(), device_id=None):
     for acct, err in sorted(vdf_errors.items()):
         warnings.append(f"Could not read Steam shortcuts.vdf for account #{acct}: {err}")
     if account_state == "ambiguous":
-        warnings.append(
-            "Multiple Steam accounts exist on this Frame and Steam is not answering; "
-            "start Steam on the Frame to confirm the active account and import Steam shortcuts."
-        )
+        if steam_running:
+            warnings.append(
+                "Multiple Steam accounts exist on this Frame and Steam did not report the active account; "
+                "sign in to Steam on the Frame to confirm the active account and import Steam shortcuts."
+            )
+        else:
+            warnings.append(
+                "Multiple Steam accounts exist on this Frame and Steam is not answering; "
+                "start Steam on the Frame to confirm the active account and import Steam shortcuts."
+            )
 
     managed_android = [m for m in (probe.get("managed_android") or []) if isinstance(m, dict)]
     unmanaged_android = [u for u in (probe.get("unmanaged_android") or []) if isinstance(u, dict)]
@@ -1289,7 +1302,7 @@ def analyze_probe(probe, saved_items=(), device_id=None):
     unmanaged_by_folder = {u["folder"]: u for u in unmanaged_android if isinstance(u.get("folder"), str)}
 
     def get_check(sc):
-        return shortcut_checks.get(f"{sc['exe']}\x00{sc['start_dir'].strip().strip('\"')}", {})
+        return _shortcut_check_lookup(shortcut_checks, sc)
 
     # First pass: detect FC-managed shortcuts and group external shortcuts by target
     remaining_active_shortcuts = []
@@ -1384,8 +1397,18 @@ def analyze_probe(probe, saved_items=(), device_id=None):
 
         # Flatpak-backed Steam shortcut?
         fp_id = _extract_flatpak_id_from_shortcut(sc["exe"], sc["launch_options"])
-        if fp_id and fp_id in flatpak_by_id:
-            matched_flatpak_shortcuts.setdefault(fp_id, []).append((sc, check))
+        if fp_id:
+            if fp_id in flatpak_by_id:
+                matched_flatpak_shortcuts.setdefault(fp_id, []).append((sc, check))
+            else:
+                skipped.append({
+                    "name": sc["name"],
+                    "source_label": "Steam shortcut",
+                    "category": "flatpak",
+                    "status": "stale",
+                    "reason": f"Steam shortcut invokes Flatpak {fp_id}, which is not installed on this Frame.",
+                    "location": fp_id,
+                })
             continue
 
         remaining_active_shortcuts.append((sc, check))
@@ -1711,12 +1734,20 @@ def analyze_probe(probe, saved_items=(), device_id=None):
         sc = linked[0][0] if linked else None
         if linked and linked[0][1].get("resolved"):
             claimed_resolved_exes.add(linked[0][1]["resolved"])
-        launcher = {"method": "devkit", "devkit_id": gid}
-        if sc:
-            launcher["appid"] = sc["appid"]
-            launcher["game_id"] = sc["game_id"]
-            if sc["steam_account"]:
-                launcher["steam_account"] = sc["steam_account"]
+        is_registered = bool(sc or d.get("registered"))
+        if is_registered:
+            launcher = {"method": "devkit", "devkit_id": gid}
+            if sc:
+                launcher["appid"] = sc["appid"]
+                launcher["game_id"] = sc["game_id"]
+                if sc["steam_account"]:
+                    launcher["steam_account"] = sc["steam_account"]
+            launch_supported = True
+            launch_note = "Safe open via existing Steam Devkit game ID"
+        else:
+            launcher = {"method": "none"}
+            launch_supported = False
+            launch_note = "Reference only — Devkit folder is not registered with Steam"
         add_candidate({
             "id": _import_id("devkit", gid),
             "kind": "devkit",
@@ -1732,8 +1763,8 @@ def analyze_probe(probe, saved_items=(), device_id=None):
             "version": "",
             "vr": bool(sc["vr"]) if sc else None,
             "launcher": launcher,
-            "launch_supported": True,
-            "launch_note": "Safe open via existing Steam Devkit game ID",
+            "launch_supported": launch_supported,
+            "launch_note": launch_note,
             "steam_account": sc["steam_account"] if sc else None,
             "location": d.get("display_path") or "",
             "recommended": False,
@@ -1858,13 +1889,18 @@ def analyze_probe(probe, saved_items=(), device_id=None):
     # 7. Shortcuts belonging to OTHER Steam accounts (or unconfirmed when account_state == ambiguous)
     for sc in other_shortcuts:
         check = get_check(sc)
-        if account_state == "ambiguous":
+        acct_label = f"account #{sc['steam_account']}" if sc.get("steam_account") else "unconfirmed account"
+        if account_state == "ambiguous" or not sc.get("steam_account"):
             skipped.append({
                 "name": sc["name"],
-                "source_label": f"Steam shortcut (account #{sc['steam_account']})",
+                "source_label": f"Steam shortcut ({acct_label})",
                 "category": "shortcut",
                 "status": "ambiguous",
-                "reason": "Multiple Steam accounts exist on this Frame and Steam is not running; start Steam to confirm the active account.",
+                "reason": (
+                    "Multiple Steam accounts exist on this Frame and Steam is not running; start Steam to confirm the active account."
+                    if account_state == "ambiguous" and not steam_running
+                    else "Steam did not confirm the active account; sign in to Steam on the Frame to import Steam shortcuts."
+                ),
                 "location": check.get("display_resolved") or "",
             })
         else:
@@ -1904,7 +1940,7 @@ def analyze_probe(probe, saved_items=(), device_id=None):
 
 def reconcile_items(saved_items, probe):
     """Attach live status and safe-open eligibility to persisted reference imports."""
-    active_account, account_state, _, steam_running = _determine_steam_account(probe)
+    active_account, account_state, steam_accounts, steam_running = _determine_steam_account(probe)
     cef = probe.get("cef") if isinstance(probe.get("cef"), dict) else {}
     running_appids = set(cef.get("running_appids") or [])
     running_containers = set(probe.get("running_containers") or [])
@@ -1916,8 +1952,8 @@ def reconcile_items(saved_items, probe):
     for s in other_shortcuts:
         other_by_appid.setdefault(s["appid"], []).append(s)
 
-    devkit_ids = {
-        d["id"] for d in (probe.get("devkit") or [])
+    devkit_by_id = {
+        d["id"]: d for d in (probe.get("devkit") or [])
         if isinstance(d, dict) and d.get("valid_id") and not d.get("reserved") and not d.get("is_symlink") and not d.get("escapes_home")
     }
     flatpak_ids = {f["id"] for f in (probe.get("flatpaks") or []) if isinstance(f, dict) and f.get("id")}
@@ -1950,15 +1986,15 @@ def reconcile_items(saved_items, probe):
         if method == "steam_shortcut":
             appid = launcher.get("appid")
             expected_acct = item.get("steam_account") or launcher.get("steam_account")
-            if appid in running_appids:
-                running = True
-            if item.get("compat_id") and f"lepton-steamlaunch-{item['compat_id']}" in running_containers:
-                running = True
-            if account_state == "ambiguous":
+            if account_state == "ambiguous" or not active_account or (not expected_acct and len(steam_accounts) > 1):
                 status = "account_unconfirmed"
                 status_label = "Steam account unconfirmed"
-                status_detail = "Multiple Steam accounts exist on this Frame and Steam is not running. Start Steam to confirm the active account."
-            elif expected_acct and active_account and expected_acct != active_account:
+                status_detail = (
+                    "Multiple Steam accounts exist on this Frame and Steam did not confirm the active account. Start or sign in to Steam to confirm the active account."
+                    if account_state == "ambiguous" or len(steam_accounts) > 1
+                    else "Active Steam account could not be confirmed on this Frame. Sign in to Steam before opening."
+                )
+            elif expected_acct and expected_acct != active_account:
                 status = "wrong_account"
                 status_label = "Different Steam account"
                 status_detail = f"This shortcut belongs to Steam account #{expected_acct}, but account #{active_account} is active on the Frame."
@@ -1968,7 +2004,7 @@ def reconcile_items(saved_items, probe):
                 status_detail = f"Duplicate Steam shortcut ID ({appid}) detected; launch disabled for safety."
             elif appid in active_by_appid:
                 sc = active_by_appid[appid]
-                check = shortcut_checks.get(f"{sc['exe']}\x00{sc['start_dir'].strip().strip('\"')}", {})
+                check = _shortcut_check_lookup(shortcut_checks, sc)
                 if check.get("escapes_home"):
                     status = "unsupported"
                     status_label = "Unsupported launcher"
@@ -1977,11 +2013,15 @@ def reconcile_items(saved_items, probe):
                     status = "missing"
                     status_label = "Missing on Frame"
                     status_detail = "Flatpak app is no longer installed on this Frame. Refresh or remove this reference."
-                elif check and not check.get("exists", False):
+                elif not check.get("exists", False):
                     status = "stale"
                     status_label = "Target missing"
                     status_detail = "The Steam shortcut still exists, but its target launcher file is missing on the Frame."
                 else:
+                    if appid in running_appids:
+                        running = True
+                    if item.get("compat_id") and f"lepton-steamlaunch-{item['compat_id']}" in running_containers:
+                        running = True
                     status = "ready"
                     status_label = "Running" if running else "Ready to open"
                     status_detail = "Opens via existing Steam shortcut without altering files."
@@ -1998,17 +2038,31 @@ def reconcile_items(saved_items, probe):
 
         elif method == "devkit":
             did = launcher.get("devkit_id")
-            if launcher.get("appid") in running_appids:
-                running = True
-            if did and did in devkit_ids:
+            expected_acct = item.get("steam_account") or launcher.get("steam_account")
+            d = devkit_by_id.get(did) if did else None
+            if expected_acct and (account_state == "ambiguous" or not active_account):
+                status = "account_unconfirmed"
+                status_label = "Steam account unconfirmed"
+                status_detail = "Active Steam account could not be confirmed on this Frame. Start or sign in to Steam before opening."
+            elif expected_acct and expected_acct != active_account:
+                status = "wrong_account"
+                status_label = "Different Steam account"
+                status_detail = f"This Devkit game belongs to Steam account #{expected_acct}, but account #{active_account} is active on the Frame."
+            elif not d:
+                status = "missing"
+                status_label = "Missing on Frame"
+                status_detail = "Original Devkit game folder is no longer present on this Frame."
+            elif not (d.get("registered") or (launcher.get("appid") in active_by_appid)):
+                status = "stale"
+                status_label = "Not registered in Steam"
+                status_detail = "The Devkit game folder exists, but it is no longer registered with Steam."
+            else:
+                if launcher.get("appid") in running_appids:
+                    running = True
                 status = "ready"
                 status_label = "Running" if running else "Ready to open"
                 status_detail = "Opens via existing Steam Devkit game ID."
                 launch_supported = True
-            else:
-                status = "missing"
-                status_label = "Missing on Frame"
-                status_detail = "Original Devkit game folder is no longer present on this Frame."
 
         else:
             kind = item.get("kind")
@@ -2022,6 +2076,8 @@ def reconcile_items(saved_items, probe):
                     present = True
             elif kind == "android_lepton":
                 present = (item.get("compat_id") or "", item.get("package")) in lepton_keys
+            elif kind == "devkit":
+                present = bool(item.get("devkit_id") in devkit_by_id)
             elif kind == "flatpak":
                 present = bool(item.get("flatpak_id") in flatpak_ids)
             elif kind == "native_desktop":
@@ -2085,6 +2141,7 @@ def scan(device_id=None):
             "headset_id": headset_id,
             "device_id": device_id,
             "steam_account": report["steam_account"],
+            "steam_account_state": report["steam_account_state"],
             "candidates": {c["id"]: c for c in report["candidates"]},
             "probe": probe,
         }
@@ -2132,7 +2189,7 @@ def import_selected(scan_token, ids, device_id=None):
         entry = _scans.get(scan_token)
     if not entry:
         raise ConflictError("That scan expired or belongs to another session. Scan this Frame again.")
-    if device_id and entry.get("device_id") and device_id != entry["device_id"]:
+    if (device_id or None) != (entry.get("device_id") or None):
         raise ConflictError("Switched headsets since scanning. Scan this Frame again before importing.")
 
     # Verify live headset target, Steam account, and candidate validity still match before writing local refs.
@@ -2141,8 +2198,11 @@ def import_selected(scan_token, ids, device_id=None):
     live_tkey = target_key_for(headset_id=live_hid, device_id=device_id)
     if live_tkey != entry["target_key"]:
         raise ConflictError("Connected Frame changed since scanning. Scan this Frame again before importing.")
-    live_account, _, _, _ = _determine_steam_account(probe)
-    if entry["steam_account"] != live_account:
+    live_account, live_account_state, _, _ = _determine_steam_account(probe)
+    if (
+        entry["steam_account"] != live_account
+        or (entry.get("steam_account_state") == "ambiguous") != (live_account_state == "ambiguous")
+    ):
         raise ConflictError("Active Steam account changed since scanning. Scan again before importing.")
 
     now = int(time.time())
