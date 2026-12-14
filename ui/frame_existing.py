@@ -884,6 +884,115 @@ def _scan_lepton_compat():
     return found
 
 
+def _check_devkit_target(game_dir, raw_target):
+    if not isinstance(raw_target, str) or not raw_target.strip():
+        return {
+            "token": "",
+            "exists": False,
+            "resolved": "",
+            "display_resolved": "",
+            "is_symlink": False,
+            "escapes_home": False,
+        }
+    if any(ord(c) < 32 or ord(c) == 127 for c in raw_target):
+        return {
+            "token": "",
+            "exists": False,
+            "resolved": "",
+            "display_resolved": "",
+            "is_symlink": False,
+            "escapes_home": False,
+        }
+    s = raw_target.strip()
+
+    def to_candidate(tok):
+        expanded = os.path.expanduser(tok)
+        return expanded if os.path.isabs(expanded) else os.path.join(game_dir, expanded)
+
+    token = ""
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"' and '"' not in s[1:-1]:
+        inner = s[1:-1].strip()
+        for opt in (inner, inner.replace("\\", "/")):
+            if opt:
+                try:
+                    if os.path.isfile(to_candidate(opt)):
+                        token = opt
+                        break
+                except (OSError, ValueError):
+                    pass
+        if not token:
+            token = inner.replace("\\", "/") if "\\" in inner and "/" not in inner else inner
+    else:
+        for opt in (s, s.replace("\\", "/")):
+            if opt:
+                try:
+                    if os.path.isfile(to_candidate(opt)):
+                        token = opt
+                        break
+                except (OSError, ValueError):
+                    pass
+        if not token:
+            if not any(ch.isspace() for ch in s) and '"' not in s and "'" not in s:
+                token = s.replace("\\", "/") if "\\" in s and "/" not in s else s
+            else:
+                try:
+                    tokens = shlex.split(s)
+                except ValueError:
+                    tokens = s.split()
+                for idx, tok in enumerate(tokens):
+                    if idx + 1 < len(tokens) and "=" in tok and not tok.startswith(("/", ".", "~")):
+                        continue
+                    token = tok
+                    break
+    if token and "\\" in token and "/" not in token:
+        try:
+            if not os.path.isfile(to_candidate(token)) and os.path.isfile(to_candidate(token.replace("\\", "/"))):
+                token = token.replace("\\", "/")
+        except (OSError, ValueError):
+            pass
+    if not token:
+        return {
+            "token": "",
+            "exists": False,
+            "resolved": "",
+            "display_resolved": "",
+            "is_symlink": False,
+            "escapes_home": False,
+        }
+    candidate = to_candidate(token)
+    try:
+        is_link = os.path.islink(candidate)
+        exists = os.path.isfile(candidate)
+    except (OSError, ValueError):
+        return {
+            "token": token,
+            "exists": False,
+            "resolved": "",
+            "display_resolved": "",
+            "is_symlink": False,
+            "escapes_home": False,
+        }
+    resolved = ""
+    escapes = False
+    if exists:
+        try:
+            resolved = os.path.realpath(candidate)
+            escapes = (
+                not _inside_home(candidate)
+                and not resolved.startswith(("/usr/", "/bin/", "/opt/", "/app/"))
+            )
+        except OSError:
+            resolved = candidate
+    return {
+        "token": token,
+        "exists": exists,
+        "resolved": resolved,
+        "display_resolved": _display_path(resolved) if resolved else _display_path(candidate),
+        "is_symlink": is_link,
+        "escapes_home": escapes,
+    }
+
+
 def _scan_devkit():
     out = []
     if not os.path.isdir(DEVKIT_DIR) or os.path.islink(DEVKIT_DIR):
@@ -917,6 +1026,12 @@ def _scan_devkit():
                             argv = val if isinstance(val, list) else None
                     except ValueError:
                         pass
+        target_str = ""
+        if isinstance(meta, dict) and isinstance(meta.get("target"), str):
+            target_str = meta["target"]
+        elif isinstance(argv, list) and argv and isinstance(argv[0], str):
+            target_str = argv[0]
+        target_check = _check_devkit_target(full, target_str) if (valid_id and not reserved and not escapes) else None
         out.append({
             "id": d,
             "path": full,
@@ -930,7 +1045,11 @@ def _scan_devkit():
             "name": str((meta or {}).get("name") or d),
             "registered": isinstance(settings, dict),
             "runtime": str((settings or {}).get("compat_tool") or ""),
-            "target": str((meta or {}).get("target") or (argv[0] if argv else "")),
+            "target": target_str,
+            "target_exists": bool(target_check["exists"]) if target_check else False,
+            "target_escapes_home": bool(target_check["escapes_home"]) if target_check else False,
+            "target_resolved": target_check["resolved"] if target_check else "",
+            "target_display": target_check["display_resolved"] if target_check else "",
         })
     return out
 
@@ -1343,6 +1462,40 @@ def _shortcut_check_lookup(shortcut_checks, sc):
         if len(sigs) == 1:
             return matched[0]
     return {}
+
+
+def _devkit_target_validation(d, sc_check=None):
+    """Validate that a launchable Devkit entry has an allowed, verified target executable.
+
+    Returns (state, reason) where state is "ok", "unsupported", or "stale".
+    """
+    has_sc = sc_check is not None
+    sc_dict = sc_check if isinstance(sc_check, dict) else {}
+    if sc_dict.get("escapes_home") or d.get("target_escapes_home"):
+        return "unsupported", "Devkit launcher or target resolves outside allowed locations; launch disabled."
+
+    raw_target = d.get("target")
+    has_devkit_target = isinstance(raw_target, str) and bool(raw_target.strip())
+    devkit_target_exists = d.get("target_exists") is True
+    devkit_target_missing = d.get("target_exists") is False
+
+    if has_sc:
+        if not sc_dict.get("exists", False):
+            if "exists" in sc_dict:
+                return "stale", "The Steam shortcut still exists, but its target launcher file is missing on the Frame."
+            return "stale", "The Devkit Steam shortcut target could not be verified on the Frame."
+        if has_devkit_target and not devkit_target_exists:
+            if devkit_target_missing:
+                return "stale", "The Devkit game folder exists, but its target executable is missing on the Frame."
+            return "stale", "The Devkit game folder exists, but its target executable could not be verified on the Frame."
+        return "ok", ""
+
+    # No matched active Steam shortcut: must verify target via Devkit metadata (-argv.json).
+    if has_devkit_target and devkit_target_exists:
+        return "ok", ""
+    if has_devkit_target and devkit_target_missing:
+        return "stale", "The Devkit game folder exists, but its target executable is missing on the Frame."
+    return "stale", "The Devkit game folder exists, but its target executable could not be verified on the Frame."
 
 
 def _shortcut_matches_devkit(sc, check, d, *, home=None, home_aliases=()):
@@ -2015,6 +2168,18 @@ def analyze_probe(probe, saved_items=(), device_id=None):
             claimed_resolved_exes.add(linked[0][1]["resolved"])
 
         if sc:
+            sc_check = linked[0][1]
+            target_state, target_reason = _devkit_target_validation(d, sc_check=sc_check)
+            if target_state != "ok":
+                skipped.append({
+                    "name": (sc["name"] if sc.get("name") else None) or d.get("name") or gid,
+                    "source_label": "External Devkit game",
+                    "category": "devkit",
+                    "status": target_state,
+                    "reason": target_reason,
+                    "location": d.get("display_path") or "",
+                })
+                continue
             acct = sc["steam_account"] or active_account
             launcher = {
                 "method": "devkit",
@@ -2084,17 +2249,68 @@ def analyze_probe(probe, saved_items=(), device_id=None):
                     "location": d.get("display_path") or "",
                 })
                 continue
+            if d.get("target_escapes_home"):
+                skipped.append({
+                    "name": d.get("name") or gid,
+                    "source_label": "External Devkit game",
+                    "category": "devkit",
+                    "status": "unsupported",
+                    "reason": "Devkit launcher or target resolves outside allowed locations; launch disabled.",
+                    "location": d.get("display_path") or "",
+                })
+                continue
             if active_account:
+                target_state, target_reason = _devkit_target_validation(d, sc_check=None)
+                if target_state != "ok":
+                    skipped.append({
+                        "name": d.get("name") or gid,
+                        "source_label": "External Devkit game",
+                        "category": "devkit",
+                        "status": target_state,
+                        "reason": target_reason,
+                        "location": d.get("display_path") or "",
+                    })
+                    continue
                 launcher = {"method": "devkit", "devkit_id": gid, "steam_account": active_account}
                 launch_supported = True
                 launch_note = "Safe open via existing Steam Devkit game ID"
                 owner_account = active_account
             else:
+                if isinstance(d.get("target"), str) and d["target"].strip() and d.get("target_exists") is False:
+                    skipped.append({
+                        "name": d.get("name") or gid,
+                        "source_label": "External Devkit game",
+                        "category": "devkit",
+                        "status": "stale",
+                        "reason": "The Devkit game folder exists, but its target executable is missing on the Frame.",
+                        "location": d.get("display_path") or "",
+                    })
+                    continue
                 launcher = {"method": "none"}
                 launch_supported = False
                 launch_note = "Reference only — no Steam account confirmed on this Frame"
                 owner_account = None
         else:
+            if d.get("target_escapes_home"):
+                skipped.append({
+                    "name": d.get("name") or gid,
+                    "source_label": "External Devkit game",
+                    "category": "devkit",
+                    "status": "unsupported",
+                    "reason": "Devkit launcher or target resolves outside allowed locations; launch disabled.",
+                    "location": d.get("display_path") or "",
+                })
+                continue
+            if isinstance(d.get("target"), str) and d["target"].strip() and d.get("target_exists") is False:
+                skipped.append({
+                    "name": d.get("name") or gid,
+                    "source_label": "External Devkit game",
+                    "category": "devkit",
+                    "status": "stale",
+                    "reason": "The Devkit game folder exists, but its target executable is missing on the Frame.",
+                    "location": d.get("display_path") or "",
+                })
+                continue
             launcher = {"method": "none"}
             launch_supported = False
             launch_note = "Reference only — Devkit folder is not registered with Steam"
@@ -2471,22 +2687,33 @@ def reconcile_items(saved_items, probe):
                     status = "account_unconfirmed"
                     status_label = "Steam account unconfirmed"
                     status_detail = "Multiple Steam accounts exist on this Frame and this Devkit game is not linked to the active Steam account; launch disabled for safety."
-            elif active_matches and active_matches[0][1].get("escapes_home"):
+            elif (active_matches and active_matches[0][1].get("escapes_home")) or d.get("target_escapes_home"):
                 status = "unsupported"
                 status_label = "Unsupported launcher"
-                status_detail = "Devkit shortcut launcher resolves outside allowed locations; launch disabled."
+                status_detail = "Devkit launcher or target resolves outside allowed locations; launch disabled."
             elif not (active_matches or (len(steam_accounts) == 1 and d.get("registered"))):
                 status = "stale"
                 status_label = "Not registered in Steam"
                 status_detail = "The Devkit game folder exists, but it is no longer registered with Steam."
             else:
-                matched_appid = active_matches[0][0]["appid"] if active_matches else launcher.get("appid")
-                if matched_appid in running_appids or launcher.get("appid") in running_appids:
-                    running = True
-                status = "ready"
-                status_label = "Running" if running else "Ready to open"
-                status_detail = "Opens via existing Steam Devkit game ID."
-                launch_supported = True
+                sc_check = active_matches[0][1] if active_matches else None
+                target_state, target_reason = _devkit_target_validation(d, sc_check=sc_check)
+                if target_state == "unsupported":
+                    status = "unsupported"
+                    status_label = "Unsupported launcher"
+                    status_detail = target_reason
+                elif target_state == "stale":
+                    status = "stale"
+                    status_label = "Target missing"
+                    status_detail = target_reason
+                else:
+                    matched_appid = active_matches[0][0]["appid"] if active_matches else launcher.get("appid")
+                    if matched_appid in running_appids or launcher.get("appid") in running_appids:
+                        running = True
+                    status = "ready"
+                    status_label = "Running" if running else "Ready to open"
+                    status_detail = "Opens via existing Steam Devkit game ID."
+                    launch_supported = True
 
         else:
             kind = item.get("kind")
@@ -2501,7 +2728,17 @@ def reconcile_items(saved_items, probe):
             elif kind == "android_lepton":
                 present = (item.get("compat_id") or "", item.get("package")) in lepton_keys
             elif kind == "devkit":
-                present = bool(item.get("devkit_id") in devkit_by_id)
+                d = devkit_by_id.get(item.get("devkit_id"))
+                if d:
+                    present = True
+                    if d.get("target_escapes_home"):
+                        status = "unsupported"
+                        status_label = "Unsupported launcher"
+                        status_detail = "Devkit launcher or target resolves outside allowed locations; launch disabled."
+                    elif isinstance(d.get("target"), str) and d["target"].strip() and d.get("target_exists") is False:
+                        status = "stale"
+                        status_label = "Target missing"
+                        status_detail = "The Devkit game folder exists, but its target executable is missing on the Frame."
             elif kind == "flatpak":
                 present = bool(item.get("flatpak_id") in flatpak_ids)
             elif kind == "native_desktop":

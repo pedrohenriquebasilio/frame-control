@@ -826,6 +826,167 @@ class SyntheticHeadsetDiscoveryAndLifecycleTests(unittest.TestCase):
 
         self.assertEqual(before, snapshot_tree(self.hs["home"]))
 
+    def test_devkit_target_validation_blocks_missing_and_unverifiable_and_preserves_valid_launch(self):
+        """Regression & positives: Devkit target validation across probe, discovery, reconciliation, and launch RPC."""
+        gid = "ValveClientBuild"
+        devkit_dir = self.hs["home"] / "devkit-game" / gid
+        target = devkit_dir / "game.exe"
+        argv_path = self.hs["home"] / "devkit-game" / f"{gid}-argv.json"
+        orig_target = target.read_bytes()
+        orig_argv = argv_path.read_text(encoding="utf-8")
+        orig_vdf = self.hs["acct1_vdf"].read_bytes()
+        stamp_path = self.hs["home"] / frame_titles.UTILS / frame_titles.STAMP
+        stamp_path.write_text(frame_titles.utils_stamp(), encoding="utf-8")
+
+        def local_ssh(cmd, input=None, timeout=30):
+            return subprocess.check_output(
+                ["bash", "-c", cmd],
+                cwd=str(self.hs["home"]),
+                text=True,
+                timeout=timeout,
+                env=dict(os.environ, HOME=str(self.hs["home"]), PATH=str(self.hs["bin"]) + os.pathsep + os.environ["PATH"]),
+            )
+
+        def rpc_lines():
+            if not self.hs["log"].exists():
+                return []
+            return [line for line in self.hs["log"].read_text(encoding="utf-8").splitlines() if line.strip()]
+
+        with mock.patch.object(
+            frame_existing, "probe_frame",
+            side_effect=lambda: run_probe_against_headset(self.hs, active_account="111111", steam_running=True),
+        ), mock.patch.object(frame_android, "ssh", side_effect=local_ssh):
+            # 1. Valid shortcut-linked Devkit positive: probe verifies target_exists=True and launch sends RPC
+            scan_ok = frame_existing.scan(device_id="dev-a")
+            dev_cand = next(c for c in scan_ok["candidates"] if c.get("devkit_id") == gid)
+            self.assertTrue(dev_cand["launch_supported"])
+            self.assertEqual(dev_cand["launcher"]["method"], "devkit")
+            dev_id = dev_cand["id"]
+
+            imp = frame_existing.import_selected(scan_ok["scan_token"], [dev_id], device_id="dev-a")
+            self.assertEqual(imp["items"][0]["status"], "ready")
+            self.assertTrue(imp["items"][0]["launch_supported"])
+            frame_existing.launch_imported(dev_id, device_id="dev-a")
+            self.assertEqual(rpc_lines(), [f"devkit-rpc run-game gameid={gid}"])
+
+            # Also keep a scan token minted while game.exe existed to verify import_selected re-checks live target
+            pre_delete_scan = frame_existing.scan(device_id="dev-a")
+            # Remove saved reference so pre_delete_scan isn't skipped merely as already_imported
+            frame_existing.remove_reference(dev_id, device_id="dev-a")
+            pre_delete_scan = frame_existing.scan(device_id="dev-a")
+            frame_existing.import_selected(pre_delete_scan["scan_token"], [dev_id], device_id="dev-a")
+
+            # 2. Regression: remove game.exe while retaining shortcut, directory, -settings.json, -argv.json
+            target.unlink()
+            live_missing = run_probe_against_headset(self.hs, active_account="111111", steam_running=True)
+            d_missing = next(x for x in live_missing["devkit"] if x["id"] == gid)
+            self.assertEqual(d_missing["target"], "game.exe")
+            self.assertFalse(d_missing["target_exists"])
+            sc_missing = next(v for k, v in live_missing["shortcut_checks"].items() if str(target) in k)
+            self.assertFalse(sc_missing["exists"])
+
+            refreshed = frame_existing.list_imported(device_id="dev-a", force_probe=True)["items"]
+            dev_item = next(x for x in refreshed if x["id"] == dev_id)
+            self.assertEqual(dev_item["status"], "stale")
+            self.assertEqual(dev_item["status_label"], "Target missing")
+            self.assertFalse(dev_item["launch_supported"])
+
+            with self.assertRaises(frame_existing.ConflictError):
+                frame_existing.launch_imported(dev_id, device_id="dev-a")
+            # No additional RPC may be sent after the single valid launch in step 1
+            self.assertEqual(len(rpc_lines()), 1)
+
+            # Rescan after removing reference must NOT offer it as importable; must skip as stale
+            frame_existing.remove_reference(dev_id, device_id="dev-a")
+            rescan = frame_existing.scan(device_id="dev-a")
+            self.assertFalse(any(c.get("devkit_id") == gid for c in rescan["candidates"]))
+            self.assertTrue(any(
+                s["name"] == "Valve Client Build" and s["category"] == "devkit" and s["status"] == "stale"
+                for s in rescan["skipped"]
+            ))
+            # Pre-deletion scan token must refuse to import the now-missing target
+            stale_imp = frame_existing.import_selected(pre_delete_scan["scan_token"], [dev_id], device_id="dev-a")
+            self.assertEqual(stale_imp["imported"], [])
+            self.assertEqual(len(stale_imp["skipped"]), 1)
+
+            # 3. Registered-only Devkit (no Steam shortcut, single account): valid argv positive & missing/unverifiable blocks
+            self.hs["acct1_vdf"].write_bytes(build_shortcuts_vdf([]))
+            target.write_bytes(orig_target)
+            target.chmod(0o755)
+            scan_reg_only = frame_existing.scan(device_id="dev-a")
+            reg_cand = next((c for c in scan_reg_only["candidates"] if c.get("devkit_id") == gid), None)
+            self.assertIsNotNone(reg_cand, f"Valid registered-only Devkit wrongly skipped: {scan_reg_only['skipped']}")
+            self.assertTrue(reg_cand["launch_supported"])
+            self.assertEqual(reg_cand["launcher"]["method"], "devkit")
+            frame_existing.import_selected(scan_reg_only["scan_token"], [dev_id], device_id="dev-a")
+            frame_existing.launch_imported(dev_id, device_id="dev-a")
+            self.assertEqual(len(rpc_lines()), 2)
+
+            # 3a. Quoted path with spaces + CLI argument in -argv.json -> valid positive, then stale when deleted
+            spaced_exe = devkit_dir / "Sub Dir" / "my game.exe"
+            spaced_exe.parent.mkdir(parents=True)
+            spaced_exe.write_bytes(orig_target)
+            argv_path.write_text(json.dumps(['"Sub Dir/my game.exe" --windowed']), encoding="utf-8")
+            ref_spaced_ok = frame_existing.list_imported(device_id="dev-a", force_probe=True)["items"][0]
+            self.assertEqual(ref_spaced_ok["status"], "ready")
+            self.assertTrue(ref_spaced_ok["launch_supported"])
+
+            spaced_exe.unlink()
+            ref_spaced_missing = frame_existing.list_imported(device_id="dev-a", force_probe=True)["items"][0]
+            self.assertEqual(ref_spaced_missing["status"], "stale")
+            self.assertFalse(ref_spaced_missing["launch_supported"])
+            with self.assertRaises(frame_existing.ConflictError):
+                frame_existing.launch_imported(dev_id, device_id="dev-a")
+            self.assertEqual(len(rpc_lines()), 2)
+
+            # 3b. Missing/unverifiable -argv.json on registered-only Devkit -> stale & blocked
+            argv_path.unlink()
+            ref_unverifiable = frame_existing.list_imported(device_id="dev-a", force_probe=True)["items"][0]
+            self.assertEqual(ref_unverifiable["status"], "stale")
+            self.assertFalse(ref_unverifiable["launch_supported"])
+            with self.assertRaises(frame_existing.ConflictError):
+                frame_existing.launch_imported(dev_id, device_id="dev-a")
+            self.assertEqual(len(rpc_lines()), 2)
+            frame_existing.remove_reference(dev_id, device_id="dev-a")
+            scan_unverifiable = frame_existing.scan(device_id="dev-a")
+            self.assertFalse(any(c.get("devkit_id") == gid for c in scan_unverifiable["candidates"]))
+            self.assertTrue(any(
+                s["name"] == gid and s["category"] == "devkit" and s["status"] == "stale"
+                for s in scan_unverifiable["skipped"]
+            ))
+
+            # 4. Symlink-escaping Devkit argv target -> unsupported & blocked
+            target.unlink()
+            os.symlink(str(self.hs["root"] / "outside" / "secret.sh"), str(target))
+            argv_path.write_text(orig_argv, encoding="utf-8")
+            scan_escape = frame_existing.scan(device_id="dev-a")
+            self.assertFalse(any(c.get("devkit_id") == gid for c in scan_escape["candidates"]))
+            self.assertTrue(any(
+                s["name"] == gid and s["category"] == "devkit" and s["status"] == "unsupported"
+                for s in scan_escape["skipped"]
+            ))
+
+            # 5. Unregistered Devkit folder without argv remains visible as reference-only
+            loose_dir = self.hs["home"] / "devkit-game" / "LooseExternal"
+            loose_dir.mkdir()
+            scan_loose = frame_existing.scan(device_id="dev-a")
+            loose_cand = next((c for c in scan_loose["candidates"] if c.get("devkit_id") == "LooseExternal"), None)
+            self.assertIsNotNone(loose_cand)
+            self.assertFalse(loose_cand["launch_supported"])
+            self.assertEqual(loose_cand["launcher"]["method"], "none")
+            loose_imp = frame_existing.import_selected(scan_loose["scan_token"], [loose_cand["id"]], device_id="dev-a")
+            self.assertEqual(loose_imp["items"][0]["status"], "reference_only")
+            self.assertFalse(loose_imp["items"][0]["launch_supported"])
+            with self.assertRaises(frame_existing.ConflictError):
+                frame_existing.launch_imported(loose_cand["id"], device_id="dev-a")
+            self.assertEqual(len(rpc_lines()), 2)
+
+        # Restore fixture state cleanly
+        self.hs["acct1_vdf"].write_bytes(orig_vdf)
+        target.unlink()
+        target.write_bytes(orig_target)
+        argv_path.write_text(orig_argv, encoding="utf-8")
+
     def test_cef_vdf_merge_normalizes_checks_without_accepting_mismatched_or_unverified(self):
         """Finding 3 regression: CEF unquoted exe + empty start_dir merged with VDF quoted exe + filled start_dir."""
         before = snapshot_tree(self.hs["home"])
@@ -1162,6 +1323,96 @@ class CrossPlatformAccountTargetAndPackagingTests(unittest.TestCase):
         self.assertEqual(loose["launcher"]["method"], "none")
         rec_loose = frame_existing.reconcile_items([loose], probe_unreg_devkit)
         self.assertEqual(rec_loose[0]["status"], "reference_only")
+
+    def test_devkit_unverified_shortcut_check_and_mismatched_argv_fail_closed(self):
+        saved_devkit = [{
+            "id": frame_existing._import_id("devkit", "ValveClientBuild"),
+            "kind": "devkit",
+            "category": "devkit",
+            "name": "Valve Client Build",
+            "source_label": "External Devkit game",
+            "devkit_id": "ValveClientBuild",
+            "launcher": {
+                "method": "devkit",
+                "devkit_id": "ValveClientBuild",
+                "appid": 3200000105,
+                "game_id": frame_existing._shortcut_game_id(3200000105),
+                "steam_account": "111111",
+            },
+            "steam_account": "111111",
+        }]
+        base_sc = [{
+            "appid": 3200000105,
+            "name": "Valve Client Build",
+            "exe": '"/home/deck/devkit-game/ValveClientBuild/game.exe"',
+            "start_dir": '"/home/deck/devkit-game/ValveClientBuild"',
+            "devkit_gameid": "ValveClientBuild",
+        }]
+        base_devkit = {
+            "id": "ValveClientBuild",
+            "path": "/home/deck/devkit-game/ValveClientBuild",
+            "display_path": "~/devkit-game/ValveClientBuild",
+            "valid_id": True,
+            "reserved": False,
+            "is_symlink": False,
+            "escapes_home": False,
+            "registered": True,
+            "frame_control": False,
+            "target": "game.exe",
+            "target_exists": True,
+            "target_escapes_home": False,
+        }
+
+        # 1. Missing shortcut_checks entry for shortcut-linked Devkit fails closed as stale
+        probe_missing_sc_check = {
+            "headset_id": "1111222233334444",
+            "steam_accounts": ["111111"],
+            "cef": {"running": True, "active_account": "111111", "running_appids": [], "shortcuts": []},
+            "vdf_shortcuts": {"111111": base_sc},
+            "devkit": [base_devkit],
+            "shortcut_checks": {},
+        }
+        rep1 = frame_existing.analyze_probe(probe_missing_sc_check, device_id="dev-a")
+        self.assertFalse(any(c.get("devkit_id") == "ValveClientBuild" for c in rep1["candidates"]))
+        self.assertTrue(any(s["status"] == "stale" and s["category"] == "devkit" for s in rep1["skipped"]))
+        rec1 = frame_existing.reconcile_items(saved_devkit, probe_missing_sc_check)[0]
+        self.assertEqual(rec1["status"], "stale")
+        self.assertFalse(rec1["launch_supported"])
+
+        # 2. Shortcut check exists=True, but Devkit argv target is missing -> fails closed as stale
+        probe_missing_argv_target = {
+            **probe_missing_sc_check,
+            "devkit": [{**base_devkit, "target": "missing.exe", "target_exists": False}],
+            "shortcut_checks": {
+                '"/home/deck/devkit-game/ValveClientBuild/game.exe"\x00/home/deck/devkit-game/ValveClientBuild': {
+                    "exists": True,
+                    "resolved": "/home/deck/devkit-game/ValveClientBuild/game.exe",
+                    "escapes_home": False,
+                },
+            },
+        }
+        rep2 = frame_existing.analyze_probe(probe_missing_argv_target, device_id="dev-a")
+        self.assertFalse(any(c.get("devkit_id") == "ValveClientBuild" for c in rep2["candidates"]))
+        self.assertTrue(any(s["status"] == "stale" and s["category"] == "devkit" for s in rep2["skipped"]))
+        rec2 = frame_existing.reconcile_items(saved_devkit, probe_missing_argv_target)[0]
+        self.assertEqual(rec2["status"], "stale")
+        self.assertFalse(rec2["launch_supported"])
+
+        # 3. Registered-only Devkit without verified target_exists -> fails closed as stale
+        probe_unverified_reg = {
+            "headset_id": "1111222233334444",
+            "steam_accounts": ["111111"],
+            "cef": {"running": True, "active_account": "111111", "running_appids": [], "shortcuts": []},
+            "vdf_shortcuts": {"111111": []},
+            "devkit": [{k: v for k, v in base_devkit.items() if k != "target_exists"}],
+            "shortcut_checks": {},
+        }
+        rep3 = frame_existing.analyze_probe(probe_unverified_reg, device_id="dev-a")
+        self.assertFalse(any(c.get("devkit_id") == "ValveClientBuild" for c in rep3["candidates"]))
+        self.assertTrue(any(s["status"] == "stale" and s["category"] == "devkit" for s in rep3["skipped"]))
+        rec3 = frame_existing.reconcile_items(saved_devkit, probe_unverified_reg)[0]
+        self.assertEqual(rec3["status"], "stale")
+        self.assertFalse(rec3["launch_supported"])
 
     def test_uninstalled_flatpak_shortcut_is_skipped_as_stale_and_device_mismatch_rejected(self):
         probe = {
