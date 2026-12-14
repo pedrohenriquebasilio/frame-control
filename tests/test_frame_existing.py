@@ -1,0 +1,990 @@
+"""End-to-end backend, synthetic offline headset, and real browser UI tests for
+universal reference import of externally sideloaded apps (ui/frame_existing.py).
+"""
+import sandbox  # noqa: F401  (first: keeps tests off real data and services)
+import base64
+import hashlib
+import http.client
+import json
+import os
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "ui"))
+
+import apk_fixtures  # noqa: E402
+import frame_android  # noqa: E402
+import frame_existing  # noqa: E402
+import frame_titles  # noqa: E402
+import server  # noqa: E402
+from test_framey_textfield_browser import BROWSER, wait_browser_group  # noqa: E402
+
+
+# ---- Synthetic binary shortcuts.vdf builder ---------------------------------
+
+def _vdf_str(key, val):
+    return b"\x01" + key.encode("utf-8") + b"\x00" + val.encode("utf-8") + b"\x00"
+
+
+def _vdf_u32(key, val):
+    return b"\x02" + key.encode("utf-8") + b"\x00" + struct.pack("<I", val & 0xFFFFFFFF)
+
+
+def _vdf_map(key, body):
+    return b"\x00" + key.encode("utf-8") + b"\x00" + body + b"\x08"
+
+
+def build_shortcuts_vdf(entries):
+    parts = []
+    for idx, e in enumerate(entries):
+        body = b""
+        if "appid" in e and e["appid"] is not None:
+            body += _vdf_u32("appid", e["appid"])
+        body += _vdf_str("AppName", e.get("name", ""))
+        body += _vdf_str("Exe", e.get("exe", ""))
+        body += _vdf_str("StartDir", e.get("start_dir", ""))
+        body += _vdf_str("LaunchOptions", e.get("launch_options", ""))
+        if e.get("devkit_gameid"):
+            body += _vdf_str("DevkitGameID", e["devkit_gameid"])
+        if e.get("vr"):
+            body += _vdf_u32("OpenVR", 1)
+        parts.append(_vdf_map(str(idx), body))
+    return _vdf_map("shortcuts", b"".join(parts)) + b"\x08"
+
+
+def make_test_apk(package):
+    res = apk_fixtures.resources({(1, "", 0): {0: 1, 1: 2}})
+    man = apk_fixtures.manifest(package, 0x7F010000, 0x7F010001, 29)
+    return apk_fixtures.apk({"AndroidManifest.xml": man, "resources.arsc": res})
+
+
+def snapshot_tree(root):
+    """Hash every regular file and symlink target under root to prove zero mutations."""
+    root = Path(root)
+    snap = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        for name in sorted(filenames) + [d for d in dirnames if os.path.islink(os.path.join(dirpath, d))]:
+            p = Path(dirpath) / name
+            rel = str(p.relative_to(root))
+            if p.is_symlink():
+                snap[rel] = ("symlink", os.readlink(p))
+            elif p.is_file():
+                snap[rel] = ("file", hashlib.sha256(p.read_bytes()).hexdigest())
+    return snap
+
+
+def make_synthetic_headset(root, *, machine_id="synthetic-headset-alpha-0001"):
+    """Populate a realistic offline Steam Frame filesystem under root."""
+    home = Path(root) / "home"
+    bin_dir = Path(root) / "bin"
+    etc_dir = Path(root) / "etc"
+    log_file = Path(root) / "commands.log"
+    outside_dir = Path(root) / "outside"
+    for d in (home, bin_dir, etc_dir, outside_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    (etc_dir / "machine-id").write_text(machine_id + "\n", encoding="utf-8")
+    (outside_dir / "secret.sh").write_text("#!/bin/sh\necho outside\n", encoding="utf-8")
+
+    # 1. Frame Control managed Android app (should be marked already_managed, never offered for import)
+    fc_dir = home / "Applications/Android/org.fc.managed"
+    fc_dir.mkdir(parents=True)
+    (fc_dir / "app.apk").write_bytes(make_test_apk("org.fc.managed"))
+    (fc_dir / "launch.sh").write_text("#!/bin/bash\n# lepton\n", encoding="utf-8")
+    (fc_dir / "launch.sh").chmod(0o755)
+    (fc_dir / "instance.id").write_text("2800001001", encoding="utf-8")
+    (fc_dir / "meta.json").write_text(json.dumps({
+        "package": "org.fc.managed",
+        "label": "FC Managed App",
+        "version": "1.0",
+        "instance": 2800001001,
+        "shortcut": 3100000001,
+        "flatscreen": True,
+        "vr": False,
+    }), encoding="utf-8")
+
+    # 2. External sideloader Android/Lepton app (outside ~/Applications/Android, launched via Steam shortcut)
+    ext_and_dir = home / "SideQuestApps/QuestMediaPlayer"
+    ext_and_dir.mkdir(parents=True)
+    (ext_and_dir / "player.apk").write_bytes(make_test_apk("org.external.mediaplayer"))
+    (ext_and_dir / "run-lepton.sh").write_text(
+        '#!/bin/bash\nexport STEAM_COMPAT_INSTALL_PATH="$PWD"\nexec lepton waitforexitandrun -- "$PWD/player.apk"\n',
+        encoding="utf-8",
+    )
+    (ext_and_dir / "run-lepton.sh").chmod(0o755)
+    (ext_and_dir / "lepton-show-flatscreen").write_text("", encoding="utf-8")
+    (ext_and_dir / "instance.id").write_text("2800002222", encoding="utf-8")
+    (ext_and_dir / "save-data.json").write_text('{"progress": 42}\n', encoding="utf-8")
+
+    # 3. Unmanaged ~/Applications/Android folder linked by a Steam shortcut (no meta.json)
+    unmanaged_vr = home / "Applications/Android/org.external.vrgame"
+    unmanaged_vr.mkdir(parents=True)
+    (unmanaged_vr / "app.apk").write_bytes(make_test_apk("org.external.vrgame"))
+    (unmanaged_vr / "launch.sh").write_text("#!/bin/bash\nexec lepton waitforexitandrun -- app.apk\n", encoding="utf-8")
+    (unmanaged_vr / "launch.sh").chmod(0o755)
+    (unmanaged_vr / "save.dat").write_bytes(b"vr-save-bytes")
+
+    # 4. Unmanaged ~/Applications/Android folder WITHOUT any Steam shortcut (reference only)
+    unlinked_and = home / "Applications/Android/org.unlinked.reader"
+    unlinked_and.mkdir(parents=True)
+    (unlinked_and / "app.apk").write_bytes(make_test_apk("org.unlinked.reader"))
+    (unlinked_and / "lepton-show-flatscreen").write_text("", encoding="utf-8")
+
+    # 5. Ambiguous ~/Applications/Android folder (APK package mismatches folder name)
+    mismatch_dir = home / "Applications/Android/org.folder.mismatch"
+    mismatch_dir.mkdir(parents=True)
+    (mismatch_dir / "app.apk").write_bytes(make_test_apk("org.different.pkg"))
+
+    # 6. Unsupported symlink escaping $HOME inside ~/Applications/Android
+    os.symlink(str(outside_dir), str(home / "Applications/Android/org.escape.link"))
+
+    # 7. External Android APK installed inside Lepton Development compatdata/3056000
+    lepton_dev_pkg = home / ".local/share/Steam/steamapps/compatdata/3056000/internal/data/app/org.adb.sideloaded-1/base.apk"
+    lepton_dev_pkg.parent.mkdir(parents=True)
+    lepton_dev_pkg.write_bytes(make_test_apk("org.adb.sideloaded"))
+
+    # 8. External non-Steam native app (AppImage)
+    heroic = home / "Apps/Heroic/heroic.AppImage"
+    heroic.parent.mkdir(parents=True)
+    heroic.write_bytes(b"\x7fELF" + b"\x00" * 60)
+    heroic.chmod(0o755)
+    (heroic.parent / "saves.txt").write_text("my-heroic-saves\n", encoding="utf-8")
+
+    # 9. Devkit games: one FC-managed, one external Valve Devkit, one reserved name
+    fc_devkit = home / "devkit-game/FCManagedGame"
+    fc_devkit.mkdir(parents=True)
+    (home / "devkit-game/FCManagedGame-framecontrol.json").write_text(
+        json.dumps({"id": "FCManagedGame", "name": "FC Managed Game", "shortcut": 3100000010}),
+        encoding="utf-8",
+    )
+    ext_devkit = home / "devkit-game/ValveClientBuild"
+    ext_devkit.mkdir(parents=True)
+    (home / "devkit-game/ValveClientBuild-settings.json").write_text(
+        json.dumps({"compat_tool": "proton-experimental"}),
+        encoding="utf-8",
+    )
+    (home / "devkit-game/ValveClientBuild-argv.json").write_text(json.dumps(["game.exe"]), encoding="utf-8")
+    (ext_devkit / "game.exe").write_bytes(b"MZ" + b"\x00" * 62)
+    (home / "devkit-game/steamvr").mkdir(parents=True)  # reserved -> unsupported
+
+    # 10. Desktop entries: one standalone native, one stale (missing target), one Flatpak duplicate
+    desk_dir = home / ".local/share/applications"
+    desk_dir.mkdir(parents=True)
+    tool_bin = home / "Apps/LocalTool/tool"
+    tool_bin.parent.mkdir(parents=True)
+    tool_bin.write_text("#!/bin/sh\necho tool\n", encoding="utf-8")
+    tool_bin.chmod(0o755)
+    (desk_dir / "local-tool.desktop").write_text(
+        f"[Desktop Entry]\nType=Application\nName=Local Native Tool\nExec={tool_bin}\n",
+        encoding="utf-8",
+    )
+    (desk_dir / "broken-tool.desktop").write_text(
+        f"[Desktop Entry]\nType=Application\nName=Missing Desktop Tool\nExec={home}/Apps/DoesNotExist/run\n",
+        encoding="utf-8",
+    )
+    (desk_dir / "firefox-dup.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Firefox\nExec=flatpak run org.mozilla.firefox\n",
+        encoding="utf-8",
+    )
+
+    # 11. Steam shortcuts.vdf for active account 111111
+    acct1_cfg = home / ".local/share/Steam/userdata/111111/config"
+    acct1_cfg.mkdir(parents=True)
+    shortcuts_acct1 = [
+        # Already FC-managed Android shortcut
+        {"appid": 3100000001, "name": "FC Managed App", "exe": f'"{fc_dir}/launch.sh"', "start_dir": f'"{fc_dir}"'},
+        # External Android/Lepton shortcut
+        {"appid": 3200000101, "name": "Quest Media Player", "exe": f'"{ext_and_dir}/run-lepton.sh"', "start_dir": f'"{ext_and_dir}"'},
+        # Unmanaged ~/Applications/Android VR shortcut
+        {"appid": 3200000102, "name": "External VR Game", "exe": f'"{unmanaged_vr}/launch.sh"', "start_dir": f'"{unmanaged_vr}"', "vr": True},
+        # External Non-Steam native shortcut
+        {"appid": 3200000103, "name": "Heroic Games", "exe": f'"{heroic}"', "start_dir": f'"{heroic.parent}"'},
+        # Flatpak-backed Steam shortcut (deduplicated with Flatpak list!)
+        {"appid": 3200000104, "name": "Firefox", "exe": f'"{bin_dir}/flatpak"', "launch_options": "run org.mozilla.firefox"},
+        # External Devkit shortcut (deduplicated with ~/devkit-game/ValveClientBuild!)
+        {"appid": 3200000105, "name": "Valve Client Build", "exe": f'"{ext_devkit}/game.exe"', "start_dir": f'"{ext_devkit}"', "devkit_gameid": "ValveClientBuild"},
+        # Stale shortcut (missing target exe)
+        {"appid": 3200000106, "name": "Deleted Old Game", "exe": f'"{home}/Apps/Gone/game.sh"', "start_dir": f'"{home}/Apps/Gone"'},
+        # Duplicate shortcut ID (appears twice -> ambiguous)
+        {"appid": 3200000107, "name": "Dup Entry A", "exe": f'"{heroic}"', "start_dir": f'"{heroic.parent}"'},
+        {"appid": 3200000107, "name": "Dup Entry B", "exe": f'"{heroic}"', "start_dir": f'"{heroic.parent}"'},
+        # Unsupported shortcut (missing name)
+        {"appid": 3200000108, "name": "", "exe": f'"{heroic}"'},
+    ]
+    (acct1_cfg / "shortcuts.vdf").write_bytes(build_shortcuts_vdf(shortcuts_acct1))
+
+    # 12. Fake flatpak, podman, steam, and devkit-utils in bin_dir
+    def write_bin(name, body):
+        p = bin_dir / name
+        p.write_text("#!" + sys.executable + "\n" + body, encoding="utf-8")
+        p.chmod(0o755)
+        return p
+
+    write_bin("flatpak", """
+import sys
+if sys.argv[1:3] == ['list', '--app']:
+    print('org.mozilla.firefox\\tFirefox\\t130.0\\tuser')
+    print('org.videolan.VLC\\tVLC\\t3.0.21\\tuser')
+""")
+    write_bin("podman", """
+import sys
+if sys.argv[1:2] == ['ps']:
+    print('')
+""")
+    write_bin("steam", f"""
+import sys, pathlib
+with pathlib.Path({str(log_file)!r}).open('a', encoding='utf-8') as f:
+    f.write('steam ' + ' '.join(sys.argv[1:]) + '\\n')
+""")
+    # Fake devkit-utils on synthetic Frame for safe Devkit open verification
+    devkit_utils = home / "devkit-utils"
+    devkit_utils.mkdir(parents=True)
+    for fn in ("steam-devkit-rpc",):
+        p = devkit_utils / fn
+        p.write_text(f"""#!{sys.executable}
+import sys, pathlib
+with pathlib.Path({str(log_file)!r}).open('a', encoding='utf-8') as f:
+    f.write('devkit-rpc ' + ' '.join(sys.argv[1:]) + '\\n')
+print('success')
+""", encoding="utf-8")
+        p.chmod(0o755)
+
+    return {
+        "root": Path(root),
+        "home": home,
+        "bin": bin_dir,
+        "etc": etc_dir,
+        "log": log_file,
+        "heroic": heroic,
+        "ext_and_dir": ext_and_dir,
+        "acct1_vdf": acct1_cfg / "shortcuts.vdf",
+    }
+
+
+def run_probe_against_headset(hs, *, active_account=None, steam_running=False, extra_accounts=()):
+    """Execute the REAL frame_existing._build_probe_script() locally against a synthetic Frame."""
+    script = frame_existing._build_probe_script()
+    # Patch /etc/machine-id path to the synthetic headset's etc/machine-id
+    script = script.replace('"/etc/machine-id"', repr(str(hs["etc"] / "machine-id")))
+    # Optionally stub _cef_probe() cleanly when testing active Steam CEF account switches
+    if steam_running:
+        cef_override = {
+            "running": True,
+            "active_account": active_account,
+            "running_appids": [],
+            "shortcuts": [],
+        }
+        script = script.replace(
+            "cef = _cef_probe()",
+            f"cef = {cef_override!r}",
+        )
+    else:
+        script = script.replace("cef = _cef_probe()", 'cef = {"running": False}')
+
+    env = {
+        **os.environ,
+        "HOME": str(hs["home"]),
+        "PATH": str(hs["bin"]) + os.pathsep + os.environ.get("PATH", ""),
+    }
+    res = subprocess.run(
+        [sys.executable, "-"],
+        input=script,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+    )
+    if res.returncode != 0:
+        raise AssertionError(f"probe script failed: {res.stderr}\n{res.stdout}")
+    return json.loads(res.stdout.strip().splitlines()[-1])
+
+
+@unittest.skipIf(os.name == "nt", "POSIX synthetic Frame filesystem")
+class SyntheticHeadsetDiscoveryAndLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="fc-existing-test-")
+        self.addCleanup(self.tmp.cleanup)
+        self.data_dir = Path(self.tmp.name) / "data"
+        self.data_dir.mkdir()
+        self.old_data_env = os.environ.get("FRAME_CONTROL_DATA_DIR")
+        os.environ["FRAME_CONTROL_DATA_DIR"] = str(self.data_dir)
+        self.addCleanup(self._restore_env)
+        frame_existing.clear_scans()
+        self.hs = make_synthetic_headset(Path(self.tmp.name) / "headset-a", machine_id="headset-alpha-1111")
+
+    def _restore_env(self):
+        frame_existing.clear_scans()
+        if self.old_data_env is None:
+            os.environ.pop("FRAME_CONTROL_DATA_DIR", None)
+        else:
+            os.environ["FRAME_CONTROL_DATA_DIR"] = self.old_data_env
+
+    def test_discovery_classifies_all_sources_and_edge_cases_without_mutations(self):
+        before = snapshot_tree(self.hs["home"])
+        probe = run_probe_against_headset(self.hs)
+        report = frame_existing.analyze_probe(probe, saved_items=(), device_id="dev-a")
+
+        self.assertEqual(report["steam_account"], "111111")
+        self.assertEqual(report["steam_account_state"], "inferred_single")
+
+        # Already managed by Frame Control must NOT appear in importable candidates
+        managed_names = {m["name"] for m in report["already_managed"]}
+        self.assertIn("FC Managed App", managed_names)
+        self.assertIn("FC Managed Game", managed_names)
+
+        by_name = {c["name"]: c for c in report["candidates"]}
+        self.assertNotIn("FC Managed App", by_name)
+        self.assertNotIn("FC Managed Game", by_name)
+
+        # External Android/Lepton shortcut outside ~/Applications/Android
+        qmp = by_name["Quest Media Player"]
+        self.assertEqual(qmp["kind"], "android_shortcut")
+        self.assertEqual(qmp["package"], "org.external.mediaplayer")
+        self.assertEqual(qmp["vr"], False)
+        self.assertTrue(qmp["launch_supported"])
+        self.assertEqual(qmp["launcher"]["method"], "steam_shortcut")
+        self.assertEqual(qmp["launcher"]["appid"], 3200000101)
+        self.assertTrue(qmp["recommended"])
+
+        # Unmanaged ~/Applications/Android merged with its Steam shortcut (no duplicate!)
+        vr = by_name["External VR Game"]
+        self.assertEqual(vr["kind"], "android_shortcut")
+        self.assertEqual(vr["package"], "org.external.vrgame")
+        self.assertTrue(vr["vr"])
+        self.assertTrue(vr["launch_supported"])
+
+        # Unmanaged ~/Applications/Android without Steam shortcut -> reference only
+        unlinked = next(c for c in report["candidates"] if c.get("package") == "org.unlinked.reader")
+        self.assertEqual(unlinked["kind"], "android_unlinked")
+        self.assertFalse(unlinked["launch_supported"])
+
+        # External APK in Lepton Development compatdata/3056000
+        lepton_adb = next(c for c in report["candidates"] if c.get("package") == "org.adb.sideloaded")
+        self.assertEqual(lepton_adb["kind"], "android_lepton")
+        self.assertFalse(lepton_adb["launch_supported"])
+        self.assertTrue(any("LEPTON_NO_CLEANUP=1" in n for n in lepton_adb["notes"]))
+
+        # Non-Steam native shortcut (Heroic AppImage)
+        heroic = by_name["Heroic Games"]
+        self.assertEqual(heroic["kind"], "shortcut")
+        self.assertTrue(heroic["launch_supported"])
+        self.assertEqual(heroic["launcher"]["appid"], 3200000103)
+
+        # External Devkit game (deduplicated with shortcut, safe open via Devkit)
+        devkit = by_name["Valve Client Build"]
+        self.assertEqual(devkit["kind"], "devkit")
+        self.assertEqual(devkit["devkit_id"], "ValveClientBuild")
+        self.assertTrue(devkit["launch_supported"])
+        self.assertEqual(devkit["already_visible_in"], "Games → Sideloaded")
+
+        # Flatpak with Steam shortcut (deduplicated with both shortcut and firefox-dup.desktop!)
+        ff = by_name["Firefox"]
+        self.assertEqual(ff["kind"], "flatpak")
+        self.assertTrue(ff["launch_supported"])
+        self.assertEqual(ff["launcher"]["method"], "steam_shortcut")
+        self.assertEqual(sum(1 for c in report["candidates"] if c["name"] == "Firefox"), 1)
+
+        # Standalone Flatpak without shortcut -> reference only, not pre-selected
+        vlc = by_name["VLC"]
+        self.assertEqual(vlc["kind"], "flatpak")
+        self.assertFalse(vlc["launch_supported"])
+        self.assertFalse(vlc["recommended"])
+
+        # Standalone .desktop entry -> reference only (never executes raw Exec=)
+        tool = by_name["Local Native Tool"]
+        self.assertEqual(tool["kind"], "native_desktop")
+        self.assertFalse(tool["launch_supported"])
+
+        # Skipped: stale, duplicate/ambiguous, unsupported
+        skipped_by_status = {}
+        for s in report["skipped"]:
+            skipped_by_status.setdefault(s["status"], []).append(s)
+        self.assertTrue(any(s["name"] == "Deleted Old Game" for s in skipped_by_status.get("stale", [])))
+        self.assertTrue(any(s["name"] == "Missing Desktop Tool" for s in skipped_by_status.get("stale", [])))
+        self.assertTrue(any("Duplicate Steam shortcut ID" in s["reason"] for s in skipped_by_status.get("ambiguous", [])))
+        self.assertTrue(any("does not match folder name" in s["reason"] for s in skipped_by_status.get("ambiguous", [])))
+        self.assertTrue(any("Symlinked Android" in s["reason"] for s in skipped_by_status.get("unsupported", [])))
+        self.assertTrue(any("Reserved" in s["reason"] for s in skipped_by_status.get("unsupported", [])))
+
+        # Zero mutations on synthetic headset
+        self.assertEqual(before, snapshot_tree(self.hs["home"]))
+
+    def test_import_persistence_safe_open_stale_missing_and_reference_only_removal(self):
+        before = snapshot_tree(self.hs["home"])
+        ssh_cmds = []
+
+        def fake_ssh(cmd, input=None, timeout=120):
+            ssh_cmds.append(cmd)
+            if cmd == "python3 -" and input and "REMOTE_PROBE_BODY" not in input and "_scan_android_dirs" in input:
+                return json.dumps(run_probe_against_headset(self.hs))
+            if cmd.startswith("steam steam://rungameid/"):
+                # Run fake steam binary to log the exact invocation
+                gid = cmd.split("steam://rungameid/", 1)[1].split()[0]
+                subprocess.run([str(self.hs["bin"] / "steam"), f"steam://rungameid/{gid}"], check=True)
+                return ""
+            if "steam-devkit-rpc run-game" in cmd:
+                gid = cmd.split("gameid=", 1)[1].split()[0]
+                subprocess.run([str(self.hs["home"] / "devkit-utils/steam-devkit-rpc"), f"run-game", f"gameid={gid}"], check=True)
+                return "success\n"
+            if "test -d devkit-game/" in cmd:
+                return "yes\n"
+            return ""
+
+        with mock.patch.object(frame_android, "ssh", side_effect=fake_ssh), \
+             mock.patch.object(frame_titles, "ensure_utils", return_value=None):
+            scan_res = frame_existing.scan(device_id="dev-a")
+            by_name = {c["name"]: c for c in scan_res["candidates"]}
+            qmp_id = by_name["Quest Media Player"]["id"]
+            heroic_id = by_name["Heroic Games"]["id"]
+            devkit_id = by_name["Valve Client Build"]["id"]
+            unlinked_id = next(c["id"] for c in scan_res["candidates"] if c.get("package") == "org.unlinked.reader")
+
+            # Import selected references
+            imp = frame_existing.import_selected(
+                scan_res["scan_token"], [qmp_id, heroic_id, devkit_id, unlinked_id], device_id="dev-a"
+            )
+            self.assertEqual(len(imp["imported"]), 4)
+            self.assertEqual(len(imp["items"]), 4)
+
+            # Re-importing the exact same IDs is idempotent (no duplicates!)
+            imp_again = frame_existing.import_selected(scan_res["scan_token"], [qmp_id], device_id="dev-a")
+            self.assertEqual(len(imp_again["imported"]), 0)
+            self.assertEqual(len(imp_again["items"]), 4)
+
+            # Persisted across fresh list_imported reload
+            listed = frame_existing.list_imported(device_id="dev-a")
+            self.assertEqual({i["id"] for i in listed["items"]}, {qmp_id, heroic_id, devkit_id, unlinked_id})
+
+            # Safe open via Steam shortcut -> ONLY steam://rungameid/<game_id>, never raw exe!
+            launch_res = frame_existing.launch_imported(qmp_id, device_id="dev-a")
+            self.assertIn("Opening Quest Media Player", launch_res["message"])
+            expected_gid = (3200000101 << 32) | 0x02000000
+            self.assertIn(f"steam steam://rungameid/{expected_gid}", self.hs["log"].read_text(encoding="utf-8"))
+            self.assertFalse(any("run-lepton.sh" in c for c in ssh_cmds))
+
+            # Safe open via Devkit -> ONLY steam-devkit-rpc run-game
+            frame_existing.launch_imported(devkit_id, device_id="dev-a")
+            self.assertIn("devkit-rpc run-game gameid=ValveClientBuild", self.hs["log"].read_text(encoding="utf-8"))
+
+            # Reference-only app refuses launch cleanly with ConflictError
+            with self.assertRaises(frame_existing.ConflictError):
+                frame_existing.launch_imported(unlinked_id, device_id="dev-a")
+
+            # Remove Heroic's target executable on synthetic headset -> stale status & launch refused
+            saved_heroic_bytes = self.hs["heroic"].read_bytes()
+            self.hs["heroic"].unlink()
+            refreshed = frame_existing.list_imported(device_id="dev-a", force_probe=True)
+            heroic_item = next(i for i in refreshed["items"] if i["id"] == heroic_id)
+            self.assertEqual(heroic_item["status"], "stale")
+            self.assertFalse(heroic_item["launch_supported"])
+            with self.assertRaises(frame_existing.ConflictError):
+                frame_existing.launch_imported(heroic_id, device_id="dev-a")
+            self.hs["heroic"].write_bytes(saved_heroic_bytes)
+            self.hs["heroic"].chmod(0o755)
+
+            # Remove Quest Media Player from shortcuts.vdf -> missing status (reference preserved, launch refused)
+            orig_vdf = self.hs["acct1_vdf"].read_bytes()
+            self.hs["acct1_vdf"].write_bytes(build_shortcuts_vdf([]))
+            refreshed2 = frame_existing.list_imported(device_id="dev-a", force_probe=True)
+            qmp_item = next(i for i in refreshed2["items"] if i["id"] == qmp_id)
+            self.assertEqual(qmp_item["status"], "missing")
+            self.assertFalse(qmp_item["launch_supported"])
+            with self.assertRaises(frame_existing.ConflictError):
+                frame_existing.launch_imported(qmp_id, device_id="dev-a")
+            self.hs["acct1_vdf"].write_bytes(orig_vdf)
+
+            # Reference-only removal deletes ONLY from local store, leaving headset 100% untouched!
+            rem = frame_existing.remove_reference(qmp_id, device_id="dev-a")
+            self.assertIn("remain on the Frame", rem["message"])
+            after_rem = frame_existing.list_imported(device_id="dev-a")
+            self.assertNotIn(qmp_id, {i["id"] for i in after_rem["items"]})
+            self.assertEqual(before, snapshot_tree(self.hs["home"]))
+
+    def test_target_headset_switch_and_steam_account_switch_isolation(self):
+        # Add a second Steam account (222222) on headset A
+        acct2_cfg = self.hs["home"] / ".local/share/Steam/userdata/222222/config"
+        acct2_cfg.mkdir(parents=True)
+        (acct2_cfg / "shortcuts.vdf").write_bytes(build_shortcuts_vdf([
+            {"appid": 3300000201, "name": "Account Two Game", "exe": f'"{self.hs["heroic"]}"'},
+        ]))
+        # Second synthetic headset B with distinct machine-id
+        hs_b = make_synthetic_headset(Path(self.tmp.name) / "headset-b", machine_id="headset-beta-2222")
+
+        current = {"hs": self.hs, "acct": "111111", "steam_running": True}
+
+        def fake_probe():
+            return run_probe_against_headset(
+                current["hs"],
+                active_account=current["acct"],
+                steam_running=current["steam_running"],
+            )
+
+        with mock.patch.object(frame_existing, "probe_frame", side_effect=fake_probe):
+            # On Headset A, Account 111111: Account 222222's shortcut is skipped as other_account
+            scan_a = frame_existing.scan(device_id="dev-a")
+            self.assertTrue(any(
+                s["name"] == "Account Two Game" and s["status"] == "other_account"
+                for s in scan_a["skipped"]
+            ))
+            heroic_id = next(c["id"] for c in scan_a["candidates"] if c["name"] == "Heroic Games")
+
+            # Switching to Headset B invalidates Headset A's scan token
+            current["hs"] = hs_b
+            with self.assertRaises(frame_existing.ConflictError):
+                frame_existing.import_selected(scan_a["scan_token"], [heroic_id], device_id="dev-b")
+
+            # Back to Headset A -> import succeeds on Account 111111
+            current["hs"] = self.hs
+            frame_existing.import_selected(scan_a["scan_token"], [heroic_id], device_id="dev-a")
+
+            # Switch to Headset B -> Headset A's imports do NOT leak to Headset B
+            current["hs"] = hs_b
+            list_b = frame_existing.list_imported(device_id="dev-b")
+            self.assertEqual(list_b["items"], [])
+
+            # Back to Headset A, switch active Steam account to 222222 -> preserved with wrong_account, launch blocked!
+            current["hs"] = self.hs
+            current["acct"] = "222222"
+            list_wrong = frame_existing.list_imported(device_id="dev-a")
+            self.assertEqual(len(list_wrong["items"]), 1)
+            self.assertEqual(list_wrong["items"][0]["status"], "wrong_account")
+            self.assertFalse(list_wrong["items"][0]["launch_supported"])
+            with self.assertRaises(frame_existing.ConflictError):
+                frame_existing.launch_imported(heroic_id, device_id="dev-a")
+
+            # Steam stopped with 2 accounts -> ambiguous account, launch blocked!
+            current["steam_running"] = False
+            current["acct"] = None
+            list_ambig = frame_existing.list_imported(device_id="dev-a")
+            self.assertEqual(list_ambig["steam_account_state"], "ambiguous")
+            self.assertEqual(list_ambig["items"][0]["status"], "account_unconfirmed")
+            self.assertFalse(list_ambig["items"][0]["launch_supported"])
+            with self.assertRaises(frame_existing.ConflictError):
+                frame_existing.launch_imported(heroic_id, device_id="dev-a")
+
+    def test_corrupt_vdf_produces_warning_without_crashing_other_sources(self):
+        self.hs["acct1_vdf"].write_bytes(b"\x00shortcuts\x00\x99truncated-garbage")
+        probe = run_probe_against_headset(self.hs)
+        report = frame_existing.analyze_probe(probe, device_id="dev-a")
+        self.assertTrue(any("shortcuts.vdf" in w for w in report["warnings"]))
+        # Non-VDF sources (Devkit, Flatpak, unmanaged Android) still discover cleanly!
+        kinds = {c["kind"] for c in report["candidates"]}
+        self.assertIn("devkit", kinds)
+        self.assertIn("flatpak", kinds)
+        self.assertIn("android_unlinked", kinds)
+
+
+class ServerImportedEndpointGuardTests(unittest.TestCase):
+    """Input validation and route-switch guards on /api/imported."""
+
+    def test_validation_rejects_bad_inputs_before_ssh(self):
+        with mock.patch.object(server, "ensure_master") as mock_master:
+            for bad in (
+                {"action": "bogus"},
+                {"action": "import"},
+                {"action": "import", "scan_token": "tok", "ids": []},
+                {"action": "import", "scan_token": "tok", "ids": ["../bad"]},
+                {"action": "launch", "id": "not-valid"},
+                {"action": "remove", "id": "imp_short"},
+            ):
+                with self.subTest(body=bad):
+                    with self.assertRaises(server.Failure) as ctx:
+                        server.imported_action(bad)
+                    self.assertEqual(ctx.exception.status, 400)
+            mock_master.assert_not_called()
+
+
+# ---- Minimal stdlib Chrome DevTools Protocol driver for real UI E2E ---------
+
+class _CdpPage:
+    def __init__(self, ws_url, timeout=20):
+        host_port, path = ws_url[len("ws://"):].split("/", 1)
+        host, port = host_port.split(":", 1)
+        self.sock = socket.create_connection((host, int(port)), timeout=timeout)
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        self.sock.sendall((
+            f"GET /{path} HTTP/1.1\r\nHost: {host_port}\r\nUpgrade: websocket\r\n"
+            f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        ).encode("ascii"))
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            buf += self.sock.recv(4096)
+        self.rest = buf.split(b"\r\n\r\n", 1)[1]
+        self.seq = 0
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+    def _read(self, n):
+        while len(self.rest) < n:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise EOFError("CDP closed")
+            self.rest += chunk
+        out, self.rest = self.rest[:n], self.rest[n:]
+        return out
+
+    def _send(self, payload):
+        data = payload.encode("utf-8")
+        mask = os.urandom(4)
+        n = len(data)
+        head = bytes([0x81]) + (
+            bytes([0x80 | n]) if n < 126 else
+            bytes([0x80 | 126]) + struct.pack(">H", n) if n < 65536 else
+            bytes([0x80 | 127]) + struct.pack(">Q", n)
+        )
+        self.sock.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+    def _recv(self):
+        msg = b""
+        while True:
+            b0, b1 = self._read(2)
+            op = b0 & 0x0F
+            n = b1 & 0x7F
+            if n == 126:
+                n = struct.unpack(">H", self._read(2))[0]
+            elif n == 127:
+                n = struct.unpack(">Q", self._read(8))[0]
+            mask = self._read(4) if b1 & 0x80 else None
+            pl = self._read(n)
+            if mask:
+                pl = bytes(b ^ mask[i % 4] for i, b in enumerate(pl))
+            if op == 0x8:
+                raise EOFError("CDP closed")
+            if op == 0x9:
+                continue
+            msg += pl
+            if b0 & 0x80:
+                return json.loads(msg.decode("utf-8"))
+
+    def call(self, method, params=None):
+        self.seq += 1
+        cid = self.seq
+        self._send(json.dumps({"id": cid, "method": method, "params": params or {}}))
+        while True:
+            msg = self._recv()
+            if msg.get("id") == cid:
+                if "error" in msg:
+                    raise RuntimeError(f"CDP {method}: {msg['error']}")
+                return msg.get("result", {})
+
+    def eval(self, expr):
+        res = self.call("Runtime.evaluate", {"expression": expr, "awaitPromise": True, "returnByValue": True})
+        if "exceptionDetails" in res:
+            raise RuntimeError(f"JS exception: {res['exceptionDetails']}")
+        return res.get("result", {}).get("value")
+
+    def wait_for(self, expr, timeout=15):
+        deadline = time.monotonic() + timeout
+        last = None
+        while time.monotonic() < deadline:
+            last = self.eval(expr)
+            if last:
+                return last
+            time.sleep(0.1)
+        raise AssertionError(f"Timed out waiting for JS condition: {expr} (last={last!r})")
+
+    def screenshot(self, path):
+        res = self.call("Page.captureScreenshot", {"format": "png"})
+        Path(path).write_bytes(base64.b64decode(res["data"]))
+
+
+def _free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@unittest.skipUnless(sys.platform.startswith("linux") and BROWSER, "Needs Linux Chrome or Chromium")
+class RealServerAndBrowserE2ETest(unittest.TestCase):
+    """Real ui/server.py + real headless Chrome + synthetic offline Frame (over fake local ssh shim)."""
+
+    def test_full_ui_import_cancel_reload_open_stale_and_remove_flow(self):
+        proof_dir = os.environ.get("FRAME_PROOF_DIR")
+        with tempfile.TemporaryDirectory(prefix="fc-e2e-existing-") as tmp:
+            tmp_path = Path(tmp)
+            hs = make_synthetic_headset(tmp_path / "headset", machine_id="headset-browser-e2e-01")
+            before_tree = snapshot_tree(hs["home"])
+
+            data_dir = tmp_path / "data"
+            ssh_dir = tmp_path / "ssh_dir"
+            shim_dir = tmp_path / "shim_bin"
+            profile_dir = tmp_path / "chrome-profile"
+            for d in (data_dir, ssh_dir, shim_dir, profile_dir):
+                d.mkdir()
+
+            # Write a managed ~/.ssh/config entry + loopback TCP listener so frame_link connects
+            # cleanly in full desktop mode with X-Frame-Device active.
+            tcp_sock = socket.socket()
+            tcp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            tcp_sock.bind(("127.0.0.1", 0))
+            tcp_sock.listen(16)
+            dummy_ssh_port = tcp_sock.getsockname()[1]
+
+            def _accept_loop():
+                while True:
+                    try:
+                        conn, _ = tcp_sock.accept()
+                        conn.close()
+                    except OSError:
+                        return
+
+            import threading
+            threading.Thread(target=_accept_loop, daemon=True).start()
+            self.addCleanup(tcp_sock.close)
+
+            (ssh_dir / "config").write_text(
+                "# >>> steam-frame (frame) >>>\n"
+                "Host frame\n"
+                "  HostName 127.0.0.1\n"
+                f"  Port {dummy_ssh_port}\n"
+                "  User steamos\n"
+                "# <<< steam-frame (frame) <<<\n",
+                encoding="utf-8",
+            )
+
+            # Write a fake `ssh` executable that runs remote commands locally in the synthetic Frame $HOME
+            # while redirecting /etc/machine-id inside probe scripts to the synthetic etc/machine-id.
+            ssh_shim = shim_dir / "ssh"
+            ssh_shim.write_text(f"""#!{sys.executable}
+import os, subprocess, sys, time
+args = sys.argv[1:]
+is_master = False
+i = 0
+while i < len(args):
+    if args[i] == '-O':
+        action = args[i + 1] if i + 1 < len(args) else ''
+        sys.exit(0 if action in ('check', 'exit') else 0)
+    if args[i] in ('-o', '-F', '-i', '-p', '-l', '-S'):
+        i += 2
+        continue
+    if args[i].startswith('-'):
+        if 'M' in args[i] or 'N' in args[i]:
+            is_master = True
+        i += 1
+        continue
+    break
+cmd_parts = args[i+1:]
+if not cmd_parts:
+    if is_master:
+        try:
+            time.sleep(600)
+        except KeyboardInterrupt:
+            pass
+    sys.exit(0)
+cmd = ' '.join(cmd_parts) if len(cmd_parts) > 1 else cmd_parts[0]
+stdin_data = sys.stdin.buffer.read() if not sys.stdin.isatty() else b''
+if b'"/etc/machine-id"' in stdin_data:
+    stdin_data = stdin_data.replace(b'"/etc/machine-id"', {repr(str(hs["etc"] / "machine-id")).encode()!r})
+if b'cef = _cef_probe()' in stdin_data:
+    stdin_data = stdin_data.replace(b'cef = _cef_probe()', b'cef = {{"running": False}}')
+env = dict(os.environ)
+env['HOME'] = {str(hs["home"])!r}
+env['PATH'] = {str(hs["bin"])!r} + os.pathsep + env.get('PATH', '')
+p = subprocess.run(['bash', '-c', cmd], input=stdin_data, env=env, cwd={str(hs["home"])!r})
+sys.exit(p.returncode)
+""", encoding="utf-8")
+            ssh_shim.chmod(0o755)
+
+            port = _free_port()
+            cdp_port = _free_port()
+            server_env = {
+                **os.environ,
+                "FRAME_ALIAS": "frame",
+                "FRAME_CONTROL_DATA_DIR": str(data_dir),
+                "FRAME_CONTROL_SSH_DIR": str(ssh_dir),
+                "FRAME_CONTROL_TELEMETRY": "0",
+                "FRAME_COMPAT_DB_URL": "http://127.0.0.1:9",
+                "PYTHONDONTWRITEBYTECODE": "1",
+                "PATH": str(shim_dir) + os.pathsep + os.environ.get("PATH", ""),
+            }
+            server_log = tempfile.TemporaryFile()
+            srv = subprocess.Popen(
+                [sys.executable, str(ROOT / "ui" / "server.py"), "--port", str(port)],
+                env=server_env,
+                stdout=server_log,
+                stderr=subprocess.STDOUT,
+            )
+            chrome = None
+            page = None
+            try:
+                # Wait for ui/server.py
+                for _ in range(120):
+                    try:
+                        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+                        conn.request("GET", "/")
+                        if conn.getresponse().status == 200:
+                            conn.close()
+                            break
+                        conn.close()
+                    except OSError:
+                        pass
+                    time.sleep(0.05)
+                else:
+                    server_log.seek(0)
+                    raise RuntimeError("server failed to start:\n" + server_log.read().decode(errors="replace"))
+
+                # Launch headless Chrome with CDP
+                chrome = subprocess.Popen(
+                    [
+                        BROWSER,
+                        "--headless=new",
+                        "--disable-gpu",
+                        "--no-first-run",
+                        "--disable-background-networking",
+                        "--window-size=1280,900",
+                        f"--remote-debugging-port={cdp_port}",
+                        f"--user-data-dir={profile_dir}",
+                        f"http://127.0.0.1:{port}/#apps",
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                ws_url = None
+                for _ in range(120):
+                    try:
+                        conn = http.client.HTTPConnection("127.0.0.1", cdp_port, timeout=2)
+                        conn.request("GET", "/json/list")
+                        r = conn.getresponse()
+                        if r.status == 200:
+                            targets = json.loads(r.read())
+                            for t in targets:
+                                if t.get("type") == "page" and t.get("webSocketDebuggerUrl"):
+                                    ws_url = t["webSocketDebuggerUrl"]
+                                    break
+                        conn.close()
+                        if ws_url:
+                            break
+                    except OSError:
+                        pass
+                    time.sleep(0.05)
+                self.assertIsNotNone(ws_url, "Chrome CDP target did not appear")
+
+                page = _CdpPage(ws_url)
+                page.call("Page.enable")
+                page.call("Emulation.setDeviceMetricsOverride", {
+                    "width": 1280, "height": 900, "deviceScaleFactor": 1, "mobile": False,
+                })
+
+                # 1. BEFORE import: Apps -> Installed shows only FC Managed App; external apps are invisible!
+                page.wait_for("document.querySelector('#andApps')?.textContent?.includes('FC Managed App')")
+                before_text = page.eval("document.querySelector('#andApps').textContent")
+                self.assertIn("FC Managed App", before_text)
+                self.assertNotIn("Quest Media Player", before_text)
+                self.assertNotIn("Heroic Games", before_text)
+                if proof_dir:
+                    Path(proof_dir).mkdir(parents=True, exist_ok=True)
+                    page.screenshot(Path(proof_dir) / "01-before-import.png")
+
+                # 2. Click Import existing… -> modal opens and discovers external apps
+                page.eval("document.getElementById('importExistingBtn').click()")
+                page.wait_for("document.getElementById('existingImportDlg').open && document.querySelectorAll('#existingImportList input[type=checkbox]').length >= 4")
+                modal_text = page.eval("document.getElementById('existingImportDlg').textContent")
+                self.assertIn("Quest Media Player", modal_text)
+                self.assertIn("Heroic Games", modal_text)
+                self.assertIn("Valve Client Build", modal_text)
+                self.assertIn("Firefox", modal_text)
+                self.assertIn("Already in Frame Control & skipped", modal_text)
+                if proof_dir:
+                    page.screenshot(Path(proof_dir) / "02-import-modal-discovered.png")
+
+                # 3. Cancel flow: clicking Cancel closes modal and imports ZERO items
+                page.eval("document.getElementById('existingImportCancel').click()")
+                page.wait_for("!document.getElementById('existingImportDlg').open")
+                self.assertEqual(page.eval("document.querySelectorAll('[data-imp-card]').length"), 0)
+
+                # 4. Re-open, select recommended items, click Import selected
+                page.eval("document.getElementById('importExistingBtn').click()")
+                page.wait_for("document.getElementById('existingImportDlg').open && !document.getElementById('existingImportGo').disabled")
+                page.eval("document.getElementById('existingImportGo').click()")
+                page.wait_for("!document.getElementById('existingImportDlg').open && document.querySelectorAll('[data-imp-card]').length >= 3")
+
+                # 5. FULL PAGE RELOAD: verify imported apps persist in the normal Apps -> Installed library!
+                page.call("Page.reload", {"ignoreCache": True})
+                page.wait_for("document.querySelector('#andApps')?.textContent?.includes('Quest Media Player') && document.querySelector('#andApps')?.textContent?.includes('Heroic Games')")
+                after_text = page.eval("document.querySelector('#andApps').textContent")
+                self.assertIn("FC Managed App", after_text)
+                self.assertIn("Quest Media Player", after_text)
+                self.assertIn("Heroic Games", after_text)
+                self.assertIn("Firefox", after_text)
+                self.assertNotIn("Target missing", after_text)
+                self.assertIn("Imported", after_text)
+                if proof_dir:
+                    page.eval("document.getElementById('androidLibrary')?.scrollIntoView({block:'start'})")
+                    time.sleep(0.15)
+                    page.screenshot(Path(proof_dir) / "03-after-import-reloaded.png")
+
+                # 6. Safe Open: click Open on Quest Media Player -> ONLY steam://rungameid/<game_id>!
+                page.eval("""(() => {
+                  const card = [...document.querySelectorAll('[data-imp-card]')].find(el => el.textContent.includes('Quest Media Player'));
+                  card.querySelector('[data-imp="launch"]').click();
+                })()""")
+                deadline = time.monotonic() + 10
+                expected_gid = (3200000101 << 32) | 0x02000000
+                while time.monotonic() < deadline:
+                    if hs["log"].exists() and f"steam://rungameid/{expected_gid}" in hs["log"].read_text(encoding="utf-8"):
+                        break
+                    time.sleep(0.1)
+                self.assertTrue(hs["log"].exists(), "Safe open did not invoke steam")
+                self.assertIn(f"steam steam://rungameid/{expected_gid}", hs["log"].read_text(encoding="utf-8"))
+
+                # 7. Stale target refresh in UI: remove Heroic binary on synthetic headset -> Refresh status shows Target missing
+                saved_heroic = hs["heroic"].read_bytes()
+                hs["heroic"].unlink()
+                page.eval("""(() => {
+                  const card = [...document.querySelectorAll('[data-imp-card]')].find(el => el.textContent.includes('Heroic Games'));
+                  card.querySelector('[data-imp-details]').click();
+                })()""")
+                page.wait_for("document.getElementById('installedDetail').open && document.getElementById('installedDetailBody').textContent.includes('Heroic Games')")
+                page.eval("document.querySelector('#installedDetailBody [data-imp=\"refresh\"]').click()")
+                page.wait_for("document.getElementById('installedDetailBody').textContent.includes('Target missing')")
+                self.assertIsNone(page.eval("document.querySelector('#installedDetailBody [data-imp=\"launch\"]')"))
+                if proof_dir:
+                    page.screenshot(Path(proof_dir) / "04-imported-detail-stale.png")
+                hs["heroic"].write_bytes(saved_heroic)
+                hs["heroic"].chmod(0o755)
+
+                # 8. Remove reference ONLY from UI (override window.confirm -> true)
+                page.eval("window.confirm = () => true; document.querySelector('#installedDetailBody [data-imp=\"remove\"]').click()")
+                page.wait_for("!document.getElementById('installedDetail').open && !document.getElementById('andApps').textContent.includes('Heroic Games')")
+
+                # Reload page: Heroic Games stays removed, Quest Media Player stays persisted!
+                page.call("Page.reload", {"ignoreCache": True})
+                page.wait_for("document.querySelector('#andApps')?.textContent?.includes('Quest Media Player')")
+                reloaded_text = page.eval("document.querySelector('#andApps').textContent")
+                self.assertNotIn("Heroic Games", reloaded_text)
+                self.assertIn("Quest Media Player", reloaded_text)
+
+                # Data preservation proof: synthetic headset files & saves are byte-for-byte identical!
+                self.assertEqual(before_tree, snapshot_tree(hs["home"]))
+            finally:
+                if page:
+                    page.close()
+                if chrome:
+                    try:
+                        os.killpg(chrome.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    chrome.wait(timeout=5)
+                    wait_browser_group(chrome.pid)
+                srv.terminate()
+                srv.wait(timeout=10)
+                server_log.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

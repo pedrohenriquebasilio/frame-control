@@ -1001,11 +1001,25 @@
       if (loc && loc.hash === target) showPage(); else if (loc) loc.hash = target;
     }
 
-    // ---- Installed Android apps library ----
+    // ---- Installed Android apps & imported references library ----
     let androidApps = [];
-    let androidSeq = 0, installedPackage = null;
+    let importedApps = [];
+    let importedMeta = { target: null, steam_account: null, steam_account_state: null, steam_running: null };
+    let androidSeq = 0, installedPackage = null, installedImportedId = null;
+    let latestTitleIds = new Set();
     const androidPending = new Set();
+    const importedPending = new Set();
     const libState = { filter: "all", q: "" };
+    const existingScan = { seq: 0, token: null, report: null, selected: new Set(), busy: false, importing: false, error: "" };
+
+    const SKIPPED_STATUS_LABEL = {
+      already_managed: "Already in Frame Control",
+      already_imported: "Already imported",
+      other_account: "Other Steam account",
+      stale: "Target missing",
+      ambiguous: "Ambiguous",
+      unsupported: "Unsupported",
+    };
 
     function libCard(a) {
       const pkg = esc(a.package), name = a.label || a.package;
@@ -1017,10 +1031,28 @@
         <button class="lib-overflow" data-app-details="${pkg}" aria-label="More for ${esc(name)}">⋯</button></article>`;
     }
 
+    function importedLibCard(item) {
+      const id = esc(item.id), name = item.name || item.package || item.id;
+      const o = { name, artwork: {} };
+      const pending = importedPending.has(item.id);
+      const stale = ["missing", "stale", "wrong_account", "account_unconfirmed", "ambiguous", "unsupported"].includes(item.status);
+      const canOpen = Boolean(item.launch_supported && item.status === "ready");
+      const subBits = ["Imported", item.source_label || "External app", item.status_label || (canOpen ? "Ready to open" : "Reference only")];
+      if (item.vr === true) subBits.push("VR");
+      const primary = canOpen
+        ? `<button class="play" data-imp="launch" data-imp-id="${id}" data-name="${esc(name)}" ${pending ? 'disabled aria-busy="true"' : ""}>${pending ? "Wait…" : "Open"}</button>`
+        : `<button class="small imp-details" data-imp-details="${id}">Details</button>`;
+      return `<article class="lib-card imported${item.running ? " running" : ""}${stale ? " stale" : ""}" data-imp-card="${id}">
+        ${storeIcon(o, esc)}<button class="lib-name" data-imp-details="${id}"><strong>${esc(name)}</strong><small>${esc(subBits.join(" · "))}</small></button>
+        ${primary}
+        <button class="lib-overflow" data-imp-details="${id}" aria-label="More for ${esc(name)}">⋯</button></article>`;
+    }
+
     function openInstalledApp(pkg) {
       const a = androidApps.find(app => app.package === pkg);
       if (!a) return;
       installedPackage = pkg;
+      installedImportedId = null;
       const name = a.label || a.package, data = `data-pkg="${esc(pkg)}" data-name="${esc(name)}"`, pending = androidPending.has(pkg);
       if ($("installedDetailBody")) {
         $("installedDetailBody").innerHTML = `<span class="eyebrow">Installed on this Frame</span><h2 id="installedTitle">${esc(name)}</h2><p>${a.running ? "Running" : "Ready to open"}${a.vr && !a.flatscreen ? " · VR" : " · Flat-screen"}</p>
@@ -1032,18 +1064,291 @@
       if ($("installedDetail") && !$("installedDetail").open) $("installedDetail").showModal();
     }
 
+    function openInstalledImported(id) {
+      const item = importedApps.find(x => x.id === id);
+      if (!item) return;
+      installedImportedId = id;
+      installedPackage = null;
+      const name = item.name || item.id;
+      const pending = importedPending.has(id);
+      const canOpen = Boolean(item.launch_supported && item.status === "ready");
+      const launcher = item.launcher || {};
+      const launcherDesc = launcher.method === "steam_shortcut"
+        ? `Steam shortcut #${launcher.appid}`
+        : launcher.method === "devkit"
+          ? `Steam Devkit (${launcher.devkit_id})`
+          : "None (reference only)";
+      const facts = [
+        ["Source", item.source_label || "External app"],
+        ["Status", item.status_label || (canOpen ? "Ready to open" : "Reference only")],
+        ["Trusted launcher", launcherDesc],
+      ];
+      if (item.package) facts.push(["Package", item.package]);
+      if (item.flatpak_id) facts.push(["Flatpak ID", item.flatpak_id]);
+      if (item.devkit_id) facts.push(["Devkit ID", item.devkit_id]);
+      if (item.version) facts.push(["Version", item.version]);
+      if (item.steam_account) facts.push(["Steam account", `#${item.steam_account}`]);
+      if (item.location) facts.push(["Location on Frame", item.location]);
+      const notes = [item.status_detail, ...(item.notes || [])].filter(Boolean);
+      if ($("installedDetailBody")) {
+        $("installedDetailBody").innerHTML = `<span class="eyebrow">Imported reference · original files unchanged</span><h2 id="installedTitle">${esc(name)}</h2>
+          <p>${esc(item.status_label || (canOpen ? "Ready to open" : "Reference only"))}${item.vr === true ? " · VR" : item.vr === false ? " · Flat-screen" : ""}</p>
+          <div class="row">
+            ${canOpen ? `<button class="play" data-imp="launch" data-imp-id="${esc(id)}" data-name="${esc(name)}" ${pending ? 'disabled aria-busy="true"' : ""}>${pending ? "Wait…" : "Open"}</button>` : ""}
+            <button type="button" class="small" data-imp="refresh" data-imp-id="${esc(id)}" ${pending ? "disabled" : ""}>Refresh status</button>
+          </div>
+          ${notes.map(n => `<p class="hint">${esc(n)}</p>`).join("")}
+          <h3>Reference details</h3><dl class="facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
+          <h3>Reference management</h3><div class="detail-actions"><button type="button" class="danger" data-imp="remove" data-imp-id="${esc(id)}" data-name="${esc(name)}" ${pending ? "disabled" : ""}>Remove reference…</button></div>
+          <p class="hint">Removing this reference deletes only the entry in Frame Control. The app, its original launcher, and its saves stay untouched on the Frame.</p>`;
+      }
+      if ($("installedDetail") && !$("installedDetail").open) $("installedDetail").showModal();
+    }
+
+    function renderImportedShortcuts(titles) {
+      if (Array.isArray(titles)) {
+        latestTitleIds = new Set(titles.map(t => t && t.id).filter(Boolean));
+      }
+      const box = $("importedShortcutsList");
+      if (!box) return;
+      const items = importedApps.filter(item =>
+        item.category === "shortcut" || item.category === "native"
+        || (item.category === "devkit" && !latestTitleIds.has(item.devkit_id))
+      );
+      if (!items.length) {
+        box.hidden = true;
+        box.innerHTML = "";
+        return;
+      }
+      box.hidden = false;
+      box.innerHTML = `<div class="imported-shortcuts-head">Imported shortcuts &amp; external apps</div>` + items.map(item => {
+        const id = esc(item.id), name = item.name || item.id;
+        const canOpen = Boolean(item.launch_supported && item.status === "ready");
+        const pending = importedPending.has(item.id);
+        return `<div class="item" data-imp-shortcut="${id}">
+          <div class="grow"><div class="t">${esc(name)}</div>
+            <div class="s">${esc([item.source_label, item.status_label].filter(Boolean).join(" · "))}</div></div>
+          <span class="tag">Imported</span>
+          ${canOpen ? `<button class="play small" data-imp="launch" data-imp-id="${id}" data-name="${esc(name)}" ${pending ? 'disabled aria-busy="true"' : ""}>${pending ? "Wait…" : "Open"}</button>` : ""}
+          <button type="button" class="small" data-imp-details="${id}">Details</button>
+        </div>`;
+      }).join("");
+    }
+
     function renderLibrary() {
       const q = libState.q.trim().toLowerCase(), f = libState.filter;
-      const shown = androidApps.filter(a => (f === "all" || (f === "vr" ? a.vr && !a.flatscreen : f === "flat" ? !(a.vr && !a.flatscreen) : a.running))
+      const shownManaged = f === "imported" ? [] : androidApps.filter(a =>
+        (f === "all" || (f === "vr" ? a.vr && !a.flatscreen : f === "flat" ? !(a.vr && !a.flatscreen) : a.running))
         && (!q || `${a.label} ${a.package}`.toLowerCase().includes(q)));
-      const vr = androidApps.filter(a => a.vr && !a.flatscreen).length, running = androidApps.filter(a => a.running).length;
-      if ($("libSummary")) $("libSummary").textContent = `${androidApps.length} installed${running ? ` · ${running} running` : ""}${vr ? ` · ${vr} VR` : ""}`;
-      if ($("libFilterLabel")) $("libFilterLabel").textContent = f === "all" ? "Filters" : ({ vr: "VR", flat: "Flat-screen", running: "Running" })[f];
+      const shownImported = importedApps.filter(item =>
+        (f === "all" || f === "imported" || (f === "vr" ? item.vr === true : f === "flat" ? item.vr !== true : item.running))
+        && (!q || `${item.name} ${item.package || ""} ${item.source_label || ""} ${item.flatpak_id || ""} ${item.devkit_id || ""} ${item.location || ""}`.toLowerCase().includes(q)));
+      const total = androidApps.length + importedApps.length;
+      const vr = androidApps.filter(a => a.vr && !a.flatscreen).length + importedApps.filter(i => i.vr === true).length;
+      const running = androidApps.filter(a => a.running).length + importedApps.filter(i => i.running).length;
+      const summaryBits = [`${androidApps.length} installed`];
+      if (importedApps.length) summaryBits.push(`${importedApps.length} imported`);
+      if (running) summaryBits.push(`${running} running`);
+      if (vr) summaryBits.push(`${vr} VR`);
+      if ($("libSummary")) $("libSummary").textContent = summaryBits.join(" · ");
+      if ($("libFilterLabel")) $("libFilterLabel").textContent = f === "all" ? "Filters" : ({ vr: "VR", flat: "Flat-screen", running: "Running", imported: "Imported" })[f];
       $("libFilters")?.querySelectorAll("[data-lib]").forEach(b => b.setAttribute("aria-pressed", b.dataset.lib === f));
       if ($("andApps")) {
-        $("andApps").innerHTML = shown.length ? shown.map(libCard).join("")
-          : androidApps.length ? `<div class="lib-empty"><h2>Nothing matches</h2><p>Try another filter.</p></div>`
-          : `<div class="lib-empty"><h2>No Android apps yet</h2><p>Find VR games, emulators and video apps in the store, or drop an .apk on Send to Frame.</p><button class="action" data-store-go="browse">Open the store</button></div>`;
+        const cards = [...shownManaged.map(libCard), ...shownImported.map(importedLibCard)];
+        $("andApps").innerHTML = cards.length ? cards.join("")
+          : total ? `<div class="lib-empty"><h2>Nothing matches</h2><p>Try another filter.</p></div>`
+          : `<div class="lib-empty"><h2>No Android apps yet</h2><p>Find VR games, emulators and video apps in the store, drop an .apk on Send to Frame, or import apps already sideloaded on this Frame.</p><div class="lib-empty-actions"><button class="action" data-store-go="browse">Open the store</button><button type="button" data-import-existing>Import existing apps</button></div></div>`;
+      }
+      renderImportedShortcuts();
+    }
+
+    function updateExistingImportSelection() {
+      const n = existingScan.selected.size;
+      const go = $("existingImportGo");
+      if (go) {
+        go.disabled = existingScan.busy || existingScan.importing || n === 0 || !existingScan.token;
+        go.textContent = existingScan.importing ? "Importing…" : n ? `Import selected (${n})` : "Import selected";
+      }
+      const note = $("existingImportSelectionNote");
+      if (note) {
+        note.textContent = existingScan.busy ? "" : n ? `${n} selected · reference only (no files modified)` : "Select one or more apps to add by reference.";
+      }
+    }
+
+    function renderExistingImport() {
+      const report = existingScan.report;
+      const list = $("existingImportList");
+      const status = $("existingImportStatus");
+      const warnBox = $("existingImportWarnings");
+      const errBox = $("existingImportError");
+      const skipWrap = $("existingImportSkippedWrap");
+      const skipList = $("existingImportSkipped");
+      const skipSummary = $("existingImportSkippedSummary");
+      if (list) list.setAttribute("aria-busy", String(existingScan.busy));
+      if ($("existingImportScan")) $("existingImportScan").disabled = existingScan.busy || existingScan.importing;
+      if (errBox) {
+        errBox.hidden = !existingScan.error;
+        errBox.textContent = existingScan.error;
+      }
+      if (existingScan.busy) {
+        if (status) status.textContent = "Scanning this Frame (read-only)…";
+        if (warnBox) warnBox.hidden = true;
+        if (skipWrap) skipWrap.hidden = true;
+        if ($("existingImportSelectRec")) $("existingImportSelectRec").hidden = true;
+        if ($("existingImportSelectNone")) $("existingImportSelectNone").hidden = true;
+        if (list) list.innerHTML = '<div class="sub">Checking Steam shortcuts, Android/Lepton installs, Devkit games and Flatpak apps…</div>';
+        updateExistingImportSelection();
+        return;
+      }
+      if (!report) {
+        if (list) list.innerHTML = "";
+        if (warnBox) warnBox.hidden = true;
+        if (skipWrap) skipWrap.hidden = true;
+        updateExistingImportSelection();
+        return;
+      }
+      const cands = report.candidates || [];
+      const managed = report.already_managed || [];
+      const skipped = report.skipped || [];
+      const acctText = report.steam_account
+        ? `Steam account #${report.steam_account}${report.steam_running ? "" : " (Steam closed)"}`
+        : report.steam_account_state === "ambiguous"
+          ? "Multiple Steam accounts (start Steam to confirm)"
+          : "No Steam shortcut account detected";
+      if (status) {
+        status.textContent = `${acctText} · ${cands.length} ready to import${managed.length ? ` · ${managed.length} already in Frame Control` : ""}${skipped.length ? ` · ${skipped.length} skipped` : ""}`;
+      }
+      const warnings = report.warnings || [];
+      if (warnBox) {
+        warnBox.hidden = !warnings.length;
+        warnBox.innerHTML = warnings.map(w => `<p>${esc(w)}</p>`).join("");
+      }
+      if ($("existingImportSelectRec")) $("existingImportSelectRec").hidden = !cands.length;
+      if ($("existingImportSelectNone")) $("existingImportSelectNone").hidden = !cands.length;
+      if (list) {
+        if (!cands.length) {
+          list.innerHTML = `<div class="sub">No additional external sideloaded apps found to import on this Frame.</div>`;
+        } else {
+          list.innerHTML = cands.map(c => {
+            const checked = existingScan.selected.has(c.id);
+            const badges = [
+              `<span class="existing-badge">${esc(c.source_label)}</span>`,
+              c.launch_supported ? `<span class="existing-badge">Safe open</span>` : `<span class="existing-badge ref">Reference only</span>`,
+            ];
+            if (c.already_visible_in) badges.push(`<span class="existing-badge ref">Also in ${esc(c.already_visible_in)}</span>`);
+            if (c.vr === true) badges.push(`<span class="existing-badge">VR</span>`);
+            const details = [c.package || c.flatpak_id || c.devkit_id || "", c.launch_note || "", c.location || ""].filter(Boolean).join(" · ");
+            const extraNotes = (c.notes || []).filter(n => !n.startsWith("Reference only —"));
+            return `<label class="existing-cand">
+              <input type="checkbox" data-existing-id="${esc(c.id)}" ${checked ? "checked" : ""} ${existingScan.importing ? "disabled" : ""}>
+              <span class="existing-cand-body">
+                <span class="existing-cand-top"><strong>${esc(c.name)}</strong>${badges.join("")}</span>
+                <div class="existing-cand-meta">${esc(details)}</div>
+                ${extraNotes.map(n => `<div class="existing-cand-meta">${esc(n)}</div>`).join("")}
+              </span>
+            </label>`;
+          }).join("");
+        }
+      }
+      const allNonImportable = [...managed, ...skipped];
+      if (skipWrap && skipList && skipSummary) {
+        skipWrap.hidden = !allNonImportable.length;
+        skipSummary.textContent = `Already in Frame Control & skipped (${allNonImportable.length})`;
+        skipList.innerHTML = allNonImportable.map(item => {
+          const label = SKIPPED_STATUS_LABEL[item.status] || item.status || "Skipped";
+          const warnCls = ["ambiguous", "unsupported", "stale", "other_account"].includes(item.status) ? " warn" : " ref";
+          return `<div class="item"><div class="grow">
+            <div class="t">${esc(item.name)} <span class="existing-badge${warnCls}">${esc(label)}</span></div>
+            <div class="s">${esc([item.source_label, item.reason].filter(Boolean).join(" · "))}</div>
+          </div></div>`;
+        }).join("");
+      }
+      updateExistingImportSelection();
+    }
+
+    function closeExistingImport() {
+      existingScan.seq++;
+      existingScan.busy = false;
+      existingScan.importing = false;
+      existingScan.selected.clear();
+      if ($("existingImportDlg")?.open) $("existingImportDlg").close();
+    }
+
+    async function scanExistingApps() {
+      const seq = ++existingScan.seq;
+      const gen = shared.devGen;
+      existingScan.busy = true;
+      existingScan.error = "";
+      existingScan.token = null;
+      existingScan.report = null;
+      existingScan.selected.clear();
+      renderExistingImport();
+      try {
+        const res = await api("/api/imported", { action: "scan" });
+        if (seq !== existingScan.seq || gen !== shared.devGen || !$("existingImportDlg")?.open) return;
+        existingScan.busy = false;
+        existingScan.token = res.scan_token || null;
+        existingScan.report = res;
+        existingScan.selected = new Set((res.candidates || []).filter(c => c.recommended).map(c => c.id));
+        renderExistingImport();
+      } catch (e) {
+        if (seq !== existingScan.seq || gen !== shared.devGen || e.stale) return;
+        existingScan.busy = false;
+        existingScan.error = `Couldn't scan this Frame: ${e.message}`;
+        renderExistingImport();
+      }
+    }
+
+    function openExistingImport() {
+      if ($("installChooser")?.open) $("installChooser").close();
+      existingScan.error = "";
+      existingScan.importing = false;
+      if ($("existingImportDlg") && !$("existingImportDlg").open) $("existingImportDlg").showModal();
+      return scanExistingApps();
+    }
+
+    async function confirmExistingImport() {
+      if (existingScan.busy || existingScan.importing || !existingScan.token || !existingScan.selected.size) return;
+      const gen = shared.devGen;
+      const ids = [...existingScan.selected];
+      existingScan.importing = true;
+      existingScan.error = "";
+      renderExistingImport();
+      try {
+        const res = await api("/api/imported", { action: "import", scan_token: existingScan.token, ids });
+        if (gen !== shared.devGen) return;
+        existingScan.importing = false;
+        importedApps = Array.isArray(res.items) ? res.items : importedApps;
+        if (res.target) importedMeta.target = res.target;
+        closeExistingImport();
+        if (res.message) { log(res.message, "ok"); toast(res.message); }
+        renderLibrary();
+        renderHome();
+        renderFirstDay();
+      } catch (e) {
+        if (gen !== shared.devGen || e.stale) return;
+        existingScan.importing = false;
+        existingScan.error = e.message;
+        renderExistingImport();
+      }
+    }
+
+    async function refreshImportedApps(openId = null) {
+      const gen = shared.devGen;
+      const res = await act("Refresh imported apps", () => api("/api/imported", { action: "refresh" }));
+      if (!res || gen !== shared.devGen) return;
+      importedApps = Array.isArray(res.items) ? res.items : [];
+      importedMeta = {
+        target: res.target || null,
+        steam_account: res.steam_account || null,
+        steam_account_state: res.steam_account_state || null,
+        steam_running: res.steam_running ?? null,
+      };
+      renderLibrary();
+      if ($("installedDetail")?.open && (openId || installedImportedId)) {
+        const targetId = openId || installedImportedId;
+        if (importedApps.some(x => x.id === targetId)) openInstalledImported(targetId);
+        else $("installedDetail").close();
       }
     }
 
@@ -1055,16 +1360,24 @@
       try {
         const result = await api("/api/android");
         if (seq !== androidSeq) return;
-        androidApps = result.apps;
+        androidApps = Array.isArray(result.apps) ? result.apps : [];
+        if (Array.isArray(result.imported)) importedApps = result.imported;
+        if (result.imported_meta && typeof result.imported_meta === "object") importedMeta = result.imported_meta;
         if (metaLib.connected) renderMetaApps();
-        if ($("andCount")) $("andCount").textContent = String(androidApps.length);
-        if ($("androidLoadError")) $("androidLoadError").hidden = true;
+        if ($("andCount")) $("andCount").textContent = String(androidApps.length + importedApps.length);
+        if ($("androidLoadError")) {
+          $("androidLoadError").hidden = !result.imported_error;
+          if (result.imported_error && $("androidLoadMessage")) {
+            $("androidLoadMessage").textContent = `Imported apps couldn't be checked: ${result.imported_error}`;
+          }
+        }
         renderLibrary();
         renderHome();
         renderFirstDay();
         if ($("appDetail")?.open) updateInstall();
         if ($("installedDetail")?.open) {
-          if (androidApps.some(a => a.package === installedPackage)) openInstalledApp(installedPackage);
+          if (installedPackage && androidApps.some(a => a.package === installedPackage)) openInstalledApp(installedPackage);
+          else if (installedImportedId && importedApps.some(x => x.id === installedImportedId)) openInstalledImported(installedImportedId);
           else $("installedDetail").close();
         }
       } catch (e) {
@@ -1072,7 +1385,7 @@
         if (dirty) dirty.android = true;
         if ($("androidLoadError")) $("androidLoadError").hidden = false;
         if ($("androidLoadMessage")) $("androidLoadMessage").textContent = `Couldn't refresh installed apps: ${e.message}`;
-        if (!androidApps.length && $("andApps")) $("andApps").innerHTML = '<p class="sub">Installed apps will appear after a successful refresh.</p>';
+        if (!androidApps.length && !importedApps.length && $("andApps")) $("andApps").innerHTML = '<p class="sub">Installed apps will appear after a successful refresh.</p>';
       } finally { if (seq === androidSeq) $("andApps")?.setAttribute("aria-busy", "false"); }
     }
 
@@ -1197,8 +1510,13 @@
       gm.country = null; gm.dl = null; clearTimer(gm.poll);
       gm.start = 0; gm.total = null; gm.hasMore = false; gm.storeDraft = ""; gm.owned = null; gm.byId = new Map();
       gm.results = []; gm.store = []; gm.storeQ = null; gm.shown = 0; gm.shownBySource = { owned: 0, store: 0 }; gm.seq++;
-      androidApps = []; androidSeq++; androidPending.clear();
+      androidApps = []; importedApps = []; importedMeta = { target: null, steam_account: null, steam_account_state: null, steam_running: null };
+      androidSeq++; androidPending.clear(); importedPending.clear();
+      installedPackage = null; installedImportedId = null;
+      existingScan.seq++; existingScan.token = null; existingScan.report = null; existingScan.selected.clear(); existingScan.busy = false; existingScan.importing = false; existingScan.error = "";
       $("installedDetail")?.close();
+      $("existingImportDlg")?.close();
+      renderImportedShortcuts();
     }
 
     function bindEvents() {
@@ -1420,6 +1738,35 @@
       if ($("libQ")) $("libQ").oninput = e => { libState.q = e.target.value; renderLibrary(); };
       if ($("andApps")) $("andApps").addEventListener("click", e => { if (e.target.closest("[data-store-go]")) showAndroidTab("browse"); });
       if ($("androidRetry")) $("androidRetry").onclick = loadAndroid;
+      if ($("existingImportClose")) $("existingImportClose").onclick = closeExistingImport;
+      if ($("existingImportCancel")) $("existingImportCancel").onclick = closeExistingImport;
+      if ($("existingImportScan")) $("existingImportScan").onclick = scanExistingApps;
+      if ($("existingImportGo")) $("existingImportGo").onclick = confirmExistingImport;
+      if ($("existingImportSelectRec")) {
+        $("existingImportSelectRec").onclick = () => {
+          const cands = existingScan.report?.candidates || [];
+          existingScan.selected = new Set(cands.filter(c => c.recommended).map(c => c.id));
+          renderExistingImport();
+        };
+      }
+      if ($("existingImportSelectNone")) {
+        $("existingImportSelectNone").onclick = () => {
+          existingScan.selected.clear();
+          renderExistingImport();
+        };
+      }
+      if ($("existingImportList")) {
+        $("existingImportList").onchange = e => {
+          const id = e.target?.dataset?.existingId;
+          if (!id) return;
+          if (e.target.checked) existingScan.selected.add(id);
+          else existingScan.selected.delete(id);
+          updateExistingImportSelection();
+        };
+      }
+      if ($("existingImportDlg")) {
+        $("existingImportDlg").addEventListener("cancel", () => { existingScan.seq++; existingScan.selected.clear(); });
+      }
 
       if (doc?.body?.addEventListener) {
         doc.body.addEventListener("click", async e => {
@@ -1431,6 +1778,56 @@
             const res = await act(action === "install" ? `Install ${name}` : `Open ${name} in the headset store`,
               () => api("/api/steam", { action, appid }), gmBtn);
             if (action === "install" && res) loadOwned();
+            return;
+          }
+          if (e.target.closest?.("[data-import-existing]")) {
+            openExistingImport();
+            return;
+          }
+          const impDet = e.target.closest?.("[data-imp-details]");
+          if (impDet) {
+            openInstalledImported(impDet.dataset.impDetails);
+            return;
+          }
+          const impBtn = e.target.closest?.("[data-imp]");
+          if (impBtn) {
+            const id = impBtn.dataset.impId, action = impBtn.dataset.imp, name = impBtn.dataset.name || id;
+            if (importedPending.has(id)) return;
+            const actionGeneration = shared.devGen;
+            if (action === "remove") {
+              if (!confirmFn(`Remove ${name} from Frame Control?\n\nOnly the reference in Frame Control is removed. The app, its original launcher, and its saves stay on the Frame.`)) return;
+            }
+            importedPending.add(id);
+            impBtn.disabled = true;
+            const originalLabel = impBtn.textContent;
+            if (action === "launch") { impBtn.textContent = "Wait…"; impBtn.ariaBusy = "true"; }
+            try {
+              if (action === "refresh") {
+                await refreshImportedApps(id);
+              } else if (action === "remove") {
+                const res = await act(`Remove reference for ${name}`, () => api("/api/imported", { action: "remove", id }), impBtn);
+                if (res && actionGeneration === shared.devGen) {
+                  importedApps = importedApps.filter(x => x.id !== id);
+                  if (installedImportedId === id) { installedImportedId = null; $("installedDetail")?.close(); }
+                  renderLibrary();
+                  renderHome();
+                  renderFirstDay();
+                }
+              } else if (action === "launch") {
+                await act(`Open ${name}`, () => api("/api/imported", { action: "launch", id }), null);
+                await loadAndroid();
+              }
+            } finally {
+              impBtn.disabled = false;
+              if (action === "launch") { impBtn.textContent = originalLabel; impBtn.ariaBusy = "false"; }
+              if (actionGeneration === shared.devGen) {
+                importedPending.delete(id);
+                renderLibrary();
+                if ($("installedDetail")?.open && installedImportedId && importedApps.some(x => x.id === installedImportedId)) {
+                  openInstalledImported(installedImportedId);
+                }
+              }
+            }
             return;
           }
           const appDet = e.target.closest?.("[data-app-details]");
@@ -1633,11 +2030,15 @@
     return {
       QUICK, CDN, FLABEL, FCLASS, STEAM_TAGS, STEAM_TAG_LIMIT,
       FIRST_DAY_STORAGE_KEY, FIRST_DAY_ITEMS, STORE_CATS, RUNS, META_VERDICT,
-      gm, sourceState, libState, androidPending, quest, metaLib,
+      gm, sourceState, libState, androidPending, importedPending, existingScan, quest, metaLib,
       get androidApps() { return androidApps; },
       set androidApps(v) { androidApps = Array.isArray(v) ? v : []; },
+      get importedApps() { return importedApps; },
+      set importedApps(v) { importedApps = Array.isArray(v) ? v : []; },
       get installedPackage() { return installedPackage; },
       set installedPackage(v) { installedPackage = v; },
+      get installedImportedId() { return installedImportedId; },
+      set installedImportedId(v) { installedImportedId = v; },
       loadQueue, installFlatpak,
       firstDayDismissed, dismissFirstDay, renderFirstDay,
       openInstallChooser, installLinkRequest,
@@ -1648,7 +2049,8 @@
       loadSources, storeCard, storeRow, storeEmpty: m => storeEmpty(m, esc), renderCats, renderStore, storeChips, storeCategory, searchSources,
       currentOffer, renderAppDetail, renderAppDetailBody, updateInstall, openStoreApp, loadOfferDetails, installStoreApp,
       changeSource, addSource, decodeLenient, moveLogin, showAndroidTab,
-      libCard, openInstalledApp, renderLibrary, loadAndroid, offerTest,
+      libCard, importedLibCard, openInstalledApp, openInstalledImported, renderImportedShortcuts, renderLibrary, loadAndroid, offerTest,
+      openExistingImport, closeExistingImport, scanExistingApps, renderExistingImport, confirmExistingImport, refreshImportedApps,
       questSize, loadQuest, metaShareNote, renderMeta, renderMetaApps, loadMeta,
       clearOnSwitch,
       destroy,
