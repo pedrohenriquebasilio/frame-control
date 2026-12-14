@@ -610,6 +610,93 @@ class SyntheticHeadsetDiscoveryAndLifecycleTests(unittest.TestCase):
             self.hs["acct1_vdf"].write_bytes(orig_vdf)
             escape_parent.unlink()
 
+    def test_symlinked_home_root_rejects_escapes_and_preserves_legitimate_aliases(self):
+        # Mirror macOS (/var -> /private/var) and immutable Linux (/home -> /var/home)
+        # where HOME itself lives behind a symlinked parent directory.
+        real_root = Path(self.tmp.name) / "private_var"
+        real_root.mkdir()
+        alias_root = Path(self.tmp.name) / "var"
+        os.symlink(str(real_root), str(alias_root))
+
+        hs = make_synthetic_headset(alias_root / "headset-symlinked", machine_id="headset-symlink-9999")
+        # Remove shortcut ID from FC-managed meta.json to also verify path-based matching under HOME alias
+        fc_meta_path = hs["home"] / "Applications/Android/org.fc.managed/meta.json"
+        fc_meta = json.loads(fc_meta_path.read_text(encoding="utf-8"))
+        fc_meta.pop("shortcut", None)
+        fc_meta_path.write_text(json.dumps(fc_meta), encoding="utf-8")
+
+        before = snapshot_tree(hs["home"])
+        base_probe = run_probe_against_headset(hs)
+        self.assertEqual(snapshot_tree(hs["home"]), before)
+        self.assertEqual(base_probe["home"], os.path.realpath(str(hs["home"])))
+        self.assertIn(str(hs["home"]), base_probe["home_aliases"])
+
+        base_report = frame_existing.analyze_probe(base_probe, saved_items=(), device_id="dev-alias")
+        base_by_name = {c["name"]: c for c in base_report["candidates"]}
+        self.assertNotIn("FC Managed App", base_by_name)
+        self.assertTrue(any(m["name"] == "FC Managed App" for m in base_report["already_managed"]))
+        self.assertIn("Heroic Games", base_by_name)
+        self.assertIn("Quest Media Player", base_by_name)
+        vr = base_by_name["External VR Game"]
+        self.assertEqual(vr["kind"], "android_shortcut")
+        self.assertEqual(vr["android_folder"], "org.external.vrgame")
+        # Unmanaged ~/Applications/Android/org.external.vrgame must merge cleanly (no duplicate android_unlinked)
+        self.assertEqual(
+            [c for c in base_report["candidates"] if c.get("package") == "org.external.vrgame"],
+            [vr],
+        )
+
+        # Now add an escaping parent symlink, a legitimate in-home symlink alias,
+        # an external symlink alias pointing to HOME, and an escaping .desktop entry.
+        escape_parent = hs["home"] / "Apps/EscapeDir"
+        os.symlink(str(hs["root"] / "outside"), str(escape_parent))
+        in_home_alias = hs["home"] / "Apps/HeroicAlias"
+        os.symlink(str(hs["home"] / "Apps/Heroic"), str(in_home_alias))
+        extra_home_alias = Path(self.tmp.name) / "extra-home-alias"
+        os.symlink(str(hs["home"]), str(extra_home_alias))
+        escaped_desktop = hs["home"] / ".local/share/applications/escaped-tool.desktop"
+        escaped_desktop.write_text(
+            f"[Desktop Entry]\nType=Application\nName=Escaped Desktop\nExec={escape_parent}/secret.sh\n",
+            encoding="utf-8",
+        )
+
+        hs["acct1_vdf"].write_bytes(build_shortcuts_vdf([
+            # Legitimate app via symlinked HOME root
+            {"appid": 3200000201, "name": "Heroic Via Alias Root", "exe": f'"{hs["heroic"]}"', "start_dir": f'"{hs["heroic"].parent}"'},
+            # Legitimate app via in-home symlink alias
+            {"appid": 3200000202, "name": "Heroic Via In-Home Link", "exe": f'"{in_home_alias}/heroic.AppImage"', "start_dir": f'"{in_home_alias}"'},
+            # Legitimate app via tilde expansion
+            {"appid": 3200000203, "name": "Heroic Via Tilde", "exe": '"~/Apps/Heroic/heroic.AppImage"', "start_dir": '"~/Apps/Heroic"'},
+            # Escapes via symlinked HOME root + parent directory symlink
+            {"appid": 3200000211, "name": "Escaped Via Alias Root", "exe": f'"{escape_parent}/secret.sh"', "start_dir": f'"{escape_parent}"'},
+            # Escapes via tilde expansion + parent directory symlink
+            {"appid": 3200000212, "name": "Escaped Via Tilde", "exe": '"~/Apps/EscapeDir/secret.sh"', "start_dir": '"~/Apps/EscapeDir"'},
+            # Escapes via relative exe inside escaping start_dir
+            {"appid": 3200000213, "name": "Escaped Via Relative StartDir", "exe": '"./secret.sh"', "start_dir": f'"{escape_parent}"'},
+            # Escapes via an unrelated symlink alias pointing to HOME
+            {"appid": 3200000214, "name": "Escaped Via Extra Home Alias", "exe": f'"{extra_home_alias}/Apps/EscapeDir/secret.sh"', "start_dir": f'"{extra_home_alias}/Apps/EscapeDir"'},
+        ]))
+
+        probe = run_probe_against_headset(hs)
+        report = frame_existing.analyze_probe(probe, saved_items=(), device_id="dev-alias")
+        cand_names = {c["name"] for c in report["candidates"]}
+
+        for allowed in ("Heroic Via Alias Root", "Heroic Via In-Home Link", "Heroic Via Tilde"):
+            self.assertIn(allowed, cand_names)
+
+        for blocked in (
+            "Escaped Via Alias Root",
+            "Escaped Via Tilde",
+            "Escaped Via Relative StartDir",
+            "Escaped Via Extra Home Alias",
+            "Escaped Desktop",
+        ):
+            self.assertNotIn(blocked, cand_names)
+            self.assertTrue(
+                any(s["name"] == blocked and s["status"] == "unsupported" for s in report["skipped"]),
+                f"Expected {blocked} in skipped as unsupported, got: {report['skipped']}",
+            )
+
 
 class CrossPlatformAccountTargetAndPackagingTests(unittest.TestCase):
     """Cross-platform safety, account/target isolation, and multi-platform packaging checks."""

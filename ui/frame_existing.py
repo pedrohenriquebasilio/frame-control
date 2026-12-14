@@ -312,7 +312,9 @@ def saved_items_for(headset_id=None, device_id=None):
 REMOTE_PROBE_BODY = r'''
 import base64, glob, hashlib, json, os, posixpath, re, shlex, shutil, socket, struct, subprocess, urllib.request, zlib
 
-HOME = os.path.realpath(os.path.expanduser("~"))
+RAW_HOME = os.path.normpath(os.path.expanduser("~"))
+HOME = os.path.realpath(RAW_HOME)
+HOME_ALIASES = tuple(dict.fromkeys(p for p in (HOME, RAW_HOME) if p))
 STEAM = os.path.join(HOME, ".local", "share", "Steam")
 USERDATA = os.path.join(STEAM, "userdata")
 COMPATDATA = os.path.join(STEAM, "steamapps", "compatdata")
@@ -340,21 +342,50 @@ def _read_text(path, limit=65536):
         return None
 
 
+def _path_within(path, root):
+    if not path or not root:
+        return False
+    if path == root:
+        return True
+    prefix = root if root.endswith(os.sep) else root + os.sep
+    return path.startswith(prefix)
+
+
 def _inside_home(path):
     try:
         real = os.path.realpath(path)
     except OSError:
         return False
-    return real == HOME or real.startswith(HOME + os.sep)
+    return _path_within(real, HOME)
+
+
+def _declared_in_home(path):
+    if not path:
+        return False
+    norm = os.path.normpath(path)
+    if any(_path_within(norm, root) or _path_within(path, root) for root in HOME_ALIASES):
+        return True
+    cur = os.path.dirname(norm)
+    while cur:
+        if _inside_home(cur):
+            return True
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return False
 
 
 def _display_path(path):
     if not path:
         return ""
-    if path == HOME:
-        return "~"
-    if path.startswith(HOME + "/"):
-        return "~/" + path[len(HOME) + 1:]
+    norm = os.path.normpath(path)
+    for root in HOME_ALIASES:
+        if norm == root:
+            return "~"
+        prefix = root if root.endswith(os.sep) else root + os.sep
+        if norm.startswith(prefix):
+            return "~/" + norm[len(prefix):]
     return path
 
 
@@ -916,28 +947,45 @@ def _inspect_apk_dir(folder):
 def _resolve_exec_check(raw_exe, start_dir=""):
     token = _parse_exec_token(raw_exe)
     if not token:
-        return {"token": "", "exists": False, "resolved": "", "escapes_home": False, "script_hint": None}
+        return {
+            "token": "",
+            "exists": False,
+            "resolved": "",
+            "resolved_start_dir": "",
+            "escapes_home": False,
+            "script_hint": None,
+        }
     expanded = os.path.expanduser(token)
+    expanded_start_dir = os.path.expanduser(start_dir) if start_dir else ""
     if "/" not in expanded:
         found = shutil.which(expanded)
         return {
             "token": expanded,
             "exists": bool(found),
             "resolved": found or "",
+            "resolved_start_dir": "",
             "escapes_home": False,
             "script_hint": None,
         }
-    candidate = expanded if os.path.isabs(expanded) else os.path.join(start_dir or HOME, expanded)
+    candidate = expanded if os.path.isabs(expanded) else os.path.join(expanded_start_dir or HOME, expanded)
     exists = os.path.exists(candidate)
     resolved = ""
+    resolved_start_dir = ""
+    if expanded_start_dir and os.path.exists(expanded_start_dir):
+        try:
+            resolved_start_dir = os.path.realpath(expanded_start_dir)
+        except OSError:
+            resolved_start_dir = ""
     is_link = os.path.islink(candidate)
     escapes = False
     if exists:
         try:
             resolved = os.path.realpath(candidate)
-            norm_cand = os.path.normpath(candidate)
-            declared_in_home = norm_cand == HOME or norm_cand.startswith(HOME + os.sep)
-            escapes = (is_link or declared_in_home) and not _inside_home(candidate) and not resolved.startswith(("/usr/", "/bin/", "/opt/", "/app/"))
+            escapes = (
+                (is_link or _declared_in_home(candidate))
+                and not _inside_home(candidate)
+                and not resolved.startswith(("/usr/", "/bin/", "/opt/", "/app/"))
+            )
         except OSError:
             resolved = candidate
     hint = None
@@ -952,8 +1000,8 @@ def _resolve_exec_check(raw_exe, start_dir=""):
                     if re.search(r"(?:lepton|lepton-steamlaunch|\.apk\b|applications/android/|steam_compat_install_path)", text, re.I):
                         parent = os.path.dirname(resolved or candidate)
                         apk_info, inst, flat_marker = _inspect_apk_dir(parent)
-                        if apk_info is None and start_dir and os.path.isdir(start_dir) and _inside_home(start_dir):
-                            apk_info, inst2, flat2 = _inspect_apk_dir(start_dir)
+                        if apk_info is None and expanded_start_dir and os.path.isdir(expanded_start_dir) and _inside_home(expanded_start_dir):
+                            apk_info, inst2, flat2 = _inspect_apk_dir(expanded_start_dir)
                             inst = inst or inst2
                             flat_marker = flat_marker or flat2
                         hint = {
@@ -970,6 +1018,7 @@ def _resolve_exec_check(raw_exe, start_dir=""):
         "token": token,
         "exists": exists,
         "resolved": resolved,
+        "resolved_start_dir": resolved_start_dir,
         "display_resolved": _display_path(resolved) if resolved else _display_path(candidate),
         "is_symlink": is_link,
         "escapes_home": escapes,
@@ -1064,6 +1113,7 @@ def main():
     print(json.dumps({
         "headset_id": _headset_id(),
         "home": HOME,
+        "home_aliases": list(HOME_ALIASES),
         "cef": cef,
         "steam_accounts": accounts,
         "vdf_shortcuts": vdf_by_account,
@@ -1130,13 +1180,42 @@ def _extract_flatpak_id_from_shortcut(exe, launch_options):
     return None
 
 
-def _shortcut_is_inside(path_val, folder_path):
+def _normalize_probe_path(path_val, home=None, home_aliases=()):
     p = str(path_val or "").strip().strip('"')
-    if not p or not folder_path:
+    if not p:
+        return ""
+    if home:
+        norm_home = posixpath.normpath(home)
+        if p == "~":
+            return norm_home
+        if p.startswith("~/"):
+            return posixpath.normpath(posixpath.join(norm_home, p[2:]))
+        norm_p = posixpath.normpath(p)
+        for alias in home_aliases:
+            if not isinstance(alias, str) or not alias:
+                continue
+            norm_alias = posixpath.normpath(alias)
+            if norm_p == norm_alias:
+                return norm_home
+            alias_prefix = norm_alias if norm_alias.endswith("/") else norm_alias + "/"
+            if norm_p.startswith(alias_prefix):
+                return posixpath.normpath(posixpath.join(norm_home, norm_p[len(alias_prefix):]))
+        return norm_p
+    return posixpath.normpath(p)
+
+
+def _shortcut_is_inside(path_val, folder_path, *, home=None, home_aliases=(), resolved_path=None):
+    if not folder_path:
         return False
-    norm_p = posixpath.normpath(p)
-    norm_f = posixpath.normpath(folder_path)
-    return norm_p == norm_f or norm_p.startswith(norm_f + "/")
+    norm_f = _normalize_probe_path(folder_path, home=home, home_aliases=home_aliases)
+    if not norm_f:
+        return False
+    prefix = norm_f if norm_f.endswith("/") else norm_f + "/"
+    for candidate in (path_val, resolved_path):
+        norm_p = _normalize_probe_path(candidate, home=home, home_aliases=home_aliases)
+        if norm_p and (norm_p == norm_f or norm_p.startswith(prefix)):
+            return True
+    return False
 
 
 def _shortcut_check_lookup(shortcut_checks, sc):
@@ -1301,8 +1380,29 @@ def analyze_probe(probe, saved_items=(), device_id=None):
     # so we can detect multi-shortcut ambiguity cleanly.
     unmanaged_by_folder = {u["folder"]: u for u in unmanaged_android if isinstance(u.get("folder"), str)}
 
+    probe_home = probe.get("home") if isinstance(probe.get("home"), str) and probe.get("home") else None
+    home_aliases = tuple(a for a in (probe.get("home_aliases") or []) if isinstance(a, str) and a)
+
     def get_check(sc):
         return _shortcut_check_lookup(shortcut_checks, sc)
+
+    def shortcut_in_dir(sc, check, folder_path):
+        return (
+            _shortcut_is_inside(
+                sc["exe"],
+                folder_path,
+                home=probe_home,
+                home_aliases=home_aliases,
+                resolved_path=check.get("resolved"),
+            )
+            or _shortcut_is_inside(
+                sc["start_dir"],
+                folder_path,
+                home=probe_home,
+                home_aliases=home_aliases,
+                resolved_path=check.get("resolved_start_dir"),
+            )
+        )
 
     # First pass: detect FC-managed shortcuts and group external shortcuts by target
     remaining_active_shortcuts = []
@@ -1333,8 +1433,7 @@ def analyze_probe(probe, saved_items=(), device_id=None):
         fc_android = next(
             (m for m in managed_android
              if sc["appid"] == m.get("shortcut")
-             or _shortcut_is_inside(sc["exe"], m.get("path"))
-             or _shortcut_is_inside(sc["start_dir"], m.get("path"))),
+             or shortcut_in_dir(sc, check, m.get("path"))),
             None,
         )
         if fc_android:
@@ -1357,7 +1456,7 @@ def analyze_probe(probe, saved_items=(), device_id=None):
             fc_devkit = next(
                 (d for d in devkit_list
                  if d.get("frame_control")
-                 and (_shortcut_is_inside(sc["exe"], d.get("path")) or _shortcut_is_inside(sc["start_dir"], d.get("path")))),
+                 and shortcut_in_dir(sc, check, d.get("path"))),
                 None,
             )
         if fc_devkit:
@@ -1378,7 +1477,7 @@ def analyze_probe(probe, saved_items=(), device_id=None):
             ext_devkit = next(
                 (d for d in devkit_list
                  if not d.get("frame_control")
-                 and (_shortcut_is_inside(sc["exe"], d.get("path")) or _shortcut_is_inside(sc["start_dir"], d.get("path")))),
+                 and shortcut_in_dir(sc, check, d.get("path"))),
                 None,
             )
         if ext_devkit:
@@ -1388,7 +1487,7 @@ def analyze_probe(probe, saved_items=(), device_id=None):
         # Unmanaged ~/Applications/Android/<folder> shortcut?
         ext_android_dir = next(
             (u for u in unmanaged_android
-             if _shortcut_is_inside(sc["exe"], u.get("path")) or _shortcut_is_inside(sc["start_dir"], u.get("path"))),
+             if shortcut_in_dir(sc, check, u.get("path"))),
             None,
         )
         if ext_android_dir:
