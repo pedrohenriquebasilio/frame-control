@@ -1815,6 +1815,15 @@ sys.exit(p.returncode)
                     time.sleep(0.1)
                 self.assertTrue(hs["log"].exists(), "Safe open did not invoke steam")
                 self.assertIn(f"steam steam://rungameid/{expected_gid}", hs["log"].read_text(encoding="utf-8"))
+                # Wait for launch's follow-up library refresh (loadAndroid) to settle before mutating Heroic.
+                page.wait_for(
+                    "(() => {"
+                    " const card = [...document.querySelectorAll('[data-imp-card]')].find(el => el.textContent.includes('Quest Media Player'));"
+                    " const btn = card && card.querySelector('[data-imp=\"launch\"]');"
+                    " return !!btn && !btn.disabled && btn.getAttribute('aria-busy') !== 'true'"
+                    " && document.getElementById('andApps')?.getAttribute('aria-busy') !== 'true';"
+                    "})()"
+                )
 
                 # 7. Stale target refresh in UI: remove Heroic binary on synthetic headset -> Refresh status shows Target missing
                 saved_heroic = hs["heroic"].read_bytes()
@@ -1825,7 +1834,15 @@ sys.exit(p.returncode)
                 })()""")
                 page.wait_for("document.getElementById('installedDetail').open && document.getElementById('installedDetailBody').textContent.includes('Heroic Games')")
                 page.eval("document.querySelector('#installedDetailBody [data-imp=\"refresh\"]').click()")
-                page.wait_for("document.getElementById('installedDetailBody').textContent.includes('Target missing')")
+                page.wait_for(
+                    "(() => {"
+                    " const body = document.getElementById('installedDetailBody');"
+                    " const refresh = body && body.querySelector('[data-imp=\"refresh\"]');"
+                    " const remove = body && body.querySelector('[data-imp=\"remove\"]');"
+                    " return !!body && body.textContent.includes('Target missing')"
+                    " && !!refresh && !refresh.disabled && !!remove && !remove.disabled;"
+                    "})()"
+                )
                 self.assertIsNone(page.eval("document.querySelector('#installedDetailBody [data-imp=\"launch\"]')"))
                 if proof_dir:
                     page.screenshot(Path(proof_dir) / "04-imported-detail-stale.png")
