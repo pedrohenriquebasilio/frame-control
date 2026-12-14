@@ -76,6 +76,16 @@
         "filter": ["*.gz", "*.txt", "README.md"]
       },
       {
+        "from": "../ui/vendor/emuchievements-2.0.5",
+        "to": "ui/vendor/emuchievements-2.0.5",
+        "filter": ["aarch64.gz", "x86_64.gz", "main.py.gz", "source.tar.gz", "LICENSE.txt", "README.md"]
+      },
+      {
+        "from": "../ui/vendor/wine-cellar-0.2.1",
+        "to": "ui/vendor/wine-cellar-0.2.1",
+        "filter": ["aarch64.gz", "main.py.gz", "main.py", "LICENSE.txt", "README.md"]
+      },
+      {
         "from": "../ui/vendor/transformers-4.3.2",
         "to": "ui/vendor/transformers-4.3.2",
         "filter": ["transformers.min.js", "ort-wasm-simd-threaded.mjs", "ort-wasm-simd-threaded.wasm", "*.txt", "README.md"]
@@ -107,7 +117,8 @@
           "frame_power_sample.py",
           "frame_power_report.py",
           "build-framey-fileserver.py",
-          "build-framey-localsend.py"
+          "build-framey-localsend.py",
+          "build-framey-emuchievements.py"
         ]
       },
       {

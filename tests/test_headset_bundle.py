@@ -28,12 +28,32 @@ WRAPPER = 'ui/local-bin/ssh'
 EXTRACT_KWARGS = {'filter': 'data'} if hasattr(tarfile, 'data_filter') else {}
 LOCAL = {
     'ui/server.py', 'ui/server_ssh.py', 'ui/frame_backup_private.py', 'ui/frame_existing.py',
+    'ui/framey_compatibility.py', 'ui/framey-compatibility.json',
+    'ui/vendor/deckyfileserver-1.2.0/aarch64.gz', 'ui/vendor/deckyfileserver-1.2.0/x86_64.gz',
+    'ui/vendor/deckyfileserver-1.2.0/source.tar.gz', 'ui/vendor/deckyfileserver-1.2.0/LICENSE.txt',
+    'ui/vendor/deckyfileserver-1.2.0/GO-LICENSE.txt', 'ui/vendor/deckyfileserver-1.2.0/README.md',
+    'scripts/build-framey-fileserver.py',
+    'ui/vendor/emuchievements-2.0.5/aarch64.gz', 'ui/vendor/emuchievements-2.0.5/x86_64.gz',
+    'ui/vendor/emuchievements-2.0.5/main.py.gz', 'ui/vendor/emuchievements-2.0.5/source.tar.gz',
+    'ui/vendor/emuchievements-2.0.5/LICENSE.txt', 'ui/vendor/emuchievements-2.0.5/README.md',
+    'scripts/build-framey-emuchievements.py',
+    'ui/vendor/wine-cellar-0.2.1/aarch64.gz', 'ui/vendor/wine-cellar-0.2.1/main.py.gz',
+    'ui/vendor/wine-cellar-0.2.1/main.py', 'ui/vendor/wine-cellar-0.2.1/LICENSE.txt',
+    'ui/vendor/wine-cellar-0.2.1/README.md',
+    'ui/vendor/localsend-0.4.5/aarch64.gz', 'ui/vendor/localsend-0.4.5/source.tar.gz',
+    'ui/vendor/localsend-0.4.5/LICENSE.txt', 'ui/vendor/localsend-0.4.5/GO-LICENSE.txt',
+    'ui/vendor/localsend-0.4.5/README.md', 'scripts/build-framey-localsend.py',
+    'ui/vendor/psutil-7.2.2/aarch64.whl', 'ui/vendor/psutil-7.2.2/x86_64.whl',
+    'ui/vendor/psutil-7.2.2/LICENSE.txt', 'ui/vendor/psutil-7.2.2/README.md',
     WRAPPER,
 }
 PANEL = LOCAL | {'ui/frame_headset.py', 'ui/frame_headset_runtime.py', 'ui/headset.html'}
+SYNTHETIC_BINARIES = {name for name in PANEL if name.startswith('ui/vendor/') and name.endswith(('.gz', '.whl'))}
 
 
 def panel_content(name):
+    if name in SYNTHETIC_BINARIES:
+        return b'fixture'
     if name.endswith('.html'):
         return b'<html></html>'
     return (ROOT / name).read_bytes()

@@ -43,9 +43,15 @@ class HeadsetBundle(unittest.TestCase):
         self.assertIn('frame/love/LICENSE.SDL.txt', names)
         for filename in ('aarch64.gz', 'x86_64.gz', 'source.tar.gz', 'LICENSE.txt', 'GO-LICENSE.txt', 'README.md'):
             self.assertIn('ui/vendor/deckyfileserver-1.2.0/'+filename, names)
+        for filename in ('aarch64.gz', 'x86_64.gz', 'main.py.gz', 'source.tar.gz', 'LICENSE.txt', 'README.md'):
+            self.assertIn('ui/vendor/emuchievements-2.0.5/'+filename, names)
+        for filename in ('aarch64.gz', 'main.py.gz', 'main.py', 'LICENSE.txt', 'README.md'):
+            self.assertIn('ui/vendor/wine-cellar-0.2.1/'+filename, names)
         for filename in ('aarch64.gz', 'source.tar.gz', 'LICENSE.txt', 'GO-LICENSE.txt', 'README.md'):
             self.assertIn('ui/vendor/localsend-0.4.5/'+filename, names)
         self.assertIn('scripts/build-framey-fileserver.py', names)
+        self.assertIn('scripts/build-framey-emuchievements.py', names)
+        self.assertIn('ui/framey-compatibility.json', names)
         for name in ('aarch64.whl', 'x86_64.whl', 'LICENSE.txt'):
             self.assertIn('ui/vendor/psutil-7.2.2/'+name, names)
         self.assertFalse(any('\\' in name for name in names))

@@ -59,3 +59,43 @@ test("check-resources requires headset wrapper, backup private helper, importer,
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("afterPack rejects every missing or empty Framey asset", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "frame-res-framey-"));
+  const resources = path.join(root, "resources");
+  const required = [
+    "ui/framey_compatibility.py",
+    "ui/framey-compatibility.json",
+    "ui/vendor/emuchievements-2.0.5/aarch64.gz",
+    "ui/vendor/emuchievements-2.0.5/x86_64.gz",
+    "ui/vendor/emuchievements-2.0.5/main.py.gz",
+    "ui/vendor/emuchievements-2.0.5/source.tar.gz",
+    "ui/vendor/emuchievements-2.0.5/LICENSE.txt",
+    "ui/vendor/emuchievements-2.0.5/README.md",
+    "scripts/build-framey-emuchievements.py",
+    "ui/vendor/wine-cellar-0.2.1/aarch64.gz",
+    "ui/vendor/wine-cellar-0.2.1/main.py.gz",
+    "ui/vendor/wine-cellar-0.2.1/main.py",
+    "ui/vendor/wine-cellar-0.2.1/LICENSE.txt",
+    "ui/vendor/wine-cellar-0.2.1/README.md",
+  ];
+  const context = { electronPlatformName: "linux", appOutDir: root };
+  try {
+    for (const name of checkResources.REQUIRED) {
+      const file = path.join(resources, name);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "x");
+    }
+    await checkResources.default(context);
+    for (const name of required) {
+      const file = path.join(resources, name);
+      fs.unlinkSync(file);
+      await assert.rejects(checkResources.default(context), (error) => error.message.includes(name));
+      fs.writeFileSync(file, "");
+      await assert.rejects(checkResources.default(context), (error) => error.message.includes(name));
+      fs.writeFileSync(file, "x");
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
