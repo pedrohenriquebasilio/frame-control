@@ -173,10 +173,15 @@ assert not os.path.exists(shim_dir), shim_dir
                             with self.assertRaisesRegex(ValueError, re.escape(missing)):
                                 build()
                     path.write_bytes(panel_content(missing))
-                (self.work / WRAPPER).write_bytes((ROOT / WRAPPER).read_bytes().replace(b'\n', b'\r\n'))
-                with tarfile.open(fileobj=io.BytesIO(build())) as archive:
-                    self.assertEqual(archive.getmember(WRAPPER).mode, 0o755)
-                    self.assertNotIn(b'\r', archive.extractfile(WRAPPER).read())
+                wrapper_lf = (ROOT / WRAPPER).read_bytes().replace(b'\r\n', b'\n')
+                for endings, source in (('lf', wrapper_lf), ('crlf', wrapper_lf.replace(b'\n', b'\r\n'))):
+                    (self.work / WRAPPER).write_bytes(source)
+                    with self.subTest(module=module.__name__, endings=endings):
+                        with tarfile.open(fileobj=io.BytesIO(build())) as archive:
+                            self.assertEqual(archive.getmember(WRAPPER).mode, 0o755)
+                            bundled = archive.extractfile(WRAPPER).read()
+                            self.assertNotIn(b'\r', bundled)
+                            self.assertEqual(bundled, wrapper_lf)
 
     @unittest.skipIf(os.name == 'nt', 'POSIX permissions and shell scripts')
     def test_missing_or_non_executable_wrapper_never_falls_back_to_path_ssh(self):
