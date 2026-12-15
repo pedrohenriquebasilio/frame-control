@@ -1452,9 +1452,20 @@ def _determine_steam_account(probe):
     return None, "none", accounts, steam_running
 
 
-def _extract_flatpak_id_from_shortcut(exe, launch_options):
-    token = posixpath.basename(_parse_shortcut_exec_token(exe))
-    if token != "flatpak":
+def _extract_flatpak_id_from_shortcut(exe, launch_options, check=None):
+    check_dict = check if isinstance(check, dict) else {}
+    tokens = []
+    probe_token = check_dict.get("token")
+    if isinstance(probe_token, str) and probe_token:
+        tokens.append(probe_token)
+    probe_resolved = check_dict.get("resolved")
+    if isinstance(probe_resolved, str) and probe_resolved:
+        tokens.append(probe_resolved)
+    if not tokens:
+        parsed = _parse_shortcut_exec_token(exe)
+        if parsed:
+            tokens.append(parsed)
+    if not any(posixpath.basename(tok) == "flatpak" for tok in tokens):
         return None
     m = _FLATPAK_RUN_RE.search(str(launch_options or ""))
     if m and FLATPAK_ID_RE.fullmatch(m.group(1)):
@@ -2076,7 +2087,7 @@ def analyze_probe(probe, saved_items=(), device_id=None):
             continue
 
         # Flatpak-backed Steam shortcut?
-        fp_id = _extract_flatpak_id_from_shortcut(sc["exe"], sc["launch_options"])
+        fp_id = _extract_flatpak_id_from_shortcut(sc["exe"], sc["launch_options"], check=check)
         if fp_id:
             if fp_id in flatpak_by_id:
                 matched_flatpak_shortcuts.setdefault(fp_id, []).append((sc, check))
@@ -2848,7 +2859,7 @@ def _revalidate_steam_shortcut_identity(
                 "This app is now managed directly by Frame Control.",
             )
 
-    live_fp_id = _extract_flatpak_id_from_shortcut(sc["exe"], sc["launch_options"])
+    live_fp_id = _extract_flatpak_id_from_shortcut(sc["exe"], sc["launch_options"], check=check)
     live_devkit = None
     if sc.get("devkit_gameid") and sc["devkit_gameid"] in devkit_by_id:
         live_devkit = devkit_by_id[sc["devkit_gameid"]]
@@ -3121,7 +3132,7 @@ def reconcile_items(saved_items, probe):
         )
         if matched_u is not None and isinstance(matched_u.get("folder"), str):
             active_unmanaged_shortcuts.setdefault(matched_u["folder"], []).append((sc, check))
-        fp_id = _extract_flatpak_id_from_shortcut(sc["exe"], sc["launch_options"])
+        fp_id = _extract_flatpak_id_from_shortcut(sc["exe"], sc["launch_options"], check=check)
         if fp_id:
             active_flatpak_shortcuts.setdefault(fp_id, []).append((sc, check))
     for sc in other_shortcuts:

@@ -2234,6 +2234,195 @@ class SyntheticHeadsetDiscoveryAndLifecycleTests(unittest.TestCase):
                         ep.unlink()
             self.assertEqual(snapshot_tree(home), initial_tree)
 
+    def test_spaced_unquoted_flatpak_uses_probe_identity_for_import_revalidation_and_dispatch(self):
+        """Regression: unquoted Flatpak paths with spaces retain Flatpak identity across probe, stale import, revalidation, and dispatch."""
+        home = self.hs["home"]
+        orig_vdf = self.hs["acct1_vdf"].read_bytes()
+        spaced_dir = home / "Apps/My Tools"
+        fp = spaced_dir / "flatpak"
+        not_fp = spaced_dir / "not-flatpak"
+        initial_tree = snapshot_tree(home)
+        dispatches = []
+        state = {"active": "111111", "cef_shortcuts": []}
+
+        def fake_ssh(cmd, input=None, timeout=45):
+            if cmd == "python3 -":
+                script = input.replace('"/etc/machine-id"', repr(str(self.hs["etc"] / "machine-id")))
+                cef_val = {
+                    "running": True,
+                    "active_account": state["active"],
+                    "shortcuts": state["cef_shortcuts"],
+                    "running_appids": [],
+                }
+                script = script.replace("cef = _cef_probe()", f"cef = {cef_val!r}")
+                env = dict(os.environ, HOME=str(home), PATH=str(self.hs["bin"]) + os.pathsep + os.environ["PATH"])
+                return subprocess.run(
+                    [sys.executable, "-"], input=script, env=env, cwd=home,
+                    capture_output=True, text=True, check=True, timeout=timeout,
+                ).stdout
+            if cmd.startswith("steam steam://rungameid/"):
+                uri = cmd.split()[1]
+                subprocess.run([str(self.hs["bin"] / "steam"), uri], check=True)
+                dispatches.append(uri)
+                return ""
+            raise AssertionError(f"Unexpected SSH command: {cmd}")
+
+        def read_vdf_rows():
+            return json.loads(fake_ssh("python3 -", input=frame_existing._build_probe_script()))["vdf_shortcuts"]["111111"]
+
+        # Helper-level controls: system flatpak, probe-resolved spaced path, and genuine non-Flatpak binaries
+        self.assertEqual(
+            frame_existing._extract_flatpak_id_from_shortcut("flatpak", "run org.mozilla.firefox", {"token": "flatpak", "resolved": "/usr/bin/flatpak"}),
+            "org.mozilla.firefox",
+        )
+        self.assertEqual(
+            frame_existing._extract_flatpak_id_from_shortcut(
+                str(fp), "run org.mozilla.firefox", {"token": str(fp), "resolved": str(fp)},
+            ),
+            "org.mozilla.firefox",
+        )
+        self.assertIsNone(
+            frame_existing._extract_flatpak_id_from_shortcut(
+                "/home/u/Apps/tool /usr/bin/flatpak", "run org.mozilla.firefox",
+                {"token": "/home/u/Apps/tool", "resolved": "/home/u/Apps/tool"},
+            )
+        )
+        self.assertIsNone(
+            frame_existing._extract_flatpak_id_from_shortcut(
+                f"{fp}'", "run org.mozilla.firefox", {"token": f"{fp}'", "resolved": f"{fp}'"},
+            )
+        )
+
+        with mock.patch.object(frame_android, "ssh", side_effect=fake_ssh), \
+             mock.patch.object(server, "ensure_master"), \
+             mock.patch.object(server, "_active_device_id", return_value="dev-a"):
+            try:
+                spaced_dir.mkdir(parents=True)
+                fp.write_bytes((self.hs["bin"] / "flatpak").read_bytes())
+                fp.chmod(0o755)
+                not_fp.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                not_fp.chmod(0o755)
+
+                base_rows = read_vdf_rows()
+                ff_appid = next(r["appid"] for r in base_rows if r["name"] == "Firefox")
+                fx = "org.mozilla.firefox"
+                vlc = "org.videolan.VLC"
+
+                def set_ff(cef_exe, vdf_exe, launch_opts, extra_rows=()):
+                    vdf_rows = [
+                        dict(r, exe=vdf_exe, launch_options=launch_opts) if r["appid"] == ff_appid else dict(r)
+                        for r in base_rows
+                    ] + [dict(x) for x in extra_rows]
+                    cef_rows = [
+                        dict(r, exe=cef_exe, launch_options=launch_opts) if r["appid"] == ff_appid else dict(r)
+                        for r in base_rows
+                    ] + [dict(x) for x in extra_rows]
+                    self.hs["acct1_vdf"].write_bytes(build_shortcuts_vdf(vdf_rows))
+                    state["cef_shortcuts"] = cef_rows
+
+                # 1. Quoted spaced Flatpak + unquoted CEF / quoted VDF + both unquoted: valid controls dispatch cleanly
+                set_ff(f'"{fp}"', f'"{fp}"', f"run {fx}")
+                scan_q = server.imported_action({"action": "scan"})
+                ff_cands = [c for c in scan_q["candidates"] if c["name"] == "Firefox"]
+                self.assertEqual([(c["kind"], c["launcher"].get("appid"), c["launcher"].get("target")) for c in ff_cands], [("flatpak", ff_appid, "~/Apps/My Tools/flatpak")])
+                ff_id = ff_cands[0]["id"]
+                self.assertEqual(len(server.imported_action({"action": "import", "scan_token": scan_q["scan_token"], "ids": [ff_id]})["imported"]), 1)
+
+                for cef_exe, vdf_exe in ((f'"{fp}"', f'"{fp}"'), (str(fp), f'"{fp}"'), (str(fp), str(fp))):
+                    set_ff(cef_exe, vdf_exe, f"run {fx}")
+                    frame_existing.clear_scans()
+                    item = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == ff_id)
+                    self.assertEqual(item["status"], "ready")
+                    self.assertTrue(item["launch_supported"])
+                    dispatches.clear()
+                    server.imported_action({"action": "launch", "id": ff_id})
+                    self.assertEqual(len(dispatches), 1)
+
+                # 2. Stale scan-to-import with unquoted CEF / quoted VDF after changing only launch_options Firefox -> VLC
+                server.imported_action({"action": "remove", "id": ff_id})
+                set_ff(str(fp), f'"{fp}"', f"run {fx}")
+                scan_mixed = server.imported_action({"action": "scan"})
+                self.assertEqual(
+                    [(c["kind"], c["launcher"].get("appid")) for c in scan_mixed["candidates"] if c["name"] == "Firefox"],
+                    [("flatpak", ff_appid)],
+                )
+                set_ff(str(fp), f'"{fp}"', f"run {vlc}")
+                stale_imp = server.imported_action({"action": "import", "scan_token": scan_mixed["scan_token"], "ids": [ff_id]})
+                self.assertEqual(stale_imp["imported"], [])
+                self.assertEqual(len(stale_imp["skipped"]), 1)
+
+                # 3. Saved Firefox reference revalidation: wrong package (VLC) blocks with 409 and 0 RPCs
+                set_ff(str(fp), f'"{fp}"', f"run {fx}")
+                scan_fx = server.imported_action({"action": "scan"})
+                imp_fx = server.imported_action({"action": "import", "scan_token": scan_fx["scan_token"], "ids": [ff_id]})
+                self.assertEqual([(x["kind"], x["name"]) for x in imp_fx["imported"]], [("flatpak", "Firefox")])
+                set_ff(str(fp), f'"{fp}"', f"run {vlc}")
+                frame_existing.clear_scans()
+                reval_vlc = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == ff_id)
+                self.assertEqual(reval_vlc["status"], "stale")
+                self.assertFalse(reval_vlc["launch_supported"])
+                self.assertIn(vlc, reval_vlc["status_detail"])
+                dispatches.clear()
+                with self.assertRaises(server.Failure) as ctx_vlc:
+                    server.imported_action({"action": "launch", "id": ff_id})
+                self.assertEqual(ctx_vlc.exception.status, 409)
+                self.assertEqual(dispatches, [])
+
+                # 4. Missing/uninstalled, ambiguous, and unverified executables fail closed with 0 RPCs
+                set_ff(str(fp), f'"{fp}"', "run org.example.NotInstalled")
+                frame_existing.clear_scans()
+                reval_missing = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == ff_id)
+                self.assertEqual(reval_missing["status"], "stale")
+                self.assertFalse(reval_missing["launch_supported"])
+                dispatches.clear()
+                with self.assertRaises(server.Failure) as ctx_miss:
+                    server.imported_action({"action": "launch", "id": ff_id})
+                self.assertEqual(ctx_miss.exception.status, 409)
+                self.assertEqual(dispatches, [])
+                miss_scan = server.imported_action({"action": "scan"})
+                self.assertFalse(any(c["launcher"].get("appid") == ff_appid for c in miss_scan["candidates"]))
+                self.assertTrue(any(s["category"] == "flatpak" and s["status"] == "stale" for s in miss_scan["skipped"]))
+
+                dup_sys_fp = {"appid": 3200000199, "name": "Firefox System", "exe": f'"{self.hs["bin"] / "flatpak"}"', "launch_options": f"run {fx}"}
+                set_ff(str(fp), f'"{fp}"', f"run {fx}", extra_rows=(dup_sys_fp,))
+                frame_existing.clear_scans()
+                reval_ambig = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == ff_id)
+                self.assertEqual(reval_ambig["status"], "ambiguous")
+                self.assertFalse(reval_ambig["launch_supported"])
+                dispatches.clear()
+                with self.assertRaises(server.Failure) as ctx_ambig:
+                    server.imported_action({"action": "launch", "id": ff_id})
+                self.assertEqual(ctx_ambig.exception.status, 409)
+                self.assertEqual(dispatches, [])
+
+                # 5. Genuine non-Flatpak shortcut with spaces & "run org.mozilla.firefox" stays a generic shortcut
+                non_fp_row = {"appid": 3200000198, "name": "Spaced NonFlatpak", "exe": str(not_fp), "launch_options": f"run {fx}"}
+                set_ff(str(fp), f'"{fp}"', f"run {fx}", extra_rows=(non_fp_row,))
+                scan_nonfp = server.imported_action({"action": "scan"})
+                nonfp_cand = next(c for c in scan_nonfp["candidates"] if c["name"] == "Spaced NonFlatpak")
+                self.assertEqual(nonfp_cand["kind"], "shortcut")
+                self.assertIsNone(nonfp_cand["flatpak_id"])
+
+                # 6. Deleted Flatpak binary (unverified executable) fails closed with 0 RPCs
+                fp.unlink()
+                set_ff(str(fp), f'"{fp}"', f"run {fx}")
+                frame_existing.clear_scans()
+                reval_del = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == ff_id)
+                self.assertEqual(reval_del["status"], "stale")
+                self.assertFalse(reval_del["launch_supported"])
+                dispatches.clear()
+                with self.assertRaises(server.Failure) as ctx_del:
+                    server.imported_action({"action": "launch", "id": ff_id})
+                self.assertEqual(ctx_del.exception.status, 409)
+                self.assertEqual(dispatches, [])
+
+                server.imported_action({"action": "remove", "id": ff_id})
+            finally:
+                self.hs["acct1_vdf"].write_bytes(orig_vdf)
+                if spaced_dir.exists():
+                    shutil.rmtree(spaced_dir)
+            self.assertEqual(snapshot_tree(home), initial_tree)
+
 
 class CrossPlatformAccountTargetAndPackagingTests(unittest.TestCase):
     """Cross-platform safety, account/target isolation, and multi-platform packaging checks."""
