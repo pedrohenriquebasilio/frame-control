@@ -48,6 +48,7 @@ class NotFoundError(FrameError):
     """Referenced import does not exist for this target (HTTP 404)."""
 STORE_FILE = "imported-apps.json"
 MAX_STORE_BYTES = 4 * 1024 * 1024
+MAX_TARGET_LEN = 4096
 SCAN_TTL = 600
 MAX_SCANS = 16
 SHORTCUT_BIT = 0x80000000
@@ -194,15 +195,16 @@ def _save_store(data):
 
 
 def _normalize_launcher_target(raw_target):
-    s = _clean_text(raw_target, 260)
-    if not s or _has_control_chars(s):
+    if not isinstance(raw_target, str) or not raw_target or len(raw_target) > MAX_TARGET_LEN:
         return None
-    if len(s) >= 2 and s[0] in ('"', "'") and s[-1] == s[0] and s[0] not in s[1:-1]:
-        s = s[1:-1].strip()
-    if not s:
+    if _has_control_chars(raw_target):
         return None
-    norm = posixpath.normpath(s)
-    if "/" not in norm or norm in ("/", ".") or norm.endswith("/"):
+    if raw_target.endswith("/") or not (raw_target.startswith("/") or raw_target.startswith("~/")):
+        return None
+    norm = posixpath.normpath(raw_target)
+    if norm in ("/", ".", "..", "~") or norm.endswith("/"):
+        return None
+    if not (norm.startswith("/") or norm.startswith("~/")):
         return None
     return norm
 
@@ -214,8 +216,9 @@ def _normalize_launcher(raw):
     if method == "steam_shortcut":
         appid = _valid_shortcut_appid(raw.get("appid"))
         acct = _valid_steam_account(raw.get("steam_account"))
-        target = _normalize_launcher_target(raw.get("target"))
-        if appid is None:
+        has_target = "target" in raw and raw.get("target") is not None
+        target = _normalize_launcher_target(raw.get("target")) if has_target else None
+        if appid is None or (has_target and target is None):
             return {"method": "none"}
         out = {"method": "steam_shortcut", "appid": appid, "game_id": _shortcut_game_id(appid)}
         if acct:
@@ -226,6 +229,10 @@ def _normalize_launcher(raw):
     if method == "devkit":
         did = raw.get("devkit_id")
         if isinstance(did, str) and frame_titles.ID_RE.fullmatch(did) and did.lower() not in frame_titles.RESERVED_IDS:
+            has_target = "target" in raw and raw.get("target") is not None
+            target = _normalize_launcher_target(raw.get("target")) if has_target else None
+            if has_target and target is None:
+                return {"method": "none"}
             out = {"method": "devkit", "devkit_id": did}
             appid = _valid_shortcut_appid(raw.get("appid"))
             if appid is not None:
@@ -234,7 +241,6 @@ def _normalize_launcher(raw):
             acct = _valid_steam_account(raw.get("steam_account"))
             if acct:
                 out["steam_account"] = acct
-            target = _normalize_launcher_target(raw.get("target"))
             if target:
                 out["target"] = target
             return out
@@ -951,7 +957,7 @@ def _check_devkit_target(game_dir, raw_target):
 
     token = ""
     if len(s) >= 2 and s[0] == '"' and s[-1] == '"' and '"' not in s[1:-1]:
-        inner = s[1:-1].strip()
+        inner = s[1:-1]
         for opt in (inner, inner.replace("\\", "/")):
             if opt:
                 try:
@@ -1103,15 +1109,28 @@ def _scan_flatpaks():
     return out
 
 
-def _parse_exec_token(raw_exec):
+def _parse_exec_token(raw_exec, start_dir=""):
     if not isinstance(raw_exec, str) or not raw_exec.strip():
         return ""
+
+    def _candidate_exists(tok):
+        if not tok or ("/" not in tok and not tok.startswith("~")):
+            return False
+        exp = os.path.expanduser(tok)
+        cand = exp if os.path.isabs(exp) else os.path.join(os.path.expanduser(start_dir) if start_dir else HOME, exp)
+        try:
+            return os.path.isfile(cand)
+        except (OSError, ValueError):
+            return False
+
+    if _candidate_exists(raw_exec):
+        return raw_exec
     s = raw_exec.strip()
     if len(s) >= 2 and s[0] in ('"', "'") and s[-1] == s[0] and s[0] not in s[1:-1]:
-        inner = s[1:-1].strip()
-        if os.path.isfile(os.path.expanduser(inner)):
+        inner = s[1:-1]
+        if _candidate_exists(inner):
             return inner
-    if os.path.isfile(os.path.expanduser(s)):
+    if _candidate_exists(s):
         return s
     try:
         tokens = shlex.split(s)
@@ -1124,19 +1143,21 @@ def _parse_exec_token(raw_exec):
     return ""
 
 
+def _unquote_steam_field(raw_val):
+    if not isinstance(raw_val, str) or not raw_val.strip():
+        return ""
+    trimmed = raw_val.strip()
+    if len(trimmed) >= 2 and trimmed[0] in ('"', "'") and trimmed[-1] == trimmed[0] and trimmed[0] not in trimmed[1:-1]:
+        return trimmed[1:-1]
+    return raw_val
+
+
 def _normalize_shortcut_exe(raw_exe):
-    s = str(raw_exe or "").strip()
-    if len(s) >= 2 and s[0] in ('"', "'") and s[-1] == s[0] and s[0] not in s[1:-1]:
-        s = s[1:-1].strip()
-    return s
+    return _unquote_steam_field(raw_exe)
 
 
 def _normalize_shortcut_start_dir(raw_start_dir):
-    s = str(raw_start_dir or "").strip()
-    if len(s) >= 2 and s[0] in ('"', "'") and s[-1] == s[0] and s[0] not in s[1:-1]:
-        s = s[1:-1].strip()
-    else:
-        s = s.strip('"').strip("'").strip()
+    s = _unquote_steam_field(raw_start_dir)
     return posixpath.normpath(s) if s else ""
 
 
@@ -1157,7 +1178,7 @@ def _inspect_apk_dir(folder):
 
 
 def _resolve_exec_check(raw_exe, start_dir=""):
-    token = _parse_exec_token(raw_exe)
+    token = _parse_exec_token(raw_exe, start_dir)
     if not token:
         return {
             "token": "",
@@ -1340,7 +1361,7 @@ def _inspect_shortcuts(cef, vdf_by_account):
     for row in all_rows:
         exe = row.get("exe") or ""
         sdir = _normalize_shortcut_start_dir(row.get("start_dir"))
-        key = _shortcut_check_key(exe, sdir)
+        key = f"{_normalize_shortcut_exe(exe)}\x00{sdir}"
         if key not in inspected:
             inspected[key] = _resolve_exec_check(exe, sdir)
     return inspected
@@ -1432,7 +1453,7 @@ def _determine_steam_account(probe):
 
 
 def _extract_flatpak_id_from_shortcut(exe, launch_options):
-    token = posixpath.basename(str(exe or "").strip().strip('"'))
+    token = posixpath.basename(_parse_shortcut_exec_token(exe))
     if token != "flatpak":
         return None
     m = _FLATPAK_RUN_RE.search(str(launch_options or ""))
@@ -1442,13 +1463,9 @@ def _extract_flatpak_id_from_shortcut(exe, launch_options):
 
 
 def _normalize_probe_path(path_val, home=None, home_aliases=()):
-    p = str(path_val or "").strip()
-    if len(p) >= 2 and p[0] in ('"', "'") and p[-1] == p[0] and p[0] not in p[1:-1]:
-        p = p[1:-1].strip()
-    else:
-        p = p.strip('"').strip("'").strip()
-    if not p:
+    if not isinstance(path_val, str) or not path_val or _has_control_chars(path_val):
         return ""
+    p = path_val
     if home:
         norm_home = posixpath.normpath(home)
         if p == "~":
@@ -1478,7 +1495,7 @@ def _shortcut_is_inside(path_val, folder_path, *, home=None, home_aliases=(), re
     prefix = norm_f if norm_f.endswith("/") else norm_f + "/"
     # When resolved_path is available, it is the authoritative real target on disk;
     # never allow an un-resolved symlink path inside folder_path to authorize a target outside it.
-    candidates = (resolved_path,) if (isinstance(resolved_path, str) and resolved_path.strip()) else (path_val,)
+    candidates = (resolved_path,) if (isinstance(resolved_path, str) and resolved_path) else (path_val,)
     for candidate in candidates:
         norm_p = _normalize_probe_path(candidate, home=home, home_aliases=home_aliases)
         if norm_p and norm_p.startswith(prefix):
@@ -1486,19 +1503,21 @@ def _shortcut_is_inside(path_val, folder_path, *, home=None, home_aliases=(), re
     return False
 
 
+def _unquote_steam_field(raw_val):
+    if not isinstance(raw_val, str) or not raw_val.strip():
+        return ""
+    trimmed = raw_val.strip()
+    if len(trimmed) >= 2 and trimmed[0] in ('"', "'") and trimmed[-1] == trimmed[0] and trimmed[0] not in trimmed[1:-1]:
+        return trimmed[1:-1]
+    return raw_val
+
+
 def _normalize_shortcut_exe(raw_exe):
-    s = str(raw_exe or "").strip()
-    if len(s) >= 2 and s[0] in ('"', "'") and s[-1] == s[0] and s[0] not in s[1:-1]:
-        s = s[1:-1].strip()
-    return s
+    return _unquote_steam_field(raw_exe)
 
 
 def _normalize_shortcut_start_dir(raw_start_dir):
-    s = str(raw_start_dir or "").strip()
-    if len(s) >= 2 and s[0] in ('"', "'") and s[-1] == s[0] and s[0] not in s[1:-1]:
-        s = s[1:-1].strip()
-    else:
-        s = s.strip('"').strip("'").strip()
+    s = _unquote_steam_field(raw_start_dir)
     return posixpath.normpath(s) if s else ""
 
 
@@ -1507,7 +1526,7 @@ def _parse_shortcut_exec_token(raw_exe):
         return ""
     s = raw_exe.strip()
     if len(s) >= 2 and s[0] in ('"', "'") and s[-1] == s[0] and s[0] not in s[1:-1]:
-        return s[1:-1].strip()
+        return s[1:-1]
     if not any(ch.isspace() for ch in s) and '"' not in s and "'" not in s:
         return s
     try:
@@ -1522,31 +1541,28 @@ def _parse_shortcut_exec_token(raw_exe):
 
 
 def _probe_target_value(check, *, home=None, home_aliases=()):
-    """Canonical display/resolved executable path from a shortcut probe check."""
+    """Canonical literal executable path from a verified shortcut probe check."""
     if not isinstance(check, dict):
         return ""
     resolved = check.get("resolved")
-    if isinstance(resolved, str) and resolved.strip():
+    if isinstance(resolved, str) and resolved:
         norm_r = _normalize_probe_path(resolved, home=home, home_aliases=home_aliases)
         if norm_r:
             if home:
                 norm_home = posixpath.normpath(home)
                 prefix = norm_home if norm_home.endswith("/") else norm_home + "/"
                 if norm_r.startswith(prefix):
-                    return "~/" + norm_r[len(prefix):]
-            return norm_r
-    display = check.get("display_resolved")
-    if isinstance(display, str) and display.strip():
-        return _normalize_probe_path(display)
+                    return _normalize_launcher_target("~/" + norm_r[len(prefix):]) or ""
+            return _normalize_launcher_target(norm_r) or ""
     return ""
 
 
 def _shortcut_resolved_exe_path(sc, check, *, home=None, home_aliases=()):
     """Resolve the shortcut's executable path without ever letting start_dir alone substitute for exe."""
     check_dict = check if isinstance(check, dict) else {}
-    if isinstance(check_dict.get("resolved"), str) and check_dict["resolved"].strip():
+    if isinstance(check_dict.get("resolved"), str) and check_dict["resolved"]:
         return _normalize_probe_path(check_dict["resolved"], home=home, home_aliases=home_aliases)
-    if isinstance(check_dict.get("display_resolved"), str) and check_dict["display_resolved"].strip():
+    if isinstance(check_dict.get("display_resolved"), str) and check_dict["display_resolved"]:
         return _normalize_probe_path(check_dict["display_resolved"], home=home, home_aliases=home_aliases)
     tok = (check_dict.get("token") if isinstance(check_dict.get("token"), str) else "") or _parse_shortcut_exec_token(sc.get("exe"))
     if not tok or ("/" not in tok and not tok.startswith("~")):
@@ -1572,7 +1588,7 @@ def _shortcut_check_lookup(shortcut_checks, sc):
     if not isinstance(shortcut_checks, dict) or not shortcut_checks:
         return {}
     exe = sc.get("exe") or ""
-    raw_start_dir = (sc.get("start_dir") or "").strip().strip('"')
+    raw_start_dir = _normalize_shortcut_start_dir(sc.get("start_dir"))
     norm_key = _shortcut_check_key(exe, sc.get("start_dir"))
     if norm_key in shortcut_checks and isinstance(shortcut_checks[norm_key], dict):
         return shortcut_checks[norm_key]
@@ -1733,25 +1749,19 @@ def _validate_unmanaged_android_folder(u, managed_android_pkgs, *, expected_pack
     return ("ok", "", "", pkg, apk)
 
 
-def _same_probe_target(saved_location, check, *, home=None, home_aliases=()):
+def _same_probe_target(saved_target, check, *, home=None, home_aliases=()):
     """Verify a saved shortcut target path still matches the live resolved path (fails closed if unverifiable)."""
-    if not isinstance(saved_location, str) or not saved_location.strip():
-        return True
-    saved = saved_location.strip()
+    if not isinstance(saved_target, str) or not saved_target or _has_control_chars(saved_target):
+        return False
     check_dict = check if isinstance(check, dict) else {}
-    live_resolved = check_dict.get("resolved") or ""
-    live_display = check_dict.get("display_resolved") or ""
-    if live_resolved and (home or not saved.startswith("~")):
-        return (
-            _normalize_probe_path(saved, home=home, home_aliases=home_aliases)
-            == _normalize_probe_path(live_resolved, home=home, home_aliases=home_aliases)
-        )
-    if live_display:
-        return (
-            _normalize_probe_path(saved, home=home, home_aliases=home_aliases)
-            == _normalize_probe_path(live_display, home=home, home_aliases=home_aliases)
-        )
-    return False
+    live_resolved = check_dict.get("resolved")
+    if not isinstance(live_resolved, str) or not live_resolved or _has_control_chars(live_resolved):
+        return False
+    if saved_target.startswith("~") and not home:
+        return False
+    norm_saved = _normalize_probe_path(saved_target, home=home, home_aliases=home_aliases)
+    norm_live = _normalize_probe_path(live_resolved, home=home, home_aliases=home_aliases)
+    return bool(norm_saved and norm_live and norm_saved == norm_live)
 
 
 def _saved_account_of(item):
@@ -1798,7 +1808,15 @@ def _candidate_identity_matches(scanned_cand, live_cand):
     ):
         if scanned_cand.get(key) != live_cand.get(key):
             return False
-    return _normalize_launcher(scanned_cand.get("launcher")) == _normalize_launcher(live_cand.get("launcher"))
+    raw_scanned = scanned_cand.get("launcher")
+    raw_live = live_cand.get("launcher")
+    norm_scanned = _normalize_launcher(raw_scanned)
+    norm_live = _normalize_launcher(raw_live)
+    if isinstance(raw_scanned, dict) and raw_scanned.get("method", "none") != norm_scanned.get("method"):
+        return False
+    if isinstance(raw_live, dict) and raw_live.get("method", "none") != norm_live.get("method"):
+        return False
+    return norm_scanned == norm_live
 
 
 def _collect_live_shortcuts(probe, active_account, account_state):
@@ -2443,12 +2461,22 @@ def analyze_probe(probe, saved_items=(), device_id=None):
                 continue
             acct = sc["steam_account"] or active_account
             resolved_target = _probe_target_value(sc_check, home=probe_home, home_aliases=home_aliases)
+            if not resolved_target:
+                skipped.append({
+                    "name": (sc["name"] if sc.get("name") else None) or d.get("name") or gid,
+                    "source_label": "External Devkit game",
+                    "category": "devkit",
+                    "status": "stale",
+                    "reason": "The Devkit Steam shortcut target could not be verified on the Frame.",
+                    "location": d.get("display_path") or "",
+                })
+                continue
             launcher = {
                 "method": "devkit",
                 "devkit_id": gid,
                 "appid": sc["appid"],
                 "game_id": sc["game_id"],
-                **({"target": resolved_target} if resolved_target else {}),
+                "target": resolved_target,
                 **({"steam_account": acct} if acct else {}),
             }
             launch_supported = True
@@ -2848,8 +2876,8 @@ def _revalidate_steam_shortcut_identity(
             )
             return ("stale", "Shortcut changed", detail)
         launcher = item.get("launcher") if isinstance(item.get("launcher"), dict) else {}
-        saved_target = launcher.get("target") or ""
-        if saved_target and not _same_probe_target(saved_target, check, home=probe_home, home_aliases=home_aliases):
+        has_saved_target = "target" in launcher and launcher.get("target") is not None
+        if has_saved_target and not _same_probe_target(launcher.get("target"), check, home=probe_home, home_aliases=home_aliases):
             return (
                 "stale",
                 "Shortcut changed",
@@ -2898,13 +2926,14 @@ def _revalidate_steam_shortcut_identity(
                     "Steam shortcut no longer points to this Android app folder; launch disabled.",
                 )
             launcher = item.get("launcher") if isinstance(item.get("launcher"), dict) else {}
-            saved_target = launcher.get("target") or ""
-            if not saved_target:
+            has_saved_target = "target" in launcher and launcher.get("target") is not None
+            saved_target = launcher.get("target") if has_saved_target else ""
+            if not has_saved_target:
                 saved_loc = item.get("location") or ""
                 if saved_loc and _shortcut_is_inside(saved_loc, u.get("path"), home=probe_home, home_aliases=home_aliases):
                     saved_target = saved_loc
             script_hint = check.get("script_hint") if isinstance(check.get("script_hint"), dict) else None
-            if saved_target:
+            if has_saved_target or saved_target:
                 if not _same_probe_target(saved_target, check, home=probe_home, home_aliases=home_aliases):
                     return (
                         "stale",
@@ -2952,8 +2981,9 @@ def _revalidate_steam_shortcut_identity(
                 "Steam shortcut no longer points to an Android / Lepton launcher; launch disabled.",
             )
         launcher = item.get("launcher") if isinstance(item.get("launcher"), dict) else {}
-        saved_target = launcher.get("target") or item.get("location") or ""
-        if not _same_probe_target(saved_target, check, home=probe_home, home_aliases=home_aliases):
+        has_saved_target = "target" in launcher and launcher.get("target") is not None
+        saved_target = launcher.get("target") if has_saved_target else (item.get("location") or "")
+        if (has_saved_target or saved_target) and not _same_probe_target(saved_target, check, home=probe_home, home_aliases=home_aliases):
             return (
                 "stale",
                 "Shortcut changed",
@@ -3030,8 +3060,9 @@ def _revalidate_steam_shortcut_identity(
                 "Steam shortcut now points to an Android / Lepton app instead of the saved launcher; launch disabled.",
             )
         launcher = item.get("launcher") if isinstance(item.get("launcher"), dict) else {}
-        saved_target = launcher.get("target") or item.get("location") or ""
-        if not _same_probe_target(saved_target, check, home=probe_home, home_aliases=home_aliases):
+        has_saved_target = "target" in launcher and launcher.get("target") is not None
+        saved_target = launcher.get("target") if has_saved_target else (item.get("location") or "")
+        if (has_saved_target or saved_target) and not _same_probe_target(saved_target, check, home=probe_home, home_aliases=home_aliases):
             return (
                 "stale",
                 "Shortcut changed",
@@ -3266,29 +3297,28 @@ def reconcile_items(saved_items, probe):
                 status_detail = "The Devkit game folder exists, but it is no longer registered with Steam."
             else:
                 sc_check = active_matches[0][1] if active_matches else None
-                saved_target = launcher.get("target") or ""
-                if sc_check is not None and saved_target and not _same_probe_target(saved_target, sc_check, home=probe_home, home_aliases=home_aliases):
+                target_state, target_reason = _devkit_target_validation(d, sc_check=sc_check)
+                has_saved_target = "target" in launcher and launcher.get("target") is not None
+                if target_state == "unsupported":
+                    status = "unsupported"
+                    status_label = "Unsupported launcher"
+                    status_detail = target_reason
+                elif target_state == "stale":
+                    status = "stale"
+                    status_label = "Target missing"
+                    status_detail = target_reason
+                elif sc_check is not None and has_saved_target and not _same_probe_target(launcher.get("target"), sc_check, home=probe_home, home_aliases=home_aliases):
                     status = "stale"
                     status_label = "Shortcut changed"
                     status_detail = "Steam shortcut target changed on the Frame; refresh or re-import before opening."
                 else:
-                    target_state, target_reason = _devkit_target_validation(d, sc_check=sc_check)
-                    if target_state == "unsupported":
-                        status = "unsupported"
-                        status_label = "Unsupported launcher"
-                        status_detail = target_reason
-                    elif target_state == "stale":
-                        status = "stale"
-                        status_label = "Target missing"
-                        status_detail = target_reason
-                    else:
-                        matched_appid = active_matches[0][0]["appid"] if active_matches else saved_appid
-                        if matched_appid in running_appids or saved_appid in running_appids:
-                            running = True
-                        status = "ready"
-                        status_label = "Running" if running else "Ready to open"
-                        status_detail = "Opens via existing Steam Devkit game ID."
-                        launch_supported = True
+                    matched_appid = active_matches[0][0]["appid"] if active_matches else saved_appid
+                    if matched_appid in running_appids or saved_appid in running_appids:
+                        running = True
+                    status = "ready"
+                    status_label = "Running" if running else "Ready to open"
+                    status_detail = "Opens via existing Steam Devkit game ID."
+                    launch_supported = True
 
         else:
             kind = item.get("kind")
@@ -3500,7 +3530,8 @@ def import_selected(scan_token, ids, device_id=None):
                 skipped.append({"id": item_id, "name": cand["name"], "reason": "App or launcher changed since scanning. Scan again before importing."})
                 continue
             record = _normalize_saved_item({**live_cand, "imported_at": now})
-            if not record:
+            live_method = live_cand.get("launcher", {}).get("method", "none") if isinstance(live_cand.get("launcher"), dict) else "none"
+            if not record or (live_method != "none" and record["launcher"].get("method") == "none"):
                 skipped.append({"id": item_id, "name": live_cand.get("name"), "reason": "Unsupported entry."})
                 continue
             bucket["items"].append(record)

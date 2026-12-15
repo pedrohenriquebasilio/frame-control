@@ -1819,6 +1819,226 @@ class SyntheticHeadsetDiscoveryAndLifecycleTests(unittest.TestCase):
                         extra.unlink()
             self.assertEqual(snapshot_tree(home), initial_tree)
 
+    def test_lossless_launcher_targets_preserve_quotes_spaces_and_long_paths_across_probe_and_dispatch(self):
+        """Follow-up regression: literal trailing quotes/spaces and >260-char targets stay lossless across probe, import, reload, and Open."""
+        home = self.hs["home"]
+        heroic = self.hs["heroic"]
+        heroic_apos = Path(str(heroic) + "'")
+        heroic_space = Path(str(heroic) + " ")
+        spaced_dir = home / "Apps" / "Bob's Space Dir"
+        spaced_sh = spaced_dir / "my game.sh"
+        vr_dir = home / "Applications/Android/org.external.vrgame"
+        vr_launch = vr_dir / "launch.sh"
+        deep_root = vr_dir / ("a" * 105)
+        deep_dir = deep_root / ("b" * 105)
+        long_a = deep_dir / "launch-one.sh"
+        long_b = deep_dir / "launch-two.sh"
+        orig_vdf = self.hs["acct1_vdf"].read_bytes()
+        initial_tree = snapshot_tree(home)
+        dispatches = []
+        state = {"active": "111111", "cef_shortcuts": []}
+
+        def fake_ssh(cmd, input=None, timeout=45):
+            if cmd == "python3 -":
+                script = input.replace('"/etc/machine-id"', repr(str(self.hs["etc"] / "machine-id")))
+                cef_val = {
+                    "running": True,
+                    "active_account": state["active"],
+                    "shortcuts": state["cef_shortcuts"],
+                    "running_appids": [],
+                }
+                script = script.replace("cef = _cef_probe()", f"cef = {cef_val!r}")
+                env = dict(os.environ, HOME=str(home), PATH=str(self.hs["bin"]) + os.pathsep + os.environ["PATH"])
+                return subprocess.run(
+                    [sys.executable, "-"], input=script, env=env, cwd=home,
+                    capture_output=True, text=True, check=True, timeout=timeout,
+                ).stdout
+            if cmd.startswith("steam steam://rungameid/"):
+                uri = cmd.split()[1]
+                subprocess.run([str(self.hs["bin"] / "steam"), uri], check=True)
+                dispatches.append(uri)
+                return ""
+            raise AssertionError(f"Unexpected SSH command: {cmd}")
+
+        def read_vdf_rows():
+            return json.loads(fake_ssh("python3 -", input=frame_existing._build_probe_script()))["vdf_shortcuts"]["111111"]
+
+        def write_rows(rows):
+            self.hs["acct1_vdf"].write_bytes(build_shortcuts_vdf(rows))
+            state["cef_shortcuts"] = [dict(r) for r in rows]
+
+        def set_shortcut(appid, exe, start_dir=None):
+            rows = [dict(r) for r in read_vdf_rows()]
+            row = next(r for r in rows if r["appid"] == appid)
+            row["exe"] = exe
+            if start_dir is not None:
+                row["start_dir"] = start_dir
+            write_rows(rows)
+
+        state["cef_shortcuts"] = read_vdf_rows()
+
+        with mock.patch.object(frame_android, "ssh", side_effect=fake_ssh), \
+             mock.patch.object(server, "ensure_master"), \
+             mock.patch.object(server, "_active_device_id", return_value="dev-a"):
+            try:
+                # --- Part A: literal trailing apostrophe, trailing space, and spaced/apostrophe paths ---
+                for extra in (heroic_apos, heroic_space):
+                    extra.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                    extra.chmod(0o755)
+                spaced_dir.mkdir(parents=True)
+                spaced_sh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                spaced_sh.chmod(0o755)
+
+                scan_h = server.imported_action({"action": "scan"})
+                h_cand = next(c for c in scan_h["candidates"] if c["name"] == "Heroic Games")
+                h_id = h_cand["id"]
+                h_appid = h_cand["launcher"]["appid"]
+                self.assertEqual(h_cand["launcher"]["target"], "~/Apps/Heroic/heroic.AppImage")
+
+                # Repoint to heroic.AppImage' (distinct file ending in literal apostrophe) -> stale scan rejected
+                set_shortcut(h_appid, f'"{heroic_apos}"')
+                stale_apos_imp = server.imported_action({"action": "import", "scan_token": scan_h["scan_token"], "ids": [h_id]})
+                self.assertEqual(stale_apos_imp["imported"], [])
+                self.assertEqual(len(stale_apos_imp["skipped"]), 1)
+
+                # Restore heroic.AppImage, import cleanly, verify valid Open dispatches once
+                self.hs["acct1_vdf"].write_bytes(orig_vdf)
+                state["cef_shortcuts"] = read_vdf_rows()
+                h_imp = server.imported_action({"action": "import", "scan_token": server.imported_action({"action": "scan"})["scan_token"], "ids": [h_id]})
+                self.assertEqual(len(h_imp["imported"]), 1)
+                frame_existing.clear_scans()
+                h_ok = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == h_id)
+                self.assertEqual(h_ok["status"], "ready")
+                dispatches.clear()
+                server.imported_action({"action": "launch", "id": h_id})
+                self.assertEqual(len(dispatches), 1)
+
+                # Repoint saved Heroic to heroic.AppImage' and heroic.AppImage<space> -> both stale, 409, 0 dispatches
+                for wrong_exe in (f'"{heroic_apos}"', f'"{heroic_space}"'):
+                    with self.subTest(wrong_exe=wrong_exe):
+                        set_shortcut(h_appid, wrong_exe)
+                        frame_existing.clear_scans()
+                        ref_wrong = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == h_id)
+                        self.assertEqual(ref_wrong["status"], "stale")
+                        self.assertFalse(ref_wrong["launch_supported"])
+                        dispatches.clear()
+                        with self.assertRaises(server.Failure) as ctx_wrong:
+                            server.imported_action({"action": "launch", "id": h_id})
+                        self.assertEqual(ctx_wrong.exception.status, 409)
+                        self.assertEqual(dispatches, [])
+
+                # Genuine positive: import heroic.AppImage' directly -> ready & dispatches (quoted and unquoted equivalents),
+                # then repointing back to heroic.AppImage fails closed
+                server.imported_action({"action": "remove", "id": h_id})
+                set_shortcut(h_appid, f'"{heroic_apos}"')
+                apos_scan = server.imported_action({"action": "scan"})
+                apos_cand = next(c for c in apos_scan["candidates"] if c["id"] == h_id)
+                self.assertEqual(apos_cand["launcher"]["target"], "~/Apps/Heroic/heroic.AppImage'")
+                apos_imp = server.imported_action({"action": "import", "scan_token": apos_scan["scan_token"], "ids": [h_id]})
+                self.assertEqual(apos_imp["imported"][0]["launcher"]["target"], "~/Apps/Heroic/heroic.AppImage'")
+                for equiv_exe in (f'"{heroic_apos}"', str(heroic_apos)):
+                    set_shortcut(h_appid, equiv_exe)
+                    frame_existing.clear_scans()
+                    ref_apos = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == h_id)
+                    self.assertEqual(ref_apos["status"], "ready")
+                    self.assertTrue(ref_apos["launch_supported"])
+                    dispatches.clear()
+                    server.imported_action({"action": "launch", "id": h_id})
+                    self.assertEqual(len(dispatches), 1)
+                set_shortcut(h_appid, f'"{heroic}"')
+                frame_existing.clear_scans()
+                ref_back = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == h_id)
+                self.assertEqual(ref_back["status"], "stale")
+                dispatches.clear()
+                with self.assertRaises(server.Failure) as ctx_back:
+                    server.imported_action({"action": "launch", "id": h_id})
+                self.assertEqual(ctx_back.exception.status, 409)
+                self.assertEqual(dispatches, [])
+
+                # Genuine positive: spaced path with internal apostrophe imports, reloads ready, and dispatches
+                server.imported_action({"action": "remove", "id": h_id})
+                set_shortcut(h_appid, f'"{spaced_sh}"', start_dir=f'"{spaced_dir}"')
+                sp_scan = server.imported_action({"action": "scan"})
+                sp_imp = server.imported_action({"action": "import", "scan_token": sp_scan["scan_token"], "ids": [h_id]})
+                self.assertEqual(sp_imp["imported"][0]["launcher"]["target"], "~/Apps/Bob's Space Dir/my game.sh")
+                frame_existing.clear_scans()
+                ref_sp = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == h_id)
+                self.assertEqual(ref_sp["status"], "ready")
+                dispatches.clear()
+                server.imported_action({"action": "launch", "id": h_id})
+                self.assertEqual(len(dispatches), 1)
+                server.imported_action({"action": "remove", "id": h_id})
+
+                # --- Part B: >260-char Android launcher & two distinct paths sharing first 260 chars ---
+                self.hs["acct1_vdf"].write_bytes(orig_vdf)
+                state["cef_shortcuts"] = read_vdf_rows()
+                deep_dir.mkdir(parents=True)
+                for f in (long_a, long_b):
+                    f.write_bytes(vr_launch.read_bytes())
+                    f.chmod(0o755)
+
+                vr_rows = read_vdf_rows()
+                vr_appid = next(r["appid"] for r in vr_rows if r["name"] == "External VR Game")
+                set_shortcut(vr_appid, f'"{long_a}"')
+
+                long_scan = server.imported_action({"action": "scan"})
+                vr_cand = next(c for c in long_scan["candidates"] if c["name"] == "External VR Game")
+                vr_id = vr_cand["id"]
+                expected_a = f"~/Applications/Android/org.external.vrgame/{'a' * 105}/{'b' * 105}/launch-one.sh"
+                expected_b = f"~/Applications/Android/org.external.vrgame/{'a' * 105}/{'b' * 105}/launch-two.sh"
+                self.assertEqual(len(expected_a), 268)
+                self.assertEqual(expected_a[:260], expected_b[:260])
+                self.assertEqual(vr_cand["launcher"]["target"], expected_a)
+
+                # Repoint to launch-two.sh (shares first 262 chars) -> identity mismatch, stale scan rejected
+                set_shortcut(vr_appid, f'"{long_b}"')
+                live_b = next(c for c in frame_existing.analyze_probe(frame_existing.probe_frame(), device_id="dev-a")["candidates"] if c["id"] == vr_id)
+                self.assertEqual(live_b["launcher"]["target"], expected_b)
+                self.assertFalse(frame_existing._candidate_identity_matches(vr_cand, live_b))
+                stale_long = server.imported_action({"action": "import", "scan_token": long_scan["scan_token"], "ids": [vr_id]})
+                self.assertEqual(stale_long["imported"], [])
+                self.assertEqual(len(stale_long["skipped"]), 1)
+
+                # Restore launch-one.sh -> import preserves full 268-char target; reload ready & Open dispatches
+                set_shortcut(vr_appid, f'"{long_a}"')
+                imp_long = server.imported_action({"action": "import", "scan_token": server.imported_action({"action": "scan"})["scan_token"], "ids": [vr_id]})
+                self.assertEqual(len(imp_long["imported"]), 1)
+                self.assertEqual(imp_long["imported"][0]["launcher"]["target"], expected_a)
+                for equiv_long in (f'"{long_a}"', f"'{long_a}'", str(long_a)):
+                    set_shortcut(vr_appid, equiv_long)
+                    frame_existing.clear_scans()
+                    ref_long = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == vr_id)
+                    self.assertEqual(ref_long["status"], "ready")
+                    self.assertTrue(ref_long["launch_supported"])
+                    dispatches.clear()
+                    server.imported_action({"action": "launch", "id": vr_id})
+                    self.assertEqual(len(dispatches), 1)
+
+                # Repoint saved 268-char launcher to launch-two.sh (same first 262 chars) -> stale, 409, 0 dispatches
+                set_shortcut(vr_appid, f'"{long_b}"')
+                frame_existing.clear_scans()
+                ref_long_stale = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == vr_id)
+                self.assertEqual(ref_long_stale["status"], "stale")
+                self.assertFalse(ref_long_stale["launch_supported"])
+                dispatches.clear()
+                with self.assertRaises(server.Failure) as ctx_long:
+                    server.imported_action({"action": "launch", "id": vr_id})
+                self.assertEqual(ctx_long.exception.status, 409)
+                self.assertEqual(dispatches, [])
+
+                server.imported_action({"action": "remove", "id": vr_id})
+                self.assertEqual(server.imported_action({"action": "refresh"})["items"], [])
+            finally:
+                self.hs["acct1_vdf"].write_bytes(orig_vdf)
+                for extra in (heroic_apos, heroic_space):
+                    if extra.exists() or extra.is_symlink():
+                        extra.unlink()
+                if spaced_dir.exists():
+                    shutil.rmtree(spaced_dir)
+                if deep_root.exists():
+                    shutil.rmtree(deep_root)
+            self.assertEqual(snapshot_tree(home), initial_tree)
+
     def test_multi_apk_all_android_discovery_paths_fail_closed_and_preserve_single_apk(self):
         """P1 #2 regression: enumerate all APKs across _inspect_apk_dir, _scan_android_dirs, and _scan_lepton_compat before selecting."""
         home = self.hs["home"]
@@ -2314,30 +2534,72 @@ class CrossPlatformAccountTargetAndPackagingTests(unittest.TestCase):
                 frame_existing.import_selected(scan_res["scan_token"], [keep_id], device_id=None)
 
     def test_launcher_target_normalization_and_same_probe_target_fail_closed(self):
+        # Canonical literal filesystem paths normalize dot segments without stripping quotes/spaces or truncating >260 chars
         norm = frame_existing._normalize_launcher({
             "method": "steam_shortcut",
             "appid": 3200000102,
             "steam_account": "111111",
-            "target": '"~/Applications/Android/org.external.vrgame/./launch.sh"',
+            "target": "~/Applications/Android/org.external.vrgame/./launch.sh",
         })
         self.assertEqual(norm["target"], "~/Applications/Android/org.external.vrgame/launch.sh")
 
-        # Control chars or non-path values are dropped from target
-        bad_norm = frame_existing._normalize_launcher({
-            "method": "steam_shortcut",
-            "appid": 3200000102,
-            "target": "/home/deck/bad\npath",
-        })
-        self.assertNotIn("target", bad_norm)
+        long_a = f"~/Applications/Android/org.external.vrgame/{'a' * 105}/{'b' * 105}/launch-one.sh"
+        long_b = f"~/Applications/Android/org.external.vrgame/{'a' * 105}/{'b' * 105}/launch-two.sh"
+        self.assertEqual(len(long_a), 268)
+        self.assertEqual(long_a[:260], long_b[:260])
+        self.assertEqual(
+            frame_existing._normalize_launcher({"method": "steam_shortcut", "appid": 3200000102, "target": long_a})["target"],
+            long_a,
+        )
+        for literal in ("~/Apps/Heroic/heroic.AppImage'", '~/Apps/Heroic/heroic.AppImage"', "~/Apps/Heroic/heroic.AppImage "):
+            self.assertEqual(
+                frame_existing._normalize_launcher({"method": "steam_shortcut", "appid": 3200000102, "target": literal})["target"],
+                literal,
+            )
 
-        # _same_probe_target fails closed when live check has no resolved/display path or tilde cannot be resolved
+        # Rejected targets fail closed to method="none" (never downgraded into a weaker target-less legacy launcher)
+        for bad_target in (
+            "/home/deck/bad\npath",
+            '"~/Applications/Android/org.external.vrgame/./launch.sh"',
+            "/" + "a" * (frame_existing.MAX_TARGET_LEN + 1),
+            "",
+            "relative/path.sh",
+            "~/Apps/dir/",
+        ):
+            bad_sc = frame_existing._normalize_launcher({"method": "steam_shortcut", "appid": 3200000102, "target": bad_target})
+            self.assertEqual(bad_sc, {"method": "none"})
+            bad_dk = frame_existing._normalize_launcher({"method": "devkit", "devkit_id": "ValveClientBuild", "target": bad_target})
+            self.assertEqual(bad_dk, {"method": "none"})
+
+        # Genuine legacy records without a target key remain representable
+        legacy = frame_existing._normalize_launcher({"method": "steam_shortcut", "appid": 3200000102, "steam_account": "111111"})
+        self.assertEqual(legacy["method"], "steam_shortcut")
+        self.assertNotIn("target", legacy)
+
+        # _same_probe_target compares full verified resolved targets losslessly and never falls back to display_resolved
         self.assertFalse(frame_existing._same_probe_target("~/Apps/a.sh", {}))
+        self.assertFalse(frame_existing._same_probe_target("~/Apps/a.sh", {"display_resolved": "~/Apps/a.sh"}, home="/home/deck"))
         self.assertFalse(frame_existing._same_probe_target("~/Apps/a.sh", {"resolved": "/home/deck/Apps/a.sh"}))
         self.assertTrue(frame_existing._same_probe_target(
             "~/Apps/a.sh", {"resolved": "/home/deck/Apps/a.sh"}, home="/home/deck",
         ))
+        self.assertTrue(frame_existing._same_probe_target(
+            "~/Apps/a.sh", {"resolved": "/var/home/deck/Apps/a.sh"}, home="/home/deck", home_aliases=("/home/deck", "/var/home/deck"),
+        ))
         self.assertFalse(frame_existing._same_probe_target(
             "~/Apps/a.sh", {"resolved": "/home/deck/Apps/b.sh"}, home="/home/deck",
+        ))
+        self.assertFalse(frame_existing._same_probe_target(
+            "~/Apps/heroic.AppImage", {"resolved": "/home/deck/Apps/heroic.AppImage'"}, home="/home/deck",
+        ))
+        self.assertFalse(frame_existing._same_probe_target(
+            "~/Apps/heroic.AppImage", {"resolved": "/home/deck/Apps/heroic.AppImage "}, home="/home/deck",
+        ))
+        self.assertTrue(frame_existing._same_probe_target(
+            long_a, {"resolved": "/home/deck/" + long_a[2:]}, home="/home/deck",
+        ))
+        self.assertFalse(frame_existing._same_probe_target(
+            long_a, {"resolved": "/home/deck/" + long_b[2:]}, home="/home/deck",
         ))
 
 
