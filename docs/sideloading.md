@@ -9,6 +9,11 @@ Linux Runtime) chosen from the program itself.
 
 For Android APKs, see [apks.md](apks.md) instead.
 
+Already sideloaded games or apps on the Frame before installing Frame Control?
+Use **Import existing…** (in **Games → Installed → Sideloaded** or **Apps →
+Installed**) to add them by reference without modifying their files or saves.
+See [import-existing.md](import-existing.md).
+
 **Status: nothing here has run on a headset yet.** Every device-side step is
 **inferred from Valve's steamos-devkit source** (release v0.20260925.1). The
 local steps (reading the zip, picking the program and runtime, building the

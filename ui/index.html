@@ -321,13 +321,16 @@
 <div class="lib" id="androidLibrary">
       <div class="lib-head"><div><h2>Installed apps</h2><p id="libSummary">Installed on this Frame. Open an app or choose More for its settings.</p></div>
         <div class="lib-tools"><input id="libQ" type="search" aria-label="Filter your apps" placeholder="Filter your apps">
-          <details id="libFilterMenu" class="library-filter-menu"><summary id="libFilterLabel">Filters</summary><div class="store-chips" id="libFilters"><button data-lib="all" aria-pressed="true">All apps</button><button data-lib="vr" aria-pressed="false">VR</button><button data-lib="flat" aria-pressed="false">Flat-screen</button><button data-lib="running" aria-pressed="false">Running</button></div></details></div></div>
+          <details id="libFilterMenu" class="library-filter-menu"><summary id="libFilterLabel">Filters</summary><div class="store-chips" id="libFilters"><button data-lib="all" aria-pressed="true">All apps</button><button data-lib="vr" aria-pressed="false">VR</button><button data-lib="flat" aria-pressed="false">Flat-screen</button><button data-lib="running" aria-pressed="false">Running</button><button data-lib="imported" aria-pressed="false">Imported</button></div></details>
+          <button type="button" class="small" id="importExistingBtn" data-import-existing title="Find apps already sideloaded on this Frame before Frame Control">Import existing…</button></div></div>
       <div id="androidLoadError" class="inline-error" role="status" hidden><span id="androidLoadMessage"></span><button id="androidRetry">Retry</button></div><div class="lib-grid" id="andApps"><div class="sub">Loading…</div></div>
     </div>
   <section class="panel" id="sideloaded">
     <div class="shelf-head"><h2>Sideloaded titles</h2><span class="count" id="titleCount"></span><span class="spacer"></span>
+      <button type="button" class="small" id="sideloadImportExisting" data-import-existing title="Find apps and shortcuts already sideloaded on this Frame">Import existing…</button>
       <button class="small" id="titleAdd" title="Pick a game's .zip or .exe to add to the Steam library">+ Add a game…</button></div>
     <div class="list" id="titleList"><div class="sub">Loading…</div></div>
+    <div class="list imported-shortcuts" id="importedShortcutsList" hidden></div>
     <div class="hint">Your own Linux or Windows builds, added to the Steam library as Devkit Games. Drop a game's
       <code>.zip</code>, folder or <code>.exe</code> anywhere in this window.</div>
   </section>
@@ -1031,6 +1034,32 @@
   <span class="sub" id="drawerHint">Show ▴</span>
 </div>
 <dialog class="dlg installed-detail" id="installedDetail" aria-labelledby="installedTitle"><button class="store-close" data-close="installedDetail" aria-label="Close app details">×</button><div id="installedDetailBody"></div></dialog>
+<dialog class="dlg installed-detail existing-import-dlg" id="existingImportDlg" aria-labelledby="existingImportTitle">
+  <div class="install-chooser-head"><span class="eyebrow">Reference import · read-only discovery</span><button type="button" id="existingImportClose" class="store-close" aria-label="Close import existing apps">×</button></div>
+  <h2 id="existingImportTitle">Import existing apps</h2>
+  <p class="sub">Find apps already sideloaded on this Frame before Frame Control (Android/Lepton, Steam non-Steam shortcuts, Devkit games, or Flatpak). Frame Control adds a reference only — original launchers, saves, and files are never modified.</p>
+  <div class="existing-import-bar">
+    <div id="existingImportStatus" class="sub" role="status" aria-live="polite">Ready to scan this Frame.</div>
+    <div class="existing-import-bar-actions">
+      <button type="button" class="small" id="existingImportSelectRec" hidden>Select recommended</button>
+      <button type="button" class="small" id="existingImportSelectNone" hidden>Clear</button>
+      <button type="button" class="small" id="existingImportScan">Rescan</button>
+    </div>
+  </div>
+  <div id="existingImportWarnings" class="existing-import-warnings" hidden></div>
+  <div id="existingImportError" class="inline-error" role="alert" hidden></div>
+  <div id="existingImportList" class="existing-import-list" aria-busy="false"></div>
+  <details id="existingImportSkippedWrap" class="existing-import-skipped" hidden>
+    <summary id="existingImportSkippedSummary">Already in Frame Control &amp; skipped</summary>
+    <div id="existingImportSkipped" class="list"></div>
+  </details>
+  <div class="row existing-import-foot">
+    <span class="sub" id="existingImportSelectionNote"></span>
+    <span class="spacer"></span>
+    <button type="button" id="existingImportCancel">Cancel</button>
+    <button type="button" class="action" id="existingImportGo" disabled>Import selected</button>
+  </div>
+</dialog>
 <dialog id="appDetail" class="store-dialog" aria-labelledby="detailTitle">
   <button class="store-close" data-close="appDetail" aria-label="Close app details">×</button>
   <div id="detailBody"></div>
@@ -1164,7 +1193,7 @@
 <dialog id="installChooser" class="dlg installed-detail install-chooser" aria-labelledby="installChooserTitle">
   <div class="install-chooser-head"><span class="eyebrow">Add to your Frame</span><button type="button" id="installChooserClose" class="store-close" aria-label="Close Add or install">×</button></div>
   <h2 id="installChooserTitle">What would you like to install?</h2>
-  <div class="install-choices"><a href="#appStore"><strong>Browse apps</strong><span>VR, Android games, media and utilities</span></a><a href="#getgames"><strong>Owned Steam games</strong><span>Install straight from your Steam library</span></a><a href="#steamStore"><strong>Find a Steam game</strong><span>Search the store, buy or get, then install</span></a><a href="#linuxApps"><strong>Linux apps</strong><span>Desktop apps from Flathub</span></a><button type="button" id="installChooseFile"><strong>Choose a file</strong><span>Android APK · Windows EXE · game ZIP</span></button><button type="button" id="androidBackupOpen"><strong>Import Android game</strong><span>A SideQuest backup: APK with its OBB game data</span></button><button type="button" data-open-nxnative><strong>NxNative games</strong><span>Your game catalogs and network folders</span></button></div>
+  <div class="install-choices"><a href="#appStore"><strong>Browse apps</strong><span>VR, Android games, media and utilities</span></a><a href="#getgames"><strong>Owned Steam games</strong><span>Install straight from your Steam library</span></a><a href="#steamStore"><strong>Find a Steam game</strong><span>Search the store, buy or get, then install</span></a><a href="#linuxApps"><strong>Linux apps</strong><span>Desktop apps from Flathub</span></a><button type="button" id="installChooseFile"><strong>Choose a file</strong><span>Android APK · Windows EXE · game ZIP</span></button><button type="button" id="installImportExisting" data-import-existing><strong>Import existing apps</strong><span>Find apps already sideloaded on this Frame</span></button><button type="button" id="androidBackupOpen"><strong>Import Android game</strong><span>A SideQuest backup: APK with its OBB game data</span></button><button type="button" data-open-nxnative><strong>NxNative games</strong><span>Your game catalogs and network folders</span></button></div>
   <input type="file" id="installFileInput" accept=".apk,.zip,.exe" multiple hidden>
   <form id="installLinkForm"><label for="installUrl">Or paste a download or Frame Control install link</label><div class="install-link-row"><input id="installUrl" type="text" inputmode="url" placeholder="https://example.com/game.zip" autocomplete="off" required><button class="action" type="submit">Review link</button></div><p id="installLinkError" class="sub" role="alert" hidden></p></form>
   <p class="sub">Link installs show the title, source and file before you confirm, then use automatic launch and runtime settings. Choose a ZIP or EXE file to pick those settings yourself. Compatibility varies by title.</p>
@@ -2621,6 +2650,7 @@ async function loadTitles() {
         <button class="danger" data-title="remove" data-id="${esc(t.id)}">Remove…<small>Deletes the game and its files</small></button>
       </div></details>
     </div>`).join("") : `<div class="sub">None yet.</div>`;
+  storeUI?.renderImportedShortcuts?.(list);
 }
 $("titleList").onclick = async e => {
   const b = e.target.closest("[data-title]"); if (!b) return;
@@ -4047,6 +4077,7 @@ connUI = FrameConnectionUI.mount({
     searchStore: (...a) => storeUI?.searchStore(...a),
     loadOwned: () => storeUI?.loadOwned(),
     loadAndroid: () => storeUI?.loadAndroid(),
+    loadImported: () => storeUI?.loadImported(),
     loadTitles, loadRunning, loadDisplays,
     loadShots: q => captureUI?.loadShots(q),
     loadClips: () => captureUI?.loadClips(),

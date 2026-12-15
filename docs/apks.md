@@ -58,6 +58,11 @@ Lepton Development must be installed once. Over SSH,
 `ssh frame 'steam steam://install/3056000'` queues it, but the install still
 needs to be confirmed or started in the headset.
 
+Already sideloaded apps with another tool before installing Frame Control? Use
+**Apps → Installed → Import existing…** to add them by reference without
+reinstalling or modifying their files. See
+[import-existing.md](import-existing.md).
+
 ## When an app needs a newer Android
 
 Lepton is Android 11 (API 30), with arm64-v8a only. If Frame Control refuses

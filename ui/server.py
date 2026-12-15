@@ -77,6 +77,7 @@ import frame_store  # noqa: E402
 import frame_telemetry  # noqa: E402
 import frame_update_health  # noqa: E402
 import frame_titles  # noqa: E402
+import frame_existing  # noqa: E402
 import frame_touch  # noqa: E402
 import frame_voice  # noqa: E402
 import frame_webinstall  # noqa: E402
@@ -1357,6 +1358,73 @@ def android(body):
     except frame_android.FrameError as e:
         raise Failure(str(e)) from e  # from e: keeps frame_host.link_failure's mark for diagnostics
     raise Failure("unknown action", 400)
+
+
+# ---- Universal reference import for externally sideloaded apps --------------
+
+server_ssh.register_route_hook(frame_existing.clear_scans)
+
+
+def _active_device_id():
+    if LINK:
+        dev = LINK.active_device()
+        if isinstance(dev, dict) and dev.get("id"):
+            return dev["id"]
+    return FRAME
+
+
+def imported_list(query=""):
+    refresh = parse_qs(query).get("refresh") == ["1"]
+    dev_id = _active_device_id()
+    if refresh or frame_existing.needs_headset_lookup(device_id=dev_id):
+        ensure_master()
+    try:
+        return frame_existing.list_imported(device_id=dev_id, force_probe=refresh)
+    except frame_existing.ConflictError as e:
+        raise Failure(str(e), 409) from e
+    except frame_existing.NotFoundError as e:
+        raise Failure(str(e), 404) from e
+    except frame_android.FrameError as e:
+        raise Failure(str(e)) from e
+
+
+def imported_action(body):
+    """Discover, reference-import, refresh, safely open, or forget externally sideloaded apps."""
+    action = body.get("action")
+    if action not in ("scan", "import", "refresh", "launch", "remove"):
+        raise Failure("action must be scan, import, refresh, launch or remove", 400)
+    if action == "import":
+        scan_token = body.get("scan_token")
+        ids = body.get("ids")
+        if not isinstance(scan_token, str) or not scan_token.strip():
+            raise Failure("Scan this Frame first before importing.", 400)
+        if not isinstance(ids, list) or not ids:
+            raise Failure("Select at least one app to import.", 400)
+        if len(ids) > 200 or not all(isinstance(i, str) and frame_existing.IMPORT_ID_RE.fullmatch(i) for i in ids):
+            raise Failure("Invalid imported app selection.", 400)
+    elif action in ("launch", "remove"):
+        item_id = body.get("id")
+        if not isinstance(item_id, str) or not frame_existing.IMPORT_ID_RE.fullmatch(item_id):
+            raise Failure("Invalid imported app ID.", 400)
+
+    ensure_master()
+    dev_id = _active_device_id()
+    try:
+        if action == "scan":
+            return frame_existing.scan(device_id=dev_id)
+        if action == "import":
+            return frame_existing.import_selected(body["scan_token"], body["ids"], device_id=dev_id)
+        if action == "refresh":
+            return frame_existing.list_imported(device_id=dev_id, force_probe=True)
+        if action == "launch":
+            return frame_existing.launch_imported(body["id"], device_id=dev_id)
+        return frame_existing.remove_reference(body["id"], device_id=dev_id)
+    except frame_existing.ConflictError as e:
+        raise Failure(str(e), 409) from e
+    except frame_existing.NotFoundError as e:
+        raise Failure(str(e), 404) from e
+    except frame_android.FrameError as e:
+        raise Failure(str(e)) from e
 
 
 # ---- Import from my Quest (frame_quest.py, docs/quest-import.md) --------------
@@ -2707,7 +2775,7 @@ POST = {
     "/api/input": remote_input, "/api/touch": remote_touch,
     "/api/settings/artwork": frame_steamgriddb.save_settings,
     "/api/artwork/custom": custom_artwork_post,
-    "/api/sources": source_manage, "/api/sources/install": source_install, "/api/android/display": android_display, "/api/android": android, "/api/quest": quest, "/api/meta": meta, "/api/queue": queue_action, "/api/titles": titles, "/api/launch": launch, "/api/running": force_quit, "/api/steam": steam, "/api/mods": mods, "/api/volume": set_volume, "/api/clipboard": clipboard,
+    "/api/sources": source_manage, "/api/sources/install": source_install, "/api/android/display": android_display, "/api/android": android, "/api/imported": imported_action, "/api/quest": quest, "/api/meta": meta, "/api/queue": queue_action, "/api/titles": titles, "/api/launch": launch, "/api/running": force_quit, "/api/steam": steam, "/api/mods": mods, "/api/volume": set_volume, "/api/clipboard": clipboard,
         "/api/flatpak": flatpak, "/api/open": open_thing, "/api/shots/save": save_shots,
         "/api/record": record, "/api/clips/export": export_clip, "/api/autosync": auto_sync,
         "/api/webinstall/check": webinstall_check, "/api/webinstall/start": webinstall_start,
@@ -3047,16 +3115,40 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/apk-versions":
                 self.send_json(apk_versions(url.query))
             elif path == "/api/android":
-                with working():
+                meant = self.headers.get("X-Frame-Device") if getattr(self, "headers", None) else None
+                with working(meant):
                     ensure_master()
                     apps = frame_android.list_apps()
                     backfill_art(apps=apps)
+                    imported_error = None
+                    try:
+                        imported_data = frame_existing.list_imported(device_id=_active_device_id())
+                    except frame_android.FrameError as exc:
+                        imported_data = {"items": [], "target": None, "steam_account": None,
+                                         "steam_account_state": "none", "steam_running": None}
+                        imported_error = str(exc)
                 try:  # store artwork for the library's cards, from saved indexes only
                     art = apk_search.artwork_for(apps)
                 except Exception:
                     art = {}
-                self.send_json({"apps": [dict(a, store_art=art[a['package']]) if a.get('package') in art else a
-                                         for a in apps]})
+                payload = {
+                    "apps": [dict(a, store_art=art[a['package']]) if a.get('package') in art else a
+                             for a in apps],
+                    "imported": imported_data["items"],
+                    "imported_meta": {
+                        "target": imported_data["target"],
+                        "steam_account": imported_data["steam_account"],
+                        "steam_account_state": imported_data["steam_account_state"],
+                        "steam_running": imported_data["steam_running"],
+                    },
+                }
+                if imported_error:
+                    payload["imported_error"] = imported_error
+                self.send_json(payload)
+            elif path == "/api/imported":
+                meant = self.headers.get("X-Frame-Device") if getattr(self, "headers", None) else None
+                with working(meant):
+                    self.send_json(imported_list(url.query))
             elif path == "/api/quest":
                 self.send_json(quest_status(url.query))
             elif path == "/api/meta":

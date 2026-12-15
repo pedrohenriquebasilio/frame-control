@@ -45,6 +45,7 @@ const REQUIRED = [
   "scripts/frame_power_report.py",
   "scripts/obs-headset-source.py",
   "ui/frame_android.py",
+  "ui/frame_existing.py",
   "ui/frame_nxnative.py",
   "ui/nxnative.js",
   "ui/frame_setup.py",
