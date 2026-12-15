@@ -11,19 +11,20 @@ report, since tests/test_audit_release_assets.py covers the real audit.
 """
 import sandbox  # noqa: F401  (first: keeps tests off real data and services)
 import hashlib
-import io
 import json
 import os
 import runpy
+import selectors
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from test_publish_release import asset_audit, draft
 from release_writer_fixture import writer_remote
@@ -253,6 +254,88 @@ if os.environ.get("SECOND_SIGNAL_AT_STOPPED_LOG") == "1":
 module["entry"](sys.argv[1:])
 '''
 
+SIGNAL_DURING_STDOUT_WRITE = r'''"""Run the buffered stdout self-signal check in a fresh single-threaded process."""
+import io, json, os, runpy, signal, sys
+from unittest import mock
+
+qualifier_path, held_arg = sys.argv[1], sys.argv[2]
+held = held_arg == "1"
+qualifier_module = runpy.run_path(qualifier_path, run_name="release_qualifier")
+signal.pthread_sigmask(signal.SIG_UNBLOCK, qualifier_module["STOP_SIGNALS"])
+
+
+class SignalDuringWrite(io.RawIOBase):
+    def __init__(self):
+        self.sent = False
+        self.written = b""
+
+    def writable(self):
+        return True
+
+    def write(self, data):
+        if not self.sent:
+            self.sent = True
+            os.kill(os.getpid(), signal.SIGTERM)   # handled before this write returns
+        self.written += bytes(data)
+        return len(data)
+
+
+raw = SignalDuringWrite()
+stdout = io.TextIOWrapper(io.BufferedWriter(raw), write_through=True)
+previous = signal.signal(signal.SIGTERM, qualifier_module["on_stop"])
+mask = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+caught = None
+try:
+    with mock.patch.object(sys, "stdout", stdout):
+        try:
+            if held:
+                with qualifier_module["stops_held"]("while releasing a lock"):
+                    qualifier_module["log"]("the smoke left its own headset lock; releasing it")
+                    stdout.flush()
+            else:
+                qualifier_module["log"]("the smoke left its own headset lock; releasing it")
+                stdout.flush()
+        except qualifier_module["Interrupted"] as stop:
+            caught = str(stop)
+finally:
+    signal.signal(signal.SIGTERM, previous)
+    signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+
+if caught is None:
+    sys.exit("expected Interrupted to be raised")
+print(json.dumps({
+    "sent": raw.sent,
+    "message": caught,
+    "written": raw.written.decode("utf-8", errors="replace"),
+}))
+'''
+
+SIGNAL_IN_HELD_TRANSIENT = r'''"""Run the held-SIGINT transient check in a fresh single-threaded process."""
+import json, os, runpy, signal, sys
+
+qualifier_path, state_dir, commit = sys.argv[1], sys.argv[2], sys.argv[3]
+q = runpy.run_path(qualifier_path, run_name="release_qualifier")
+signal.pthread_sigmask(signal.SIG_UNBLOCK, q["STOP_SIGNALS"])
+mask = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+previous = signal.signal(signal.SIGINT, q["on_stop"])
+caught = None
+try:
+    try:
+        with q["stops_held"]("during the CI check; no status posted"):
+            os.kill(os.getpid(), signal.SIGINT)   # held: pending, as during a gate read
+            qualifier = q["Qualifier"](q["parse_args"](["--state-dir", state_dir]))
+            qualifier.transient(commit, "CI gates", "GitHub gate read failed: gh killed")
+    except q["Interrupted"] as stop:
+        caught = str(stop)
+finally:
+    signal.signal(signal.SIGINT, previous)
+    signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+
+if caught is None:
+    sys.exit("expected Interrupted to be raised")
+print(json.dumps({"message": caught}))
+'''
+
 STANDBY = {"activity": 3, "proximity": [2.3125], "battery": [88]}
 
 
@@ -277,12 +360,12 @@ class ReleaseQualifier(unittest.TestCase):
         (origin / "app").mkdir()
         (origin / "app" / "package.json").write_text(json.dumps({"version": "9.8.7"}))
         git = ["git", "-C", str(origin)]
-        subprocess.run(git + ["init", "-q"], check=True)
-        subprocess.run(git + ["add", "."], check=True)
+        subprocess.run(git + ["init", "-q"], check=True, timeout=60)
+        subprocess.run(git + ["add", "."], check=True, timeout=60)
         subprocess.run(git + ["-c", "user.name=Release Test", "-c", "user.email=release-test@example.invalid",
-                              "commit", "-qm", "fixture"], check=True)
+                              "commit", "-qm", "fixture"], check=True, timeout=60)
         self.origin = origin
-        self.commit = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip()
+        self.commit = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True, timeout=60).strip()
         self.state = self.dir / "state"
         self.headset = self.dir / "ssh" / "headset"
         (self.headset / "home/.local/share/Steam/logs").mkdir(parents=True)
@@ -369,7 +452,7 @@ class ReleaseQualifier(unittest.TestCase):
         self.assertFalse(self.lock.exists())
         saved = self.state / "runs" / self.commit / "smoke-result.json"
         check = subprocess.run([sys.executable, str(ROOT / "scripts" / "verify-frame-smoke-result.py"),
-                                str(saved), self.commit], capture_output=True, text=True)
+                                str(saved), self.commit], capture_output=True, text=True, timeout=60)
         self.assertEqual(check.returncode, 0, check.stderr)
         self.assertIs(json.loads(saved.read_text())["lock_released"], True)
         self.assertIn("dry run: would PATCH release 42", result.stdout)
@@ -629,7 +712,7 @@ class ReleaseQualifier(unittest.TestCase):
         self.extra_env = {"FAKE_SMOKE": "hang"}
         child = subprocess.Popen(self.command(), env=self.environment(), stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT, text=True)
-        self.addCleanup(lambda: child.poll() is None and child.kill())
+        self.addCleanup(self._cleanup_child, child)
         deadline = time.monotonic() + 60
         while not self.smoke_started() and time.monotonic() < deadline:
             time.sleep(0.1)
@@ -647,7 +730,7 @@ class ReleaseQualifier(unittest.TestCase):
         self.extra_env = {"FAKE_SMOKE": "hang", "FAKESSH_LOCK_REPLY_DELAY": "3"}
         child = subprocess.Popen(self.command(), env=self.environment(), stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT, text=True)
-        self.addCleanup(lambda: child.poll() is None and child.kill())
+        self.addCleanup(self._cleanup_child, child)
         deadline = time.monotonic() + 60
         while not self.lock.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
@@ -664,7 +747,7 @@ class ReleaseQualifier(unittest.TestCase):
         self.extra_env = {"FAKE_SMOKE": "error", "FAKESSH_RELEASE_CONNECT_DELAY": "3"}
         child = subprocess.Popen(self.command(), env=self.environment(), stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT, text=True)
-        self.addCleanup(lambda: child.poll() is None and child.kill())
+        self.addCleanup(self._cleanup_child, child)
         deadline = time.monotonic() + 60
         while not self.smoke_started() and time.monotonic() < deadline:
             time.sleep(0.02)
@@ -706,69 +789,215 @@ class ReleaseQualifier(unittest.TestCase):
         [passed] = set(folder.glob("smoke-20261211T120000Z*/result.json")) - {failed}
         self.assertEqual((folder / "smoke-result.json").read_bytes(), passed.read_bytes())
 
+    @staticmethod
+    def _cleanup_child(child, new_session=False):
+        if child.poll() is None:
+            if new_session:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except OSError:
+                    try:
+                        child.kill()
+                    except OSError:
+                        pass
+            else:
+                try:
+                    child.kill()
+                except OSError:
+                    pass
+            try:
+                child.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+        for stream in (child.stdout, child.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
     def start_qualifier(self, *args):
         child = subprocess.Popen(self.command(*args), env=self.environment(), stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT, text=True)
-        self.addCleanup(lambda: child.poll() is None and child.kill())
+        self.addCleanup(self._cleanup_child, child)
         return child
+
+    def read_until_text(self, child, marker, timeout=60):
+        fd = child.stdout.fileno()
+        deadline = time.monotonic() + timeout
+        buf = b""
+        with selectors.DefaultSelector() as sel:
+            sel.register(fd, selectors.EVENT_READ)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self.fail(
+                        f"timed out after {timeout}s waiting for {marker!r} in qualifier output:\n"
+                        + buf.decode("utf-8", errors="replace")
+                    )
+                if not sel.select(remaining):
+                    continue
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    return buf.decode("utf-8", errors="replace"), False
+                buf += chunk
+                text = buf.decode("utf-8", errors="replace")
+                if marker in text:
+                    return text, True
+
+    def run_isolated_python(self, script, *args, timeout=30, env=None):
+        """Run a self-signaling test body in a fresh single-threaded child process.
+
+        Earlier tests in a shared unittest discover process may leave unblocked
+        background threads alive; an in-process os.kill(os.getpid(), ...) inside
+        stops_held() can then be consumed by another thread between sigpending()
+        and sigwait(), hanging the test runner indefinitely.
+        """
+        command = [sys.executable, "-X", "faulthandler", "-c", script, *args]
+        child = subprocess.Popen(
+            command,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        self.addCleanup(self._cleanup_child, child, True)
+        try:
+            out, err = child.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            out, err = "", ""
+            try:
+                child.send_signal(signal.SIGABRT)
+                out, err = child.communicate(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                try:
+                    out, err = child.communicate(timeout=5)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            finally:
+                self._cleanup_child(child, new_session=True)
+            self.fail(
+                f"isolated signal child timed out after {timeout}s\n"
+                f"stdout:\n{out}\nstderr:\n{err}"
+            )
+        return subprocess.CompletedProcess(command, child.returncode, out, err)
 
     def test_stop_signal_while_the_qualifier_releases_a_left_lock_waits_for_it(self):
         self.extra_env = {"FAKE_SMOKE": "strand", "FAKESSH_RELEASE_CONNECT_DELAY": "3"}
         child = self.start_qualifier()
-        seen = []
-        for line in child.stdout:
-            seen.append(line)
-            if "the smoke left its own headset lock" in line:
-                child.send_signal(signal.SIGTERM)
-                break
+        seen, found = self.read_until_text(child, "the smoke left its own headset lock", timeout=60)
+        self.assertTrue(found, seen)
+        child.send_signal(signal.SIGTERM)
         output, _ = child.communicate(timeout=60)
-        self.assertEqual(child.returncode, 130, "".join(seen) + output)
-        self.assertFalse(self.lock.exists(), output)
+        self.assertEqual(child.returncode, 130, seen + output)
+        self.assertFalse(self.lock.exists(), seen + output)
         self.assertEqual(self.statuses(), [])
 
     def test_stop_signal_during_a_stdout_write_does_not_break_the_write(self):
         # The race from CI, forced: the signal arrives inside a write to the real
         # buffered stdout. A handler that wrote there raised "reentrant call inside
         # BufferedWriter". Inside a held section no handler runs; outside one the
-        # handler raises Interrupted without writing.
-        class SignalDuringWrite(io.RawIOBase):
-            sent = False
-            written = b""
-
-            def writable(self):
-                return True
-
-            def write(self, data):
-                if not self.sent:
-                    self.sent = True
-                    os.kill(os.getpid(), signal.SIGTERM)   # handled before this write returns
-                self.written += bytes(data)
-                return len(data)
-
+        # handler raises Interrupted without writing. Run in a fresh single-threaded
+        # child so unblocked threads in the test runner cannot steal SIGTERM before
+        # stops_held()'s sigwait().
         for held in (True, False):
             with self.subTest(held=held):
-                qualifier_module = runpy.run_path(str(QUALIFIER), run_name="release_qualifier")
-                raw = SignalDuringWrite()
-                stdout = io.TextIOWrapper(io.BufferedWriter(raw), write_through=True)
-                previous = signal.signal(signal.SIGTERM, qualifier_module["on_stop"])
-                mask = signal.pthread_sigmask(signal.SIG_BLOCK, [])
-                try:
-                    with self.assertRaises(qualifier_module["Interrupted"]) as stop, \
-                            mock.patch.object(sys, "stdout", stdout):
-                        if held:
-                            with qualifier_module["stops_held"]("while releasing a lock"):
-                                qualifier_module["log"]("the smoke left its own headset lock; releasing it")
-                                stdout.flush()
-                        else:
-                            qualifier_module["log"]("the smoke left its own headset lock; releasing it")
-                            stdout.flush()
-                finally:
-                    signal.signal(signal.SIGTERM, previous)
-                    signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-                self.assertTrue(raw.sent)
-                self.assertIn("stop signal 15", str(stop.exception))
+                result = self.run_isolated_python(
+                    SIGNAL_DURING_STDOUT_WRITE, str(QUALIFIER), "1" if held else "0", timeout=30
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                data = json.loads(result.stdout)
+                self.assertTrue(data["sent"])
+                self.assertIn("stop signal 15", data["message"])
                 if held:
-                    self.assertIn(b"releasing it", raw.written)
+                    self.assertIn("while releasing a lock", data["message"])
+                    self.assertIn("releasing it", data["written"])
+                else:
+                    self.assertEqual(data["message"], "stop signal 15")
+
+    def test_isolated_self_signal_tests_succeed_with_unblocked_background_threads(self):
+        # Regression: unblocked accept() daemon threads in the runner process (as left
+        # by earlier socket tests in unittest discover) must not deadlock or interfere
+        # with the isolated self-signal checks.
+        stop = threading.Event()
+        socks = []
+        threads = []
+        try:
+            for _ in range(3):
+                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                sock.bind(("127.0.0.1", 0))
+                sock.listen(1)
+                socks.append(sock)
+
+                def _accept_loop(s=sock):
+                    while not stop.is_set():
+                        try:
+                            conn, _ = s.accept()
+                            conn.close()
+                        except OSError:
+                            break
+
+                thread = threading.Thread(target=_accept_loop, daemon=True)
+                thread.start()
+                threads.append(thread)
+
+            for _ in range(5):
+                for held in (True, False):
+                    result = self.run_isolated_python(
+                        SIGNAL_DURING_STDOUT_WRITE, str(QUALIFIER), "1" if held else "0", timeout=15
+                    )
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    data = json.loads(result.stdout)
+                    self.assertTrue(data["sent"])
+                    self.assertIn("stop signal 15", data["message"])
+                    if held:
+                        self.assertIn("releasing it", data["written"])
+                result = self.run_isolated_python(
+                    SIGNAL_IN_HELD_TRANSIENT, str(QUALIFIER), str(self.state), self.commit, timeout=15
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                data = json.loads(result.stdout)
+                self.assertIn("stop signal 2", data["message"])
+                self.assertIn("during the CI check; no status posted", data["message"])
+        finally:
+            stop.set()
+            for sock in socks:
+                try:
+                    with socket.create_connection(sock.getsockname(), timeout=1):
+                        pass
+                except OSError:
+                    pass
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+            for thread in threads:
+                thread.join(timeout=5)
+                self.assertFalse(thread.is_alive())
+
+    def test_isolated_signal_child_timeout_dumps_traceback_and_cleans_up(self):
+        # Negative control: a child genuinely stuck in sigwait() is bounded by timeout,
+        # emits a faulthandler traceback naming sigwait, and leaves no live process.
+        pid_file = self.dir / "hung-child.pid"
+        hang_script = (
+            "import os, pathlib, signal, sys; "
+            "pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); "
+            "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM}); "
+            "signal.sigwait({signal.SIGTERM})"
+        )
+        with self.assertRaises(AssertionError) as failure:
+            self.run_isolated_python(hang_script, str(pid_file), timeout=0.5)
+        message = str(failure.exception)
+        self.assertIn("isolated signal child timed out after 0.5s", message)
+        self.assertIn("sigwait", message)
+        hung_pid = int(pid_file.read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(hung_pid, 0)
 
     def signal_at(self, method, *args, timeout=120):
         wrapper = self.dir / "signal_at.py"
@@ -857,20 +1086,15 @@ class ReleaseQualifier(unittest.TestCase):
         self.extra_env = {"FAKEGH_FAIL_ALL": "actions/workflows/checks.yml"}
         for run in range(7):
             self.assertIn(f"CI gates: retrying next run ({run + 1}/8)", self.run_failing())
-        q = runpy.run_path(str(QUALIFIER), run_name="release_qualifier")
         record = self.state / "runs" / self.commit / "transient.json"
         before = record.read_text()
-        mask = signal.pthread_sigmask(signal.SIG_BLOCK, [])
-        previous = signal.signal(signal.SIGINT, q["on_stop"])
-        try:
-            with self.assertRaises(q["Interrupted"]):
-                with q["stops_held"]("during the CI check; no status posted"):
-                    os.kill(os.getpid(), signal.SIGINT)   # held: pending, as during a gate read
-                    qualifier = q["Qualifier"](q["parse_args"](["--state-dir", str(self.state)]))
-                    qualifier.transient(self.commit, "CI gates", "GitHub gate read failed: gh killed")
-        finally:
-            signal.signal(signal.SIGINT, previous)
-            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        result = self.run_isolated_python(
+            SIGNAL_IN_HELD_TRANSIENT, str(QUALIFIER), str(self.state), self.commit, timeout=30
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        data = json.loads(result.stdout)
+        self.assertIn("stop signal 2", data["message"])
+        self.assertIn("during the CI check; no status posted", data["message"])
         self.assertEqual(record.read_text(), before)
 
     def test_stop_with_stdout_gone_still_stops_the_smoke_and_frees_the_lock(self):
@@ -879,7 +1103,7 @@ class ReleaseQualifier(unittest.TestCase):
         self.extra_env = {"FAKE_SMOKE": "hang"}
         child = subprocess.Popen(self.command(), env=self.environment(), stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True)
-        self.addCleanup(lambda: child.poll() is None and child.kill())
+        self.addCleanup(self._cleanup_child, child)
         deadline = time.monotonic() + 60
         while not self.smoke_started() and time.monotonic() < deadline:
             time.sleep(0.05)
