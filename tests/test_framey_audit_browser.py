@@ -8,9 +8,11 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -67,26 +69,118 @@ mark('fetch fixture installed');
 
 class ReceiptBoundAudit(unittest.TestCase):
     @staticmethod
-    def _has_exited(proc):
-        if proc.returncode is not None:
-            return True
-        if os.name != 'nt' and hasattr(os, 'waitid') and hasattr(os, 'WNOWAIT'):
-            return os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is not None
-        return proc.poll() is not None
+    def _has_waitid_nowait():
+        return os.name != 'nt' and all(
+            hasattr(os, name) for name in ('waitid', 'P_PID', 'WEXITED', 'WNOWAIT', 'WNOHANG')
+        )
+
+    @staticmethod
+    def _has_kqueue_proc_exit():
+        return os.name != 'nt' and all(
+            hasattr(select, name)
+            for name in (
+                'kqueue',
+                'kevent',
+                'KQ_FILTER_PROC',
+                'KQ_EV_ADD',
+                'KQ_EV_ONESHOT',
+                'KQ_NOTE_EXIT',
+            )
+        )
 
     @classmethod
-    def _wait_for_exit(cls, proc, timeout):
-        if os.name == 'nt' or not (hasattr(os, 'waitid') and hasattr(os, 'WNOWAIT')):
-            proc.wait(timeout=timeout)
-            return
-        deadline = time.monotonic() + timeout
-        delay = 0.0005
-        while not cls._has_exited(proc):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise subprocess.TimeoutExpired(proc.args, timeout)
-            delay = min(delay * 2, remaining, 0.05)
-            time.sleep(delay)
+    def _supports_nonreaping_exit_wait(cls):
+        return cls._has_waitid_nowait() or cls._has_kqueue_proc_exit()
+
+    class _ExitWatcher:
+        """Observe child exit without reaping via POSIX waitid or kqueue when available."""
+
+        def __init__(self, proc, *, use_waitid, use_kqueue):
+            self._proc = proc
+            self._use_waitid = use_waitid
+            self._kq = None
+            self._exited = proc.returncode is not None
+            if not self._exited and not use_waitid and use_kqueue:
+                kq = select.kqueue()
+                try:
+                    event = select.kevent(
+                        proc.pid,
+                        filter=select.KQ_FILTER_PROC,
+                        flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                        fflags=select.KQ_NOTE_EXIT,
+                    )
+                    kq.control([event], 0, 0)
+                except ProcessLookupError:
+                    # Child is already exiting/zombie while still unreaped by us.
+                    kq.close()
+                    self._exited = True
+                except Exception:
+                    kq.close()
+                    raise
+                else:
+                    self._kq = kq
+
+        def has_exited(self):
+            if self._exited or self._proc.returncode is not None:
+                self._exited = True
+                return True
+            if self._use_waitid:
+                exited = (
+                    os.waitid(
+                        os.P_PID,
+                        self._proc.pid,
+                        os.WEXITED | os.WNOWAIT | os.WNOHANG,
+                    )
+                    is not None
+                )
+                if exited:
+                    self._exited = True
+                return exited
+            if self._kq is not None:
+                events = self._kq.control(None, 1, 0.0)
+                if any(ev.fflags & select.KQ_NOTE_EXIT for ev in events):
+                    self._exited = True
+                    return True
+                return False
+            if self._proc.poll() is not None:
+                self._exited = True
+                return True
+            return False
+
+        def wait(self, timeout):
+            if self._exited or self._proc.returncode is not None:
+                self._exited = True
+                return
+            if self._kq is not None:
+                deadline = time.monotonic() + timeout
+                while not self.has_exited():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(self._proc.args, timeout)
+                    events = self._kq.control(None, 1, remaining)
+                    if any(ev.fflags & select.KQ_NOTE_EXIT for ev in events):
+                        self._exited = True
+                        return
+                return
+            if not self._use_waitid:
+                self._proc.wait(timeout=timeout)
+                self._exited = True
+                return
+            deadline = time.monotonic() + timeout
+            delay = 0.0005
+            while not self.has_exited():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(self._proc.args, timeout)
+                delay = min(delay * 2, remaining, 0.05)
+                time.sleep(delay)
+
+        def close(self):
+            if self._kq is not None:
+                try:
+                    self._kq.close()
+                finally:
+                    self._kq = None
 
     @staticmethod
     def _kill_process_tree(proc):
@@ -150,8 +244,9 @@ class ReceiptBoundAudit(unittest.TestCase):
         once Node emits the synchronous ready_stage marker on stderr, fixture
         installation, assertions, body reads, and exit get the full
         execution_timeout budget. Reader/writer threads drain and close their own
-        pipes on both POSIX and Windows; POSIX terminates the owned process group
-        while the session leader is still unreaped, then reaps and drains within
+        pipes on both POSIX and Windows; POSIX platforms with waitid(WNOWAIT) or
+        kqueue(EVFILT_PROC/NOTE_EXIT) terminate the owned process group while the
+        session leader is still unreaped, then reap and drain within
         teardown_timeout without closing streams under active readers.
         """
         command = ['node', *node_args, '-e', script]
@@ -233,6 +328,7 @@ class ReceiptBoundAudit(unittest.TestCase):
             stream_threads.append((proc.stdin, threading.Thread(target=write_stdin, daemon=True)))
         threads = [thread for _, thread in stream_threads]
         cleaned_up = False
+        watcher = None
 
         def cleanup():
             nonlocal cleaned_up
@@ -241,6 +337,11 @@ class ReceiptBoundAudit(unittest.TestCase):
             return result
 
         try:
+            watcher = self._ExitWatcher(
+                proc,
+                use_waitid=self._has_waitid_nowait(),
+                use_kqueue=self._has_kqueue_proc_exit(),
+            )
             for thread in threads:
                 thread.start()
 
@@ -252,7 +353,7 @@ class ReceiptBoundAudit(unittest.TestCase):
                     remaining = startup_deadline - time.monotonic()
                     if remaining <= 0:
                         break
-                    exited = self._has_exited(proc)
+                    exited = watcher.has_exited()
                     if exited:
                         break
                     cond.wait(timeout=min(remaining, 0.05))
@@ -264,7 +365,7 @@ class ReceiptBoundAudit(unittest.TestCase):
                 timed_out = not (stderr_done or exited)
                 if not timed_out:
                     try:
-                        self._wait_for_exit(proc, max(0.5, startup_deadline - time.monotonic()))
+                        watcher.wait(max(0.5, startup_deadline - time.monotonic()))
                     except subprocess.TimeoutExpired:
                         timed_out = True
                 pipes_drained, teardown = cleanup()
@@ -296,7 +397,7 @@ class ReceiptBoundAudit(unittest.TestCase):
 
             exec_started = time.monotonic()
             try:
-                self._wait_for_exit(proc, execution_timeout)
+                watcher.wait(execution_timeout)
             except subprocess.TimeoutExpired:
                 exec_elapsed = time.monotonic() - exec_started
                 _, teardown = cleanup()
@@ -319,6 +420,8 @@ class ReceiptBoundAudit(unittest.TestCase):
                 )
             return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
         finally:
+            if watcher is not None:
+                watcher.close()
             if not cleaned_up:
                 self._cleanup_process(proc, [t for t in threads if t.is_alive()], teardown_timeout)
             for stream, thread in stream_threads:
@@ -589,8 +692,16 @@ vm.runInNewContext(fs.readFileSync(0,'utf8'),context);
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
             if os.name != 'nt':
+                can_clean_group = self._supports_nonreaping_exit_wait()
+                if sys.platform == 'darwin' and hasattr(select, 'kqueue'):
+                    self.assertTrue(can_clean_group)
+                if sys.platform.startswith('linux') and hasattr(os, 'waitid'):
+                    self.assertTrue(can_clean_group)
+
                 # 1. Normal leader exit with a same-group child holding stdout open:
-                #    must terminate the owned group, drain pipes, and leave no leaks.
+                #    platforms with non-reaping waits must terminate the owned group
+                #    before fixture teardown; platforms without must fail within the
+                #    bounded teardown timeout without signaling after leader reaping.
                 marker = tmp / 'same-group-stdout.pid'
                 preload = tmp / 'spawn-same-group.js'
                 preload.write_text(
@@ -603,30 +714,62 @@ vm.runInNewContext(fs.readFileSync(0,'utf8'),context);
                     encoding='utf-8',
                 )
                 before_threads = set(threading.enumerate())
+                child_dead = False
                 try:
                     started = time.monotonic()
-                    result = self._run_staged_node(
-                        SPEED_TEST_REPLAY_SCRIPT,
-                        audit.SPEED_TEST_FETCH,
-                        startup_timeout=SPEED_TEST_STARTUP_TIMEOUT,
-                        execution_timeout=SPEED_TEST_EXECUTION_TIMEOUT,
-                        teardown_timeout=2.0,
-                        node_args=('-r', str(preload)),
-                    )
-                    elapsed = time.monotonic() - started
-                    leader_pid, child_pid = read_pids(marker)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn('all assertions passed', result.stderr)
-                    self.assertLess(elapsed, 5.0)
-                    self.assertTrue(wait_dead(leader_pid), f'leader {leader_pid} still alive')
-                    self.assertTrue(wait_dead(child_pid), f'same-group child {child_pid} leaked')
-                    self.assertEqual(wait_threads_gone(before_threads, 0.5), [])
+                    if can_clean_group:
+                        result = self._run_staged_node(
+                            SPEED_TEST_REPLAY_SCRIPT,
+                            audit.SPEED_TEST_FETCH,
+                            startup_timeout=SPEED_TEST_STARTUP_TIMEOUT,
+                            execution_timeout=SPEED_TEST_EXECUTION_TIMEOUT,
+                            teardown_timeout=2.0,
+                            node_args=('-r', str(preload)),
+                        )
+                        elapsed = time.monotonic() - started
+                        leader_pid, child_pid = read_pids(marker)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertIn('all assertions passed', result.stderr)
+                        self.assertLess(elapsed, 5.0)
+                        self.assertTrue(wait_dead(leader_pid), f'leader {leader_pid} still alive')
+                        child_dead = wait_dead(child_pid)
+                        self.assertTrue(child_dead, f'same-group child {child_pid} leaked')
+                        self.assertEqual(wait_threads_gone(before_threads, 0.5), [])
+                    else:
+                        with self.assertRaises(AssertionError) as failure:
+                            self._run_staged_node(
+                                SPEED_TEST_REPLAY_SCRIPT,
+                                audit.SPEED_TEST_FETCH,
+                                startup_timeout=SPEED_TEST_STARTUP_TIMEOUT,
+                                execution_timeout=SPEED_TEST_EXECUTION_TIMEOUT,
+                                teardown_timeout=0.3,
+                                node_args=('-r', str(preload)),
+                            )
+                        elapsed = time.monotonic() - started
+                        leader_pid, child_pid = read_pids(marker)
+                        message = str(failure.exception)
+                        self.assertIn(
+                            'Speed Test fixture pipes did not close within 0.3s after exit',
+                            message,
+                        )
+                        self.assertIn('rc=0', message)
+                        self.assertIn('reaped=True', message)
+                        self.assertIn('pipes_drained=False', message)
+                        self.assertIn('all assertions passed', message.split('stages=', 1)[1])
+                        self.assertLess(elapsed, 5.0)
+                        self.assertTrue(wait_dead(leader_pid), f'leader {leader_pid} still alive')
+                        os.kill(child_pid, 0)
                 finally:
-                    for pid in read_pids(marker)[1:]:
-                        kill_and_wait(pid)
+                    if not child_dead:
+                        for pid in read_pids(marker)[1:]:
+                            kill_and_wait(pid)
+                if not can_clean_group:
+                    self.assertTrue(wait_dead(child_pid), f'same-group child {child_pid} leaked')
+                    self.assertEqual(wait_threads_gone(before_threads, 2.0), [])
 
                 # 2. Startup failure before ready_stage with a same-group child holding stderr:
-                #    must not stall on startup_timeout and must clean up the owned group.
+                #    must not stall on startup_timeout; cleans up owned group when non-reaping
+                #    waits are available, otherwise fails within teardown_timeout.
                 stderr_marker = tmp / 'same-group-stderr.pid'
                 startup_script = (
                     "const {spawn} = require('node:child_process');\n"
@@ -639,29 +782,63 @@ vm.runInNewContext(fs.readFileSync(0,'utf8'),context);
                     "throw new Error('startup boom');\n"
                 )
                 before_threads = set(threading.enumerate())
+                stderr_child_dead = False
                 try:
                     started = time.monotonic()
-                    startup_fail = self._run_staged_node(
-                        startup_script,
-                        None,
-                        startup_timeout=15.0,
-                        execution_timeout=10.0,
-                        teardown_timeout=2.0,
-                    )
-                    elapsed = time.monotonic() - started
-                    (stderr_child_pid,) = read_pids(stderr_marker)
-                    self.assertNotEqual(startup_fail.returncode, 0)
-                    self.assertIn('startup boom', startup_fail.stderr)
-                    self.assertIn('node started', startup_fail.stderr)
-                    self.assertLess(elapsed, 5.0)
+                    if can_clean_group:
+                        startup_fail = self._run_staged_node(
+                            startup_script,
+                            None,
+                            startup_timeout=15.0,
+                            execution_timeout=10.0,
+                            teardown_timeout=2.0,
+                        )
+                        elapsed = time.monotonic() - started
+                        (stderr_child_pid,) = read_pids(stderr_marker)
+                        self.assertNotEqual(startup_fail.returncode, 0)
+                        self.assertIn('startup boom', startup_fail.stderr)
+                        self.assertIn('node started', startup_fail.stderr)
+                        self.assertLess(elapsed, 5.0)
+                        stderr_child_dead = wait_dead(stderr_child_pid)
+                        self.assertTrue(
+                            stderr_child_dead,
+                            f'startup same-group child {stderr_child_pid} leaked',
+                        )
+                        self.assertEqual(wait_threads_gone(before_threads, 0.5), [])
+                    else:
+                        with self.assertRaises(AssertionError) as failure:
+                            self._run_staged_node(
+                                startup_script,
+                                None,
+                                startup_timeout=15.0,
+                                execution_timeout=10.0,
+                                teardown_timeout=0.3,
+                            )
+                        elapsed = time.monotonic() - started
+                        (stderr_child_pid,) = read_pids(stderr_marker)
+                        message = str(failure.exception)
+                        self.assertIn(
+                            'Speed Test fixture pipes did not close within 0.3s after startup exit',
+                            message,
+                        )
+                        self.assertRegex(message, r'rc=(?!0\b)-?\d+')
+                        self.assertIn('reaped=True', message)
+                        self.assertIn('pipes_drained=False', message)
+                        stages_part = message.split('stages=', 1)[1]
+                        self.assertIn('startup boom', stages_part)
+                        self.assertIn('node started', stages_part)
+                        self.assertLess(elapsed, 5.0)
+                        os.kill(stderr_child_pid, 0)
+                finally:
+                    if not stderr_child_dead:
+                        for pid in read_pids(stderr_marker):
+                            kill_and_wait(pid)
+                if not can_clean_group:
                     self.assertTrue(
                         wait_dead(stderr_child_pid),
                         f'startup same-group child {stderr_child_pid} leaked',
                     )
-                    self.assertEqual(wait_threads_gone(before_threads, 0.5), [])
-                finally:
-                    for pid in read_pids(stderr_marker):
-                        kill_and_wait(pid)
+                    self.assertEqual(wait_threads_gone(before_threads, 2.0), [])
 
             # 3. Unowned/detached child holding stdout (or Windows child without killpg):
             #    must fail within teardown_timeout without blocking on stream.close(),
