@@ -1033,13 +1033,30 @@
         <button class="lib-overflow" data-app-details="${pkg}" aria-label="More for ${esc(name)}">⋯</button></article>`;
     }
 
+    function importedAccountLabel(item) {
+      if (!item?.steam_account) return "";
+      if (item.status === "wrong_account") return `Account #${item.steam_account}`;
+      const shared = importedApps.some(other =>
+        other && other.id !== item.id && other.steam_account && other.steam_account !== item.steam_account
+        && (
+          (item.flatpak_id && other.flatpak_id === item.flatpak_id)
+          || (item.devkit_id && other.devkit_id === item.devkit_id)
+          || (item.name && other.name === item.name)
+        )
+      );
+      return shared ? `Account #${item.steam_account}` : "";
+    }
+
     function importedLibCard(item) {
       const id = esc(item.id), name = item.name || item.package || item.id;
       const o = { name, artwork: {} };
       const pending = importedPending.has(item.id);
       const stale = ["missing", "stale", "wrong_account", "account_unconfirmed", "ambiguous", "unsupported"].includes(item.status);
       const canOpen = Boolean(item.launch_supported && item.status === "ready");
-      const subBits = ["Imported", item.source_label || "External app", item.status_label || (canOpen ? "Ready to open" : "Reference only")];
+      const acctBit = importedAccountLabel(item);
+      const subBits = ["Imported", item.source_label || "External app"];
+      if (acctBit) subBits.push(acctBit);
+      subBits.push(item.status_label || (canOpen ? "Ready to open" : "Reference only"));
       if (item.vr === true) subBits.push("VR");
       const primary = canOpen
         ? `<button class="play" data-imp="launch" data-imp-id="${id}" data-name="${esc(name)}" ${pending ? 'disabled aria-busy="true"' : ""}>${pending ? "Wait…" : "Open"}</button>`
@@ -1129,7 +1146,7 @@
         const pending = importedPending.has(item.id);
         return `<div class="item" data-imp-shortcut="${id}">
           <div class="grow"><div class="t">${esc(name)}</div>
-            <div class="s">${esc([item.source_label, item.status_label].filter(Boolean).join(" · "))}</div></div>
+            <div class="s">${esc([item.source_label, importedAccountLabel(item), item.status_label].filter(Boolean).join(" · "))}</div></div>
           <span class="tag">Imported</span>
           ${canOpen ? `<button class="play small" data-imp="launch" data-imp-id="${id}" data-name="${esc(name)}" ${pending ? 'disabled aria-busy="true"' : ""}>${pending ? "Wait…" : "Open"}</button>` : ""}
           <button type="button" class="small" data-imp-details="${id}">Details</button>
@@ -1144,7 +1161,7 @@
         && (!q || `${a.label} ${a.package}`.toLowerCase().includes(q)));
       const shownImported = importedApps.filter(item =>
         (f === "all" || f === "imported" || (f === "vr" ? item.vr === true : f === "flat" ? item.vr !== true : item.running))
-        && (!q || `${item.name} ${item.package || ""} ${item.source_label || ""} ${item.flatpak_id || ""} ${item.devkit_id || ""} ${item.location || ""}`.toLowerCase().includes(q)));
+        && (!q || `${item.name} ${item.package || ""} ${item.source_label || ""} ${item.flatpak_id || ""} ${item.devkit_id || ""} ${item.steam_account || ""} ${item.location || ""}`.toLowerCase().includes(q)));
       const total = androidApps.length + importedApps.length;
       const vr = androidApps.filter(a => a.vr && !a.flatscreen).length + importedApps.filter(i => i.vr === true).length;
       const running = androidApps.filter(a => a.running).length + importedApps.filter(i => i.running).length;

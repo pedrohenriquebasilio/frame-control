@@ -73,7 +73,7 @@ About 4,500 F-Droid apps rated for the Frame. One click installs each as its own
 <td valign="top">
 
 **📁 Files and games**<br>
-Drag files onto the window to send them. Drop a game's .zip, folder or .exe to add it to the Steam library, with Proton or the Linux runtime picked for you.
+Drag files onto the window to send them. Drop a game's .zip, folder or .exe to add it to the Steam library, with Proton or the Linux runtime picked for you. Already have sideloaded apps or shortcuts on the Frame? [Import them by reference](docs/import-existing.md) without touching existing files or saves.
 
 </td>
 <td valign="top">
@@ -333,6 +333,7 @@ Frame's software fits together, all checked against a real headset and labelled
 | [How the Frame works](docs/how-the-frame-works.md) | SteamVR → gamescope → Plasma, verified facts, debugging |
 | [SteamOS October 2026 compatibility](docs/steamos-2026-10-compat.md) | Frame OS 0.5.6 connection changes and SteamOS 3.9.5 PC host notes |
 | [Android apps (Lepton)](docs/apks.md) | Sideloading, the rated F-Droid catalogue, per-app instances |
+| [Import existing sideloaded apps](docs/import-existing.md) | Discover apps and Steam shortcuts already on the Frame and add them by reference |
 | [Import from my Quest](docs/quest-import.md) | Copy games you own off your Quest by USB; what runs, and why licence-checked games may not |
 | [My Meta library](docs/meta-library.md) | Experimental: install and test Quest games your Meta account owns, with your own token |
 | [Sideloading Linux and Windows games](docs/sideloading.md) | A .zip, folder or .exe as a Steam Devkit Game, runtime detection |
