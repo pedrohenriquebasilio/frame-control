@@ -254,8 +254,8 @@ if os.environ.get("SECOND_SIGNAL_AT_STOPPED_LOG") == "1":
 module["entry"](sys.argv[1:])
 '''
 
-SIGNAL_DURING_STDOUT_WRITE = r'''"""Run the buffered stdout self-signal check in a fresh single-threaded process."""
-import io, json, os, runpy, signal, sys
+SIGNAL_DURING_STDOUT_WRITE = r'''"""Run the buffered stdout self-signal check in an isolated child process."""
+import io, json, runpy, signal, sys, threading
 from unittest import mock
 
 qualifier_path, held_arg = sys.argv[1], sys.argv[2]
@@ -275,7 +275,10 @@ class SignalDuringWrite(io.RawIOBase):
     def write(self, data):
         if not self.sent:
             self.sent = True
-            os.kill(os.getpid(), signal.SIGTERM)   # handled before this write returns
+            # Target this thread directly so watchdog or OS runtime threads
+            # cannot divert a process-directed signal away from stops_held()
+            # on Darwin; unheld signals still run on_stop before write returns.
+            signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
         self.written += bytes(data)
         return len(data)
 
@@ -310,8 +313,8 @@ print(json.dumps({
 }))
 '''
 
-SIGNAL_IN_HELD_TRANSIENT = r'''"""Run the held-SIGINT transient check in a fresh single-threaded process."""
-import json, os, runpy, signal, sys
+SIGNAL_IN_HELD_TRANSIENT = r'''"""Run the held-SIGINT transient check in an isolated child process."""
+import json, runpy, signal, sys, threading
 
 qualifier_path, state_dir, commit = sys.argv[1], sys.argv[2], sys.argv[3]
 q = runpy.run_path(qualifier_path, run_name="release_qualifier")
@@ -322,7 +325,9 @@ caught = None
 try:
     try:
         with q["stops_held"]("during the CI check; no status posted"):
-            os.kill(os.getpid(), signal.SIGINT)   # held: pending, as during a gate read
+            # Target this thread directly so watchdog or OS runtime threads
+            # cannot divert the held signal before pending_stop() / sigwait().
+            signal.pthread_kill(threading.get_ident(), signal.SIGINT)
             qualifier = q["Qualifier"](q["parse_args"](["--state-dir", state_dir]))
             qualifier.transient(commit, "CI gates", "GitHub gate read failed: gh killed")
     except q["Interrupted"] as stop:
@@ -348,9 +353,10 @@ os.set_inheritable(ctrl_fd, False)
 ctrl_file = os.fdopen(ctrl_fd, "wb", buffering=0)
 
 # Block stop signals while starting faulthandler's C watchdog thread so the
-# thread inherits a blocked mask and can never steal process-directed signals
-# meant for the main thread's stops_held() / sigwait().
-old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
+# thread inherits a blocked mask and cannot intercept stop signals.
+old_mask = signal.pthread_sigmask(
+    signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
+)
 try:
     faulthandler.dump_traceback_later(
         watchdog_timeout, repeat=False, file=ctrl_file, exit=True
@@ -1092,9 +1098,9 @@ class ReleaseQualifier(unittest.TestCase):
         # The race from CI, forced: the signal arrives inside a write to the real
         # buffered stdout. A handler that wrote there raised "reentrant call inside
         # BufferedWriter". Inside a held section no handler runs; outside one the
-        # handler raises Interrupted without writing. Run in a fresh single-threaded
-        # child so unblocked threads in the test runner cannot steal SIGTERM before
-        # stops_held()'s sigwait().
+        # handler raises Interrupted without writing. Run in an isolated child with
+        # pthread_kill targeting the test thread so watchdog or runtime threads
+        # cannot divert SIGTERM away from stops_held()'s sigwait().
         for held in (True, False):
             with self.subTest(held=held):
                 result = self.run_isolated_python(
@@ -1146,7 +1152,10 @@ class ReleaseQualifier(unittest.TestCase):
                     self.assertTrue(data["sent"])
                     self.assertIn("stop signal 15", data["message"])
                     if held:
+                        self.assertIn("while releasing a lock", data["message"])
                         self.assertIn("releasing it", data["written"])
+                    else:
+                        self.assertEqual(data["message"], "stop signal 15")
                 result = self.run_isolated_python(
                     SIGNAL_IN_HELD_TRANSIENT, str(QUALIFIER), str(self.state), self.commit, timeout=15
                 )
@@ -1169,6 +1178,51 @@ class ReleaseQualifier(unittest.TestCase):
             for thread in threads:
                 thread.join(timeout=5)
                 self.assertFalse(thread.is_alive())
+
+    def test_isolated_self_signal_tests_target_main_thread_with_child_background_threads(self):
+        # Regression: even if unblocked background threads exist inside the child
+        # process itself (which caused process-directed os.kill(os.getpid(), SIGTERM)
+        # to miss stops_held()'s sigpending()/sigwait() on Darwin), pthread_kill
+        # delivers held and unheld signals reliably to the main test thread.
+        child_bg_prefix = (
+            "import signal as _s, threading as _t\n"
+            "_s.pthread_sigmask(_s.SIG_UNBLOCK, {_s.SIGINT, _s.SIGTERM, _s.SIGHUP})\n"
+            "_ready = [_t.Event() for _ in range(2)]\n"
+            "_hold = _t.Event()\n"
+            "for _ev in _ready:\n"
+            "    _t.Thread(target=lambda e=_ev: (e.set(), _hold.wait()), daemon=True).start()\n"
+            "for _ev in _ready:\n"
+            "    _ev.wait(timeout=5)\n"
+        )
+        for held in (True, False):
+            with self.subTest(held=held):
+                result = self.run_isolated_python(
+                    child_bg_prefix + SIGNAL_DURING_STDOUT_WRITE,
+                    str(QUALIFIER),
+                    "1" if held else "0",
+                    timeout=15,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                data = json.loads(result.stdout)
+                self.assertTrue(data["sent"])
+                self.assertIn("stop signal 15", data["message"])
+                if held:
+                    self.assertIn("while releasing a lock", data["message"])
+                    self.assertIn("releasing it", data["written"])
+                else:
+                    self.assertEqual(data["message"], "stop signal 15")
+        result = self.run_isolated_python(
+            child_bg_prefix + SIGNAL_IN_HELD_TRANSIENT,
+            str(QUALIFIER),
+            str(self.state),
+            self.commit,
+            timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        data = json.loads(result.stdout)
+        self.assertIn("stop signal 2", data["message"])
+        self.assertIn("during the CI check; no status posted", data["message"])
+        self.assertFalse((self.state / "runs" / self.commit / "transient.json").exists())
 
     def test_isolated_signal_child_timeout_dumps_traceback_and_cleans_up(self):
         # Negative control: a child genuinely stuck in sigwait() is bounded by timeout,
