@@ -301,3 +301,103 @@ test('direct #sideloaded open loads /api/imported without breaking Android, avoi
   assert.equal(f.el('importedShortcutsList').hidden, false);
   assert.match(f.el('importedShortcutsList').innerHTML, /Heroic Games/);
 });
+
+test('simultaneous A+B account saves render distinct account labels, guard Open, and remove independently', async () => {
+  const removedIds = [];
+  const { f, storeUI } = setup(async (path, body) => {
+    if (path === '/api/imported' && body?.action === 'remove') {
+      removedIds.push(body.id);
+      return { message: 'Removed reference only.' };
+    }
+    return { apps: [], imported: [] };
+  });
+
+  storeUI.importedApps = [
+    {
+      id: 'imp_1111111111111111',
+      kind: 'flatpak',
+      category: 'flatpak',
+      name: 'Firefox',
+      source_label: 'Flatpak (user)',
+      flatpak_id: 'org.mozilla.firefox',
+      launcher: { method: 'steam_shortcut', appid: 3200000104, steam_account: '111111' },
+      steam_account: '111111',
+      status: 'wrong_account',
+      status_label: 'Different Steam account',
+      status_detail: 'Belongs to Steam account #111111.',
+      launch_supported: false,
+      notes: [],
+    },
+    {
+      id: 'imp_2222222222222222',
+      kind: 'flatpak',
+      category: 'flatpak',
+      name: 'Firefox',
+      source_label: 'Flatpak (user)',
+      flatpak_id: 'org.mozilla.firefox',
+      launcher: { method: 'steam_shortcut', appid: 3200000222, steam_account: '222222' },
+      steam_account: '222222',
+      status: 'ready',
+      status_label: 'Ready to open',
+      status_detail: 'Opens via existing Steam shortcut.',
+      launch_supported: true,
+      notes: [],
+    },
+    {
+      id: 'imp_3333333333333333',
+      kind: 'devkit',
+      category: 'devkit',
+      name: 'Valve Client Build',
+      source_label: 'External Devkit game',
+      devkit_id: 'ValveClientBuild',
+      launcher: { method: 'devkit', devkit_id: 'ValveClientBuild', appid: 3200000105, steam_account: '111111' },
+      steam_account: '111111',
+      status: 'wrong_account',
+      status_label: 'Different Steam account',
+      status_detail: 'Belongs to Steam account #111111.',
+      launch_supported: false,
+      notes: [],
+    },
+    {
+      id: 'imp_4444444444444444',
+      kind: 'devkit',
+      category: 'devkit',
+      name: 'Valve Client Build',
+      source_label: 'External Devkit game',
+      devkit_id: 'ValveClientBuild',
+      launcher: { method: 'devkit', devkit_id: 'ValveClientBuild', appid: 3200000223, steam_account: '222222' },
+      steam_account: '222222',
+      status: 'ready',
+      status_label: 'Ready to open',
+      status_detail: 'Opens via existing Steam Devkit game ID.',
+      launch_supported: true,
+      notes: [],
+    },
+  ];
+  storeUI.renderLibrary();
+
+  const libHtml = f.el('andApps').innerHTML;
+  assert.match(libHtml, /Account #111111/);
+  assert.match(libHtml, /Account #222222/);
+  // Open button rendered ONLY for account 222222's ready items, never for account 111111's wrong_account items
+  assert.match(libHtml, /data-imp="launch" data-imp-id="imp_2222222222222222"/);
+  assert.match(libHtml, /data-imp="launch" data-imp-id="imp_4444444444444444"/);
+  assert.doesNotMatch(libHtml, /data-imp="launch" data-imp-id="imp_1111111111111111"/);
+  assert.doesNotMatch(libHtml, /data-imp="launch" data-imp-id="imp_3333333333333333"/);
+
+  const sideHtml = f.el('importedShortcutsList').innerHTML;
+  assert.match(sideHtml, /Account #111111/);
+  assert.match(sideHtml, /Account #222222/);
+
+  // Removing account 111111's Firefox leaves account 222222's Firefox intact
+  const removeBtn = {
+    dataset: { imp: 'remove', impId: 'imp_1111111111111111', name: 'Firefox' },
+    disabled: false,
+    textContent: 'Remove reference…',
+    closest(sel) { return sel === '[data-imp]' ? this : null; },
+  };
+  await f.listeners['body-click']({ target: removeBtn });
+  assert.deepEqual(removedIds, ['imp_1111111111111111']);
+  assert.equal(storeUI.importedApps.some(x => x.id === 'imp_1111111111111111'), false);
+  assert.equal(storeUI.importedApps.some(x => x.id === 'imp_2222222222222222'), true);
+});

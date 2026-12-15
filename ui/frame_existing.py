@@ -1069,9 +1069,9 @@ def _parse_exec_token(raw_exec):
     s = raw_exec.strip()
     if s.startswith('"') and s.endswith('"') and len(s) >= 2:
         inner = s[1:-1].strip()
-        if os.path.exists(os.path.expanduser(inner)):
+        if os.path.isfile(os.path.expanduser(inner)):
             return inner
-    if os.path.exists(os.path.expanduser(s)):
+    if os.path.isfile(os.path.expanduser(s)):
         return s
     try:
         tokens = shlex.split(s)
@@ -1106,10 +1106,12 @@ def _shortcut_check_key(exe, start_dir=""):
 
 def _inspect_apk_dir(folder):
     if not folder or not os.path.isdir(folder) or os.path.islink(folder) or not _inside_home(folder):
-        return None, None, False
+        return None, 0, None, False
     apk_path = os.path.join(folder, "app.apk")
     apk_info = None
+    apk_count = 0
     if os.path.isfile(apk_path) and not os.path.islink(apk_path):
+        apk_count = 1
         apk_info = _apk_meta(apk_path)
     else:
         try:
@@ -1120,12 +1122,13 @@ def _inspect_apk_dir(folder):
             ]
         except OSError:
             apks = []
-        if len(apks) == 1:
+        apk_count = len(apks)
+        if apk_count == 1:
             apk_info = _apk_meta(apks[0])
     inst_text = (_read_text(os.path.join(folder, "instance.id"), 64) or "").strip()
     inst = int(inst_text) if inst_text.isascii() and inst_text.isdigit() and int(inst_text) > 0 else None
     flat_marker = os.path.exists(os.path.join(folder, "lepton-show-flatscreen"))
-    return apk_info, inst, flat_marker
+    return apk_info, apk_count, inst, flat_marker
 
 
 def _resolve_exec_check(raw_exe, start_dir=""):
@@ -1143,35 +1146,39 @@ def _resolve_exec_check(raw_exe, start_dir=""):
     expanded_start_dir = os.path.expanduser(start_dir) if start_dir else ""
     if "/" not in expanded:
         found = shutil.which(expanded)
+        found_file = bool(found and os.path.isfile(found))
         return {
             "token": expanded,
-            "exists": bool(found),
-            "resolved": found or "",
+            "exists": found_file,
+            "resolved": found if found_file else "",
             "resolved_start_dir": "",
             "escapes_home": False,
             "script_hint": None,
         }
     candidate = expanded if os.path.isabs(expanded) else os.path.join(expanded_start_dir or HOME, expanded)
-    exists = os.path.exists(candidate)
+    exists = os.path.isfile(candidate)
     resolved = ""
     resolved_start_dir = ""
-    if expanded_start_dir and os.path.exists(expanded_start_dir):
+    if expanded_start_dir and os.path.isdir(expanded_start_dir):
         try:
             resolved_start_dir = os.path.realpath(expanded_start_dir)
         except OSError:
             resolved_start_dir = ""
     is_link = os.path.islink(candidate)
     escapes = False
-    if exists:
+    if exists or os.path.exists(candidate):
         try:
-            resolved = os.path.realpath(candidate)
+            real = os.path.realpath(candidate)
+            if exists:
+                resolved = real
             escapes = (
                 (is_link or _declared_in_home(candidate))
                 and not _inside_home(candidate)
-                and not resolved.startswith(("/usr/", "/bin/", "/opt/", "/app/"))
+                and not real.startswith(("/usr/", "/bin/", "/opt/", "/app/"))
             )
         except OSError:
-            resolved = candidate
+            if exists:
+                resolved = candidate
     hint = None
     if exists and os.path.isfile(candidate) and _inside_home(candidate) and not escapes:
         try:
@@ -1183,9 +1190,9 @@ def _resolve_exec_check(raw_exe, start_dir=""):
                     text = head.decode("utf-8", errors="replace")
                     if re.search(r"(?:lepton|lepton-steamlaunch|\.apk\b|applications/android/|steam_compat_install_path)", text, re.I):
                         parent = os.path.dirname(resolved or candidate)
-                        apk_info, inst, flat_marker = _inspect_apk_dir(parent)
-                        if apk_info is None and expanded_start_dir and os.path.isdir(expanded_start_dir) and _inside_home(expanded_start_dir):
-                            apk_info, inst2, flat2 = _inspect_apk_dir(expanded_start_dir)
+                        apk_info, apk_count, inst, flat_marker = _inspect_apk_dir(parent)
+                        if apk_count == 0 and expanded_start_dir and os.path.isdir(expanded_start_dir) and _inside_home(expanded_start_dir):
+                            apk_info, apk_count, inst2, flat2 = _inspect_apk_dir(expanded_start_dir)
                             inst = inst or inst2
                             flat_marker = flat_marker or flat2
                         hint = {
@@ -1194,6 +1201,7 @@ def _resolve_exec_check(raw_exe, start_dir=""):
                             "display_parent": _display_path(parent),
                             "has_flatscreen_marker": flat_marker,
                             "instance": inst,
+                            "apk_count": apk_count,
                             "apk": apk_info,
                         }
         except OSError:
@@ -1498,31 +1506,178 @@ def _devkit_target_validation(d, sc_check=None):
     return "stale", "The Devkit game folder exists, but its target executable could not be verified on the Frame."
 
 
-def _shortcut_matches_devkit(sc, check, d, *, home=None, home_aliases=()):
-    gid = d.get("id")
-    if not isinstance(gid, str) or not gid:
-        return False
-    if sc.get("devkit_gameid") and sc["devkit_gameid"] == gid:
-        return True
-    folder_path = d.get("path")
+def _shortcut_in_dir(sc, check, folder_path, *, home=None, home_aliases=()):
     if not folder_path:
         return False
+    check_dict = check if isinstance(check, dict) else {}
     return (
         _shortcut_is_inside(
             sc.get("exe"),
             folder_path,
             home=home,
             home_aliases=home_aliases,
-            resolved_path=check.get("resolved") if isinstance(check, dict) else None,
+            resolved_path=check_dict.get("resolved"),
         )
         or _shortcut_is_inside(
             sc.get("start_dir"),
             folder_path,
             home=home,
             home_aliases=home_aliases,
-            resolved_path=check.get("resolved_start_dir") if isinstance(check, dict) else None,
+            resolved_path=check_dict.get("resolved_start_dir"),
         )
     )
+
+
+def _shortcut_matches_devkit(sc, check, d, *, home=None, home_aliases=()):
+    gid = d.get("id")
+    if not isinstance(gid, str) or not gid:
+        return False
+    if sc.get("devkit_gameid") and sc["devkit_gameid"] == gid:
+        return True
+    return _shortcut_in_dir(sc, check, d.get("path"), home=home, home_aliases=home_aliases)
+
+
+def _validate_unmanaged_android_folder(u, managed_android_pkgs, *, expected_package=None):
+    """Validate an unmanaged ~/Applications/Android/<folder> entry.
+
+    Returns (state, status_label, detail, pkg, apk) where state is
+    'ok', 'unsupported', or 'ambiguous'. Shared by discovery and reconciliation.
+    """
+    folder = u.get("folder") or ""
+    if u.get("is_symlink") or u.get("escapes_home"):
+        return (
+            "unsupported",
+            "Unsupported launcher",
+            "Symlinked Android app directory is not supported for import.",
+            None,
+            None,
+        )
+    apk = u.get("apk") if isinstance(u.get("apk"), dict) else None
+    apk_pkg = (
+        apk.get("package")
+        if apk and isinstance(apk.get("package"), str) and frame_android.PKG_RE.fullmatch(apk["package"])
+        else None
+    )
+    folder_is_pkg = bool(frame_android.PKG_RE.fullmatch(folder))
+    apk_count = u.get("apk_count", 0)
+    if apk_count > 1:
+        return (
+            "ambiguous",
+            "Ambiguous Android app",
+            f"Folder contains {apk_count} APK files; package identity is ambiguous.",
+            None,
+            apk,
+        )
+    if expected_package and apk_count == 1 and apk_pkg is None:
+        return (
+            "ambiguous",
+            "Ambiguous Android app",
+            "APK in Android app folder could not be verified; launch disabled.",
+            None,
+            apk,
+        )
+    if apk_pkg and folder_is_pkg and apk_pkg != folder:
+        return (
+            "ambiguous",
+            "Ambiguous Android app",
+            f"APK package ({apk_pkg}) does not match folder name ({folder}).",
+            None,
+            apk,
+        )
+    pkg = apk_pkg or (folder if folder_is_pkg else None)
+    if expected_package and apk_pkg and apk_pkg != expected_package:
+        return (
+            "ambiguous",
+            "App identity changed",
+            f"APK package ({apk_pkg}) does not match saved package ({expected_package}).",
+            None,
+            apk,
+        )
+    if expected_package and pkg and pkg != expected_package:
+        return (
+            "ambiguous",
+            "App identity changed",
+            f"Android package ({pkg}) does not match saved package ({expected_package}).",
+            None,
+            apk,
+        )
+    if pkg and pkg in managed_android_pkgs:
+        return (
+            "ambiguous",
+            "Managed in Frame Control",
+            f"Package {pkg} is already managed by Frame Control in another entry.",
+            pkg,
+            apk,
+        )
+    return ("ok", "", "", pkg, apk)
+
+
+def _same_probe_target(saved_location, check, *, home=None, home_aliases=()):
+    """Verify a saved shortcut target path still matches the live resolved path."""
+    if not isinstance(saved_location, str) or not saved_location.strip():
+        return True
+    saved = saved_location.strip()
+    check_dict = check if isinstance(check, dict) else {}
+    live_resolved = check_dict.get("resolved") or ""
+    live_display = check_dict.get("display_resolved") or ""
+    if live_resolved and (home or not saved.startswith("~")):
+        return (
+            _normalize_probe_path(saved, home=home, home_aliases=home_aliases)
+            == _normalize_probe_path(live_resolved, home=home, home_aliases=home_aliases)
+        )
+    if live_display:
+        return (
+            _normalize_probe_path(saved, home=home, home_aliases=home_aliases)
+            == _normalize_probe_path(live_display, home=home, home_aliases=home_aliases)
+        )
+    return True
+
+
+def _saved_account_of(item):
+    if not isinstance(item, dict):
+        return None
+    launcher = item.get("launcher") if isinstance(item.get("launcher"), dict) else {}
+    return _valid_steam_account(item.get("steam_account")) or _valid_steam_account(launcher.get("steam_account"))
+
+
+def _already_imported_match(cand, saved_items):
+    """True when saved_items already contains this candidate (including legacy unscoped IDs for the same account)."""
+    cand_id = cand.get("id")
+    cand_kind = cand.get("kind")
+    cand_acct = _saved_account_of(cand)
+    for item in saved_items:
+        if not isinstance(item, dict):
+            continue
+        if cand_id and item.get("id") == cand_id:
+            return True
+        if cand_kind == "flatpak" and cand_acct and cand.get("flatpak_id"):
+            if (
+                item.get("kind") == "flatpak"
+                and item.get("flatpak_id") == cand["flatpak_id"]
+                and _saved_account_of(item) == cand_acct
+            ):
+                return True
+        elif cand_kind == "devkit" and cand_acct and cand.get("devkit_id"):
+            if (
+                item.get("kind") == "devkit"
+                and item.get("devkit_id") == cand["devkit_id"]
+                and _saved_account_of(item) == cand_acct
+            ):
+                return True
+    return False
+
+
+def _candidate_identity_matches(scanned_cand, live_cand):
+    """True when a live candidate still represents the same app and launcher that was scanned."""
+    if not isinstance(scanned_cand, dict) or not isinstance(live_cand, dict):
+        return False
+    for key in (
+        "kind", "category", "package", "flatpak_id", "devkit_id",
+        "compat_id", "desktop_file", "android_folder", "steam_account", "location",
+    ):
+        if scanned_cand.get(key) != live_cand.get(key):
+            return False
+    return _normalize_launcher(scanned_cand.get("launcher")) == _normalize_launcher(live_cand.get("launcher"))
 
 
 def _collect_live_shortcuts(probe, active_account, account_state):
@@ -1662,8 +1817,6 @@ def analyze_probe(probe, saved_items=(), device_id=None):
     devkit_by_id = {d["id"]: d for d in devkit_list if isinstance(d.get("id"), str)}
     flatpak_by_id = {f["id"]: f for f in flatpak_list if isinstance(f.get("id"), str) and FLATPAK_ID_RE.fullmatch(f["id"])}
 
-    saved_ids = {item["id"] for item in saved_items if isinstance(item, dict) and item.get("id")}
-
     active_shortcuts, other_shortcuts, invalid_shortcuts, dup_appids = _collect_live_shortcuts(
         probe, active_account, account_state
     )
@@ -1691,22 +1844,7 @@ def analyze_probe(probe, saved_items=(), device_id=None):
         return _shortcut_check_lookup(shortcut_checks, sc)
 
     def shortcut_in_dir(sc, check, folder_path):
-        return (
-            _shortcut_is_inside(
-                sc["exe"],
-                folder_path,
-                home=probe_home,
-                home_aliases=home_aliases,
-                resolved_path=check.get("resolved"),
-            )
-            or _shortcut_is_inside(
-                sc["start_dir"],
-                folder_path,
-                home=probe_home,
-                home_aliases=home_aliases,
-                resolved_path=check.get("resolved_start_dir"),
-            )
-        )
+        return _shortcut_in_dir(sc, check, folder_path, home=probe_home, home_aliases=home_aliases)
 
     # First pass: detect FC-managed shortcuts and group external shortcuts by target
     remaining_active_shortcuts = []
@@ -1843,7 +1981,7 @@ def analyze_probe(probe, saved_items=(), device_id=None):
                 })
 
     def add_candidate(cand):
-        if cand["id"] in saved_ids:
+        if _already_imported_match(cand, saved_items):
             skipped.append({
                 "id": cand["id"],
                 "name": cand["name"],
@@ -1872,6 +2010,16 @@ def analyze_probe(probe, saved_items=(), device_id=None):
             })
             continue
         script_hint = check.get("script_hint") if isinstance(check.get("script_hint"), dict) else None
+        if script_hint and script_hint.get("apk_count", 0) > 1:
+            skipped.append({
+                "name": sc["name"],
+                "source_label": "Android / Lepton shortcut",
+                "category": "android",
+                "status": "ambiguous",
+                "reason": f"Launcher folder contains {script_hint['apk_count']} APK files; package identity is ambiguous.",
+                "location": check.get("display_resolved") or "",
+            })
+            continue
         is_lepton = bool(
             (script_hint and script_hint.get("lepton"))
             or _LEPTON_HINT_RE.search(sc["exe"])
@@ -1925,47 +2073,14 @@ def analyze_probe(probe, saved_items=(), device_id=None):
         folder = u.get("folder") or ""
         if not folder or _has_control_chars(folder):
             continue
-        if u.get("is_symlink") or u.get("escapes_home"):
-            skipped.append({
-                "name": folder,
-                "source_label": "Android / Lepton folder",
-                "category": "android",
-                "status": "unsupported",
-                "reason": "Symlinked Android app directory is not supported for import.",
-                "location": u.get("display_path") or "",
-            })
-            continue
-        apk = u.get("apk") if isinstance(u.get("apk"), dict) else None
-        apk_pkg = apk.get("package") if apk and isinstance(apk.get("package"), str) and frame_android.PKG_RE.fullmatch(apk["package"]) else None
-        folder_is_pkg = bool(frame_android.PKG_RE.fullmatch(folder))
-        if u.get("apk_count", 0) > 1:
-            skipped.append({
-                "name": folder,
-                "source_label": "Android / Lepton folder",
-                "category": "android",
-                "status": "ambiguous",
-                "reason": f"Folder contains {u['apk_count']} APK files; package identity is ambiguous.",
-                "location": u.get("display_path") or "",
-            })
-            continue
-        if apk_pkg and folder_is_pkg and apk_pkg != folder:
-            skipped.append({
-                "name": (apk.get("label") or folder),
-                "source_label": "Android / Lepton folder",
-                "category": "android",
-                "status": "ambiguous",
-                "reason": f"APK package ({apk_pkg}) does not match folder name ({folder}).",
-                "location": u.get("display_path") or "",
-            })
-            continue
-        pkg = apk_pkg or (folder if folder_is_pkg else None)
-        if pkg and pkg in managed_android_pkgs:
+        state, _, reason, pkg, apk = _validate_unmanaged_android_folder(u, managed_android_pkgs)
+        if state != "ok":
             skipped.append({
                 "name": (apk or {}).get("label") or folder,
                 "source_label": "Android / Lepton folder",
                 "category": "android",
-                "status": "ambiguous",
-                "reason": f"Package {pkg} is already managed by Frame Control in another entry.",
+                "status": state,
+                "reason": reason,
                 "location": u.get("display_path") or "",
             })
             continue
@@ -2315,8 +2430,9 @@ def analyze_probe(probe, saved_items=(), device_id=None):
             launch_supported = False
             launch_note = "Reference only — Devkit folder is not registered with Steam"
             owner_account = None
+        devkit_identity = f"{owner_account}:{gid}" if owner_account else gid
         add_candidate({
-            "id": _import_id("devkit", gid),
+            "id": _import_id("devkit", devkit_identity),
             "kind": "devkit",
             "category": "devkit",
             "name": (sc["name"] if sc and sc.get("name") else None) or d.get("name") or gid,
@@ -2368,13 +2484,16 @@ def analyze_probe(probe, saved_items=(), device_id=None):
             }
             launch_supported = True
             launch_note = "Safe open via existing Steam shortcut"
+            fp_account = sc["steam_account"]
         else:
             launcher = {"method": "none"}
             launch_supported = False
             launch_note = "Reference only — no Steam shortcut (also listed in Linux apps)"
+            fp_account = None
         inst_scope = _clean_text(fp.get("installation"), 24) or "user"
+        fp_identity = f"{fp_account}:{fp_id}" if fp_account else fp_id
         add_candidate({
-            "id": _import_id("flatpak", fp_id),
+            "id": _import_id("flatpak", fp_identity),
             "kind": "flatpak",
             "category": "flatpak",
             "name": _clean_text(fp.get("name"), 160) or fp_id,
@@ -2390,9 +2509,9 @@ def analyze_probe(probe, saved_items=(), device_id=None):
             "launcher": launcher,
             "launch_supported": launch_supported,
             "launch_note": launch_note,
-            "steam_account": sc["steam_account"] if sc else None,
+            "steam_account": fp_account,
             "location": fp_id,
-            "recommended": bool(sc),
+            "recommended": bool(launch_supported),
             "already_visible_in": "Apps → Linux apps",
             "notes": ["Also listed under Apps → Linux apps. Importing keeps a reference without altering the Flatpak."],
             "status": "importable",
@@ -2507,6 +2626,231 @@ def analyze_probe(probe, saved_items=(), device_id=None):
     }
 
 
+def _revalidate_steam_shortcut_identity(
+    item, sc, check, *,
+    probe_home=None,
+    home_aliases=(),
+    flatpak_ids=(),
+    active_flatpak_shortcuts=None,
+    devkit_by_id=None,
+    managed_android=(),
+    managed_android_folders=(),
+    managed_pkgs=(),
+    unmanaged_by_folder=None,
+    active_unmanaged_shortcuts=None,
+):
+    """Revalidate that a live Steam shortcut still belongs to the saved app identity.
+
+    Returns None when valid, or (status, status_label, status_detail) to fail closed.
+    """
+    active_flatpak_shortcuts = active_flatpak_shortcuts or {}
+    devkit_by_id = devkit_by_id or {}
+    unmanaged_by_folder = unmanaged_by_folder or {}
+    active_unmanaged_shortcuts = active_unmanaged_shortcuts or {}
+    kind = item.get("kind")
+
+    # Reject if the live shortcut now points to a Frame Control managed Android or Devkit app.
+    for m in managed_android:
+        if sc["appid"] == m.get("shortcut") or _shortcut_in_dir(
+            sc, check, m.get("path"), home=probe_home, home_aliases=home_aliases,
+        ):
+            return (
+                "already_managed",
+                "Managed in Frame Control",
+                "This app is now managed directly by Frame Control.",
+            )
+    for d in devkit_by_id.values():
+        if d.get("frame_control") and (
+            sc["appid"] == d.get("shortcut")
+            or _shortcut_matches_devkit(sc, check, d, home=probe_home, home_aliases=home_aliases)
+        ):
+            return (
+                "already_managed",
+                "Managed in Frame Control",
+                "This app is now managed directly by Frame Control.",
+            )
+
+    live_fp_id = _extract_flatpak_id_from_shortcut(sc["exe"], sc["launch_options"])
+    live_devkit = None
+    if sc.get("devkit_gameid") and sc["devkit_gameid"] in devkit_by_id:
+        live_devkit = devkit_by_id[sc["devkit_gameid"]]
+    else:
+        live_devkit = next(
+            (d for d in devkit_by_id.values() if _shortcut_matches_devkit(
+                sc, check, d, home=probe_home, home_aliases=home_aliases,
+            )),
+            None,
+        )
+
+    if kind == "flatpak":
+        expected_fp = item.get("flatpak_id")
+        if not expected_fp or expected_fp not in flatpak_ids:
+            return (
+                "missing",
+                "Missing on Frame",
+                "Flatpak app is no longer installed on this Frame. Refresh or remove this reference.",
+            )
+        if live_fp_id != expected_fp:
+            detail = (
+                f"Steam shortcut #{sc['appid']} now invokes Flatpak {live_fp_id} instead of {expected_fp}; launch disabled."
+                if live_fp_id
+                else f"Steam shortcut #{sc['appid']} no longer invokes Flatpak {expected_fp}; launch disabled."
+            )
+            return ("stale", "Shortcut changed", detail)
+        if len(active_flatpak_shortcuts.get(expected_fp, [])) > 1:
+            return (
+                "ambiguous",
+                "Ambiguous shortcut",
+                f"Multiple Steam shortcuts invoke Flatpak {expected_fp}; launch disabled for safety.",
+            )
+        return None
+
+    if kind == "android_shortcut":
+        if live_fp_id:
+            return (
+                "stale",
+                "Shortcut changed",
+                f"Steam shortcut #{sc['appid']} now invokes Flatpak {live_fp_id} instead of this Android app; launch disabled.",
+            )
+        if live_devkit is not None:
+            return (
+                "stale",
+                "Shortcut changed",
+                "Steam shortcut now points to a Devkit game instead of this Android app; launch disabled.",
+            )
+        folder = item.get("android_folder")
+        if folder:
+            u = unmanaged_by_folder.get(folder)
+            if u is None:
+                if folder in managed_android_folders or (item.get("package") and item["package"] in managed_pkgs):
+                    return (
+                        "already_managed",
+                        "Managed in Frame Control",
+                        "This Android app is now managed directly by Frame Control.",
+                    )
+                return (
+                    "missing",
+                    "Missing on Frame",
+                    "Original Android app folder is no longer present on this Frame.",
+                )
+            if not _shortcut_in_dir(sc, check, u.get("path"), home=probe_home, home_aliases=home_aliases):
+                return (
+                    "stale",
+                    "Shortcut changed",
+                    "Steam shortcut no longer points to this Android app folder; launch disabled.",
+                )
+            state, label, detail, _, _ = _validate_unmanaged_android_folder(
+                u, managed_pkgs, expected_package=item.get("package"),
+            )
+            if state != "ok":
+                return (state, label, detail)
+            if len(active_unmanaged_shortcuts.get(folder, [])) > 1:
+                return (
+                    "ambiguous",
+                    "Ambiguous Android app",
+                    "Multiple Steam shortcuts point to this Android folder; launch disabled for safety.",
+                )
+            return None
+
+        script_hint = check.get("script_hint") if isinstance(check.get("script_hint"), dict) else None
+        is_lepton = bool(
+            (script_hint and script_hint.get("lepton"))
+            or _LEPTON_HINT_RE.search(sc["exe"])
+            or _LEPTON_HINT_RE.search(sc["launch_options"])
+        )
+        if not is_lepton:
+            return (
+                "stale",
+                "Shortcut changed",
+                "Steam shortcut no longer points to an Android / Lepton launcher; launch disabled.",
+            )
+        if not _same_probe_target(item.get("location"), check, home=probe_home, home_aliases=home_aliases):
+            return (
+                "stale",
+                "Shortcut changed",
+                "Steam shortcut target changed on the Frame; refresh or re-import before opening.",
+            )
+        if script_hint:
+            apk_count = script_hint.get("apk_count", 0)
+            if apk_count > 1:
+                return (
+                    "ambiguous",
+                    "Ambiguous Android app",
+                    f"Launcher folder contains {apk_count} APK files; package identity is ambiguous.",
+                )
+            live_apk = script_hint.get("apk") if isinstance(script_hint.get("apk"), dict) else None
+            live_pkg = (
+                live_apk.get("package")
+                if live_apk and isinstance(live_apk.get("package"), str) and frame_android.PKG_RE.fullmatch(live_apk["package"])
+                else None
+            )
+            expected_pkg = item.get("package")
+            if expected_pkg:
+                if live_pkg and live_pkg != expected_pkg:
+                    return (
+                        "ambiguous",
+                        "App identity changed",
+                        f"APK package ({live_pkg}) does not match saved package ({expected_pkg}); launch disabled.",
+                    )
+                if apk_count == 1 and not live_pkg:
+                    return (
+                        "ambiguous",
+                        "Ambiguous Android app",
+                        "APK in launcher folder could not be verified; launch disabled.",
+                    )
+                if "apk_count" in script_hint and apk_count == 0 and not live_pkg:
+                    return (
+                        "stale",
+                        "Target missing",
+                        f"Expected Android APK ({expected_pkg}) is no longer present in the launcher folder; launch disabled.",
+                    )
+            if live_pkg and live_pkg in managed_pkgs:
+                return (
+                    "already_managed",
+                    "Managed in Frame Control",
+                    "This Android app is now managed directly by Frame Control.",
+                )
+        return None
+
+    if kind == "shortcut":
+        if live_fp_id:
+            return (
+                "stale",
+                "Shortcut changed",
+                f"Steam shortcut #{sc['appid']} now invokes Flatpak {live_fp_id} instead of the saved launcher; launch disabled.",
+            )
+        if live_devkit is not None:
+            return (
+                "stale",
+                "Shortcut changed",
+                "Steam shortcut now points to a Devkit game instead of the saved launcher; launch disabled.",
+            )
+        script_hint = check.get("script_hint") if isinstance(check.get("script_hint"), dict) else None
+        is_lepton = bool(
+            (script_hint and script_hint.get("lepton"))
+            or _LEPTON_HINT_RE.search(sc["exe"])
+            or _LEPTON_HINT_RE.search(sc["launch_options"])
+        )
+        if is_lepton or any(
+            _shortcut_in_dir(sc, check, u.get("path"), home=probe_home, home_aliases=home_aliases)
+            for u in unmanaged_by_folder.values()
+        ):
+            return (
+                "stale",
+                "Shortcut changed",
+                "Steam shortcut now points to an Android / Lepton app instead of the saved launcher; launch disabled.",
+            )
+        if not _same_probe_target(item.get("location"), check, home=probe_home, home_aliases=home_aliases):
+            return (
+                "stale",
+                "Shortcut changed",
+                "Steam shortcut target changed on the Frame; refresh or re-import before opening.",
+            )
+        return None
+
+    return None
+
+
 def reconcile_items(saved_items, probe):
     """Attach live status and safe-open eligibility to persisted reference imports."""
     active_account, account_state, steam_accounts, steam_running = _determine_steam_account(probe)
@@ -2525,10 +2869,16 @@ def reconcile_items(saved_items, probe):
         d["id"]: d for d in (probe.get("devkit") or [])
         if isinstance(d, dict) and d.get("valid_id") and not d.get("reserved") and not d.get("is_symlink") and not d.get("escapes_home")
     }
+    managed_android = [m for m in (probe.get("managed_android") or []) if isinstance(m, dict)]
+    managed_android_folders = {m["folder"] for m in managed_android if m.get("folder")}
+    unmanaged_android = [u for u in (probe.get("unmanaged_android") or []) if isinstance(u, dict)]
+    unmanaged_by_folder = {u["folder"]: u for u in unmanaged_android if isinstance(u.get("folder"), str)}
     probe_home = probe.get("home") if isinstance(probe.get("home"), str) and probe.get("home") else None
     home_aliases = tuple(a for a in (probe.get("home_aliases") or []) if isinstance(a, str) and a)
     active_devkit_shortcuts = {}
     other_devkit_shortcuts = {}
+    active_flatpak_shortcuts = {}
+    active_unmanaged_shortcuts = {}
     for sc in active_shortcuts:
         check = _shortcut_check_lookup(shortcut_checks, sc)
         matched_d = devkit_by_id.get(sc["devkit_gameid"]) if sc.get("devkit_gameid") else None
@@ -2541,6 +2891,17 @@ def reconcile_items(saved_items, probe):
             )
         if matched_d is not None:
             active_devkit_shortcuts.setdefault(matched_d["id"], []).append((sc, check))
+        matched_u = next(
+            (u for u in unmanaged_android if _shortcut_in_dir(
+                sc, check, u.get("path"), home=probe_home, home_aliases=home_aliases,
+            )),
+            None,
+        )
+        if matched_u is not None and isinstance(matched_u.get("folder"), str):
+            active_unmanaged_shortcuts.setdefault(matched_u["folder"], []).append((sc, check))
+        fp_id = _extract_flatpak_id_from_shortcut(sc["exe"], sc["launch_options"])
+        if fp_id:
+            active_flatpak_shortcuts.setdefault(fp_id, []).append((sc, check))
     for sc in other_shortcuts:
         check = _shortcut_check_lookup(shortcut_checks, sc)
         matched_d = devkit_by_id.get(sc["devkit_gameid"]) if sc.get("devkit_gameid") else None
@@ -2554,11 +2915,7 @@ def reconcile_items(saved_items, probe):
         if matched_d is not None:
             other_devkit_shortcuts.setdefault(matched_d["id"], []).append((sc, check))
     flatpak_ids = {f["id"] for f in (probe.get("flatpaks") or []) if isinstance(f, dict) and f.get("id")}
-    unmanaged_folders = {
-        u["folder"] for u in (probe.get("unmanaged_android") or [])
-        if isinstance(u, dict) and not u.get("is_symlink") and not u.get("escapes_home")
-    }
-    managed_pkgs = {m["package"] for m in (probe.get("managed_android") or []) if isinstance(m, dict) and m.get("package")}
+    managed_pkgs = {m["package"] for m in managed_android if m.get("package")}
     lepton_keys = {
         (str(c.get("compat_id") or ""), c.get("package"))
         for c in (probe.get("lepton_compat") or [])
@@ -2606,7 +2963,7 @@ def reconcile_items(saved_items, probe):
                     status = "unsupported"
                     status_label = "Unsupported launcher"
                     status_detail = "Shortcut launcher resolves outside allowed locations; launch disabled."
-                elif item.get("kind") == "flatpak" and item.get("flatpak_id") and item["flatpak_id"] not in flatpak_ids:
+                elif item.get("kind") == "flatpak" and (not item.get("flatpak_id") or item["flatpak_id"] not in flatpak_ids):
                     status = "missing"
                     status_label = "Missing on Frame"
                     status_detail = "Flatpak app is no longer installed on this Frame. Refresh or remove this reference."
@@ -2615,14 +2972,30 @@ def reconcile_items(saved_items, probe):
                     status_label = "Target missing"
                     status_detail = "The Steam shortcut still exists, but its target launcher file is missing on the Frame."
                 else:
-                    if appid in running_appids:
-                        running = True
-                    if item.get("compat_id") and f"lepton-steamlaunch-{item['compat_id']}" in running_containers:
-                        running = True
-                    status = "ready"
-                    status_label = "Running" if running else "Ready to open"
-                    status_detail = "Opens via existing Steam shortcut without altering files."
-                    launch_supported = True
+                    drift = _revalidate_steam_shortcut_identity(
+                        item, sc, check,
+                        probe_home=probe_home,
+                        home_aliases=home_aliases,
+                        flatpak_ids=flatpak_ids,
+                        active_flatpak_shortcuts=active_flatpak_shortcuts,
+                        devkit_by_id=devkit_by_id,
+                        managed_android=managed_android,
+                        managed_android_folders=managed_android_folders,
+                        managed_pkgs=managed_pkgs,
+                        unmanaged_by_folder=unmanaged_by_folder,
+                        active_unmanaged_shortcuts=active_unmanaged_shortcuts,
+                    )
+                    if drift is not None:
+                        status, status_label, status_detail = drift
+                    else:
+                        if appid in running_appids:
+                            running = True
+                        if item.get("compat_id") and f"lepton-steamlaunch-{item['compat_id']}" in running_containers:
+                            running = True
+                        status = "ready"
+                        status_label = "Running" if running else "Ready to open"
+                        status_detail = "Opens via existing Steam shortcut without altering files."
+                        launch_supported = True
             elif appid in other_by_appid:
                 other_acct = other_by_appid[appid][0].get("steam_account")
                 status = "wrong_account"
@@ -2639,6 +3012,7 @@ def reconcile_items(saved_items, probe):
             d = devkit_by_id.get(did) if did else None
             active_matches = active_devkit_shortcuts.get(did, []) if did else []
             other_matches = other_devkit_shortcuts.get(did, []) if did else []
+            saved_appid = launcher.get("appid")
             if account_state == "ambiguous" or not active_account:
                 status = "account_unconfirmed"
                 status_label = "Steam account unconfirmed"
@@ -2657,12 +3031,16 @@ def reconcile_items(saved_items, probe):
                 status_detail = "Original Devkit game folder is no longer present on this Frame."
             elif (
                 len(active_matches) > 1
-                or (launcher.get("appid") and (active_account, launcher["appid"]) in dup_appids)
+                or (saved_appid and (active_account, saved_appid) in dup_appids)
                 or any((active_account, sc["appid"]) in dup_appids for sc, _ in active_matches)
             ):
                 status = "ambiguous"
                 status_label = "Ambiguous Devkit shortcut"
                 status_detail = "Multiple or duplicate Steam shortcuts match this Devkit game; launch disabled for safety."
+            elif saved_appid and saved_appid in active_by_appid and all(sc["appid"] != saved_appid for sc, _ in active_matches):
+                status = "stale"
+                status_label = "Shortcut changed"
+                status_detail = f"Steam shortcut #{saved_appid} no longer points to Devkit game {did}; launch disabled."
             elif not active_matches and other_matches:
                 other_accts = sorted({sc["steam_account"] for sc, _ in other_matches if sc.get("steam_account")})
                 if other_accts:
@@ -2674,8 +3052,8 @@ def reconcile_items(saved_items, probe):
                     status_label = "Steam account unconfirmed"
                     status_detail = "Could not confirm ownership of this Devkit game for the active Steam account."
             elif not active_matches and len(steam_accounts) > 1:
-                if expected_acct and launcher.get("appid") in other_by_appid:
-                    other_acct = other_by_appid[launcher["appid"]][0].get("steam_account")
+                if expected_acct and saved_appid in other_by_appid:
+                    other_acct = other_by_appid[saved_appid][0].get("steam_account")
                     status = "wrong_account"
                     status_label = "Different Steam account"
                     status_detail = f"This Devkit game belongs to Steam account #{other_acct}, but account #{active_account} is active on the Frame."
@@ -2707,8 +3085,8 @@ def reconcile_items(saved_items, probe):
                     status_label = "Target missing"
                     status_detail = target_reason
                 else:
-                    matched_appid = active_matches[0][0]["appid"] if active_matches else launcher.get("appid")
-                    if matched_appid in running_appids or launcher.get("appid") in running_appids:
+                    matched_appid = active_matches[0][0]["appid"] if active_matches else saved_appid
+                    if matched_appid in running_appids or saved_appid in running_appids:
                         running = True
                     status = "ready"
                     status_label = "Running" if running else "Ready to open"
@@ -2719,12 +3097,23 @@ def reconcile_items(saved_items, probe):
             kind = item.get("kind")
             present = False
             if kind == "android_unlinked":
-                present = bool(item.get("android_folder") in unmanaged_folders)
-                if item.get("package") in managed_pkgs:
+                folder = item.get("android_folder")
+                if item.get("package") in managed_pkgs or folder in managed_android_folders:
                     status = "already_managed"
                     status_label = "Managed in Frame Control"
                     status_detail = "This Android app is now managed directly by Frame Control."
                     present = True
+                else:
+                    u = unmanaged_by_folder.get(folder) if folder else None
+                    if u is not None:
+                        present = True
+                        state, label, detail, _, _ = _validate_unmanaged_android_folder(
+                            u, managed_pkgs, expected_package=item.get("package"),
+                        )
+                        if state != "ok":
+                            status = state
+                            status_label = label
+                            status_detail = detail
             elif kind == "android_lepton":
                 present = (item.get("compat_id") or "", item.get("package")) in lepton_keys
             elif kind == "devkit":
@@ -2766,7 +3155,7 @@ def reconcile_items(saved_items, probe):
         )
         reconciled.append(item)
 
-    reconciled.sort(key=lambda x: x["name"].lower())
+    reconciled.sort(key=lambda x: (x["name"].lower(), x.get("status") != "ready", x.get("steam_account") or "", x["id"]))
     return reconciled
 
 
@@ -2906,12 +3295,12 @@ def import_selected(scan_token, ids, device_id=None):
             if not cand:
                 skipped.append({"id": item_id, "reason": "Not an importable item in this scan."})
                 continue
-            if item_id in existing_ids:
+            if item_id in existing_ids or _already_imported_match(cand, bucket["items"]):
                 skipped.append({"id": item_id, "name": cand["name"], "reason": "Already imported."})
                 continue
             live_cand = live_candidates.get(item_id)
-            if not live_cand:
-                skipped.append({"id": item_id, "name": cand["name"], "reason": "App changed or disappeared since scanning."})
+            if not live_cand or not _candidate_identity_matches(cand, live_cand):
+                skipped.append({"id": item_id, "name": cand["name"], "reason": "App or launcher changed since scanning. Scan again before importing."})
                 continue
             record = _normalize_saved_item({**live_cand, "imported_at": now})
             if not record:

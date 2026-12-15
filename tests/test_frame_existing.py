@@ -1144,6 +1144,471 @@ class SyntheticHeadsetDiscoveryAndLifecycleTests(unittest.TestCase):
         self.assertEqual(before_a, snapshot_tree(self.hs["home"]))
         self.assertEqual(before_b, snapshot_tree(hs_b["home"]))
 
+    def test_shortcut_identity_drift_blocks_flatpak_android_and_target_repoint_and_preserves_positives(self):
+        """Blocker 1: Flatpak retargeting, Android APK/folder mismatch, target repoint, and stale scan-to-import fail closed."""
+        home = self.hs["home"]
+        orig_vdf = self.hs["acct1_vdf"].read_bytes()
+        vr_apk = home / "Applications/Android/org.external.vrgame/app.apk"
+        orig_vr_apk = vr_apk.read_bytes()
+        qmp_apk = self.hs["ext_and_dir"] / "player.apk"
+        orig_qmp_apk = qmp_apk.read_bytes()
+        other_app = home / "Apps/Other/other.AppImage"
+        dispatches = []
+        state = {"active": "111111", "cef_shortcuts": []}
+
+        def fake_ssh(cmd, input=None, timeout=45):
+            if cmd == "python3 -":
+                script = input.replace('"/etc/machine-id"', repr(str(self.hs["etc"] / "machine-id")))
+                cef_val = {
+                    "running": True,
+                    "active_account": state["active"],
+                    "shortcuts": state["cef_shortcuts"],
+                    "running_appids": [],
+                }
+                script = script.replace("cef = _cef_probe()", f"cef = {cef_val!r}")
+                env = dict(os.environ, HOME=str(home), PATH=str(self.hs["bin"]) + os.pathsep + os.environ["PATH"])
+                return subprocess.run(
+                    [sys.executable, "-"], input=script, env=env, cwd=home,
+                    capture_output=True, text=True, check=True, timeout=timeout,
+                ).stdout
+            if cmd.startswith("steam steam://rungameid/"):
+                uri = cmd.split()[1]
+                subprocess.run([str(self.hs["bin"] / "steam"), uri], check=True)
+                dispatches.append(uri)
+                return ""
+            raise AssertionError(f"Unexpected SSH command: {cmd}")
+
+        def read_vdf_rows():
+            return json.loads(fake_ssh("python3 -", input=frame_existing._build_probe_script()))["vdf_shortcuts"]["111111"]
+
+        state["cef_shortcuts"] = read_vdf_rows()
+        initial_tree = snapshot_tree(home)
+
+        with mock.patch.object(frame_android, "ssh", side_effect=fake_ssh), \
+             mock.patch.object(server, "ensure_master"), \
+             mock.patch.object(server, "_active_device_id", return_value="dev-a"):
+            try:
+                # 1. Flatpak shortcut drift (Firefox 3200000104 -> VLC): fail closed, 0 dispatches; restore -> valid re-open
+                scan1 = server.imported_action({"action": "scan"})
+                ff_cand = next(c for c in scan1["candidates"] if c["name"] == "Firefox")
+                vr_cand = next(c for c in scan1["candidates"] if c["name"] == "External VR Game")
+                qmp_cand = next(c for c in scan1["candidates"] if c["name"] == "Quest Media Player")
+                heroic_cand = next(c for c in scan1["candidates"] if c["name"] == "Heroic Games")
+
+                imp = server.imported_action({
+                    "action": "import",
+                    "scan_token": scan1["scan_token"],
+                    "ids": [ff_cand["id"], vr_cand["id"], qmp_cand["id"]],
+                })
+                self.assertEqual(len(imp["imported"]), 3)
+                self.assertEqual(snapshot_tree(home), initial_tree)
+
+                # Valid same-account opens succeed before drift
+                server.imported_action({"action": "launch", "id": ff_cand["id"]})
+                server.imported_action({"action": "launch", "id": vr_cand["id"]})
+                self.assertEqual(len(dispatches), 2)
+
+                # Retarget shortcut 3200000104 from Firefox to VLC in both VDF and CEF
+                mutated_rows = [dict(r) for r in read_vdf_rows()]
+                ff_row = next(r for r in mutated_rows if r["appid"] == ff_cand["launcher"]["appid"])
+                ff_row.update(launch_options="run org.videolan.VLC", name="VLC")
+                self.hs["acct1_vdf"].write_bytes(build_shortcuts_vdf(mutated_rows))
+                state["cef_shortcuts"] = mutated_rows
+
+                refreshed = server.imported_action({"action": "refresh"})["items"]
+                ff_item = next(x for x in refreshed if x["id"] == ff_cand["id"])
+                self.assertEqual(ff_item["status"], "stale")
+                self.assertFalse(ff_item["launch_supported"])
+                self.assertIn("org.videolan.VLC", ff_item["status_detail"])
+                dispatches.clear()
+                with self.assertRaises(server.Failure) as ctx_ff:
+                    server.imported_action({"action": "launch", "id": ff_cand["id"]})
+                self.assertEqual(ctx_ff.exception.status, 409)
+                self.assertEqual(dispatches, [])
+
+                # Restore Firefox shortcut -> genuine positive re-opens cleanly without reinstall
+                self.hs["acct1_vdf"].write_bytes(orig_vdf)
+                state["cef_shortcuts"] = read_vdf_rows()
+                ff_restored = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == ff_cand["id"])
+                self.assertEqual(ff_restored["status"], "ready")
+                self.assertTrue(ff_restored["launch_supported"])
+                server.imported_action({"action": "launch", "id": ff_cand["id"]})
+                self.assertEqual(len(dispatches), 1)
+
+                # 2. Android APK/folder mismatch on unmanaged ~/Applications/Android/org.external.vrgame
+                vr_apk.write_bytes(make_test_apk("org.different.game"))
+                fresh_scan = server.imported_action({"action": "scan"})
+                self.assertTrue(any(
+                    s["status"] == "ambiguous" and "org.external.vrgame" in s.get("reason", "")
+                    for s in fresh_scan["skipped"]
+                ))
+                vr_item = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == vr_cand["id"])
+                self.assertEqual(vr_item["status"], "ambiguous")
+                self.assertFalse(vr_item["launch_supported"])
+                dispatches.clear()
+                with self.assertRaises(server.Failure) as ctx_vr:
+                    server.imported_action({"action": "launch", "id": vr_cand["id"]})
+                self.assertEqual(ctx_vr.exception.status, 409)
+                self.assertEqual(dispatches, [])
+
+                # Restore matching APK -> genuine positive re-opens cleanly
+                vr_apk.write_bytes(orig_vr_apk)
+                vr_restored = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == vr_cand["id"])
+                self.assertEqual(vr_restored["status"], "ready")
+                self.assertTrue(vr_restored["launch_supported"])
+                server.imported_action({"action": "launch", "id": vr_cand["id"]})
+                self.assertEqual(len(dispatches), 1)
+
+                # 3. External sideloader Android APK package drift on Quest Media Player
+                qmp_apk.write_bytes(make_test_apk("org.different.player"))
+                qmp_item = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == qmp_cand["id"])
+                self.assertEqual(qmp_item["status"], "ambiguous")
+                self.assertFalse(qmp_item["launch_supported"])
+                dispatches.clear()
+                with self.assertRaises(server.Failure) as ctx_qmp:
+                    server.imported_action({"action": "launch", "id": qmp_cand["id"]})
+                self.assertEqual(ctx_qmp.exception.status, 409)
+                self.assertEqual(dispatches, [])
+                qmp_apk.write_bytes(orig_qmp_apk)
+
+                # 4. Stale scan-to-import + post-import shortcut target repoint on Heroic Games
+                other_app.parent.mkdir(parents=True, exist_ok=True)
+                other_app.write_bytes(b"\x7fELF" + b"\x00" * 60)
+                other_app.chmod(0o755)
+                pre_repoint_scan = server.imported_action({"action": "scan"})
+                repointed_rows = [dict(r) for r in read_vdf_rows()]
+                h_row = next(r for r in repointed_rows if r["appid"] == heroic_cand["launcher"]["appid"])
+                h_row.update(exe=f'"{other_app}"', start_dir=f'"{other_app.parent}"')
+                self.hs["acct1_vdf"].write_bytes(build_shortcuts_vdf(repointed_rows))
+                state["cef_shortcuts"] = repointed_rows
+
+                # Stale scan token must refuse to import the repointed target
+                stale_imp = server.imported_action({
+                    "action": "import",
+                    "scan_token": pre_repoint_scan["scan_token"],
+                    "ids": [heroic_cand["id"]],
+                })
+                self.assertEqual(stale_imp["imported"], [])
+                self.assertEqual(len(stale_imp["skipped"]), 1)
+
+                # Restore Heroic, import cleanly, then repoint -> saved Heroic must fail closed with 0 dispatches
+                self.hs["acct1_vdf"].write_bytes(orig_vdf)
+                state["cef_shortcuts"] = read_vdf_rows()
+                h_scan = server.imported_action({"action": "scan"})
+                self.assertEqual(
+                    len(server.imported_action({"action": "import", "scan_token": h_scan["scan_token"], "ids": [heroic_cand["id"]]})["imported"]),
+                    1,
+                )
+                self.hs["acct1_vdf"].write_bytes(build_shortcuts_vdf(repointed_rows))
+                state["cef_shortcuts"] = repointed_rows
+                h_item = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == heroic_cand["id"])
+                self.assertEqual(h_item["status"], "stale")
+                self.assertFalse(h_item["launch_supported"])
+                dispatches.clear()
+                with self.assertRaises(server.Failure) as ctx_h:
+                    server.imported_action({"action": "launch", "id": heroic_cand["id"]})
+                self.assertEqual(ctx_h.exception.status, 409)
+                self.assertEqual(dispatches, [])
+
+                # Remove all references -> only local store cleared
+                for iid in (ff_cand["id"], vr_cand["id"], qmp_cand["id"], heroic_cand["id"]):
+                    server.imported_action({"action": "remove", "id": iid})
+                self.assertEqual(server.imported_action({"action": "refresh"})["items"], [])
+            finally:
+                self.hs["acct1_vdf"].write_bytes(orig_vdf)
+                vr_apk.write_bytes(orig_vr_apk)
+                qmp_apk.write_bytes(orig_qmp_apk)
+                if other_app.parent.exists():
+                    shutil.rmtree(other_app.parent)
+            self.assertEqual(snapshot_tree(home), initial_tree)
+
+    def test_directory_replacing_launcher_file_fails_closed_across_discovery_reconcile_and_open(self):
+        """Blocker 2: an empty directory replacing Heroic's AppImage must fail closed in discovery, reconciliation, import, and Open."""
+        home = self.hs["home"]
+        heroic = self.hs["heroic"]
+        orig_bytes = heroic.read_bytes()
+        initial_tree = snapshot_tree(home)
+        dispatches = []
+
+        def fake_ssh(cmd, input=None, timeout=45):
+            if cmd == "python3 -":
+                script = input.replace('"/etc/machine-id"', repr(str(self.hs["etc"] / "machine-id")))
+                cef_val = {"running": True, "active_account": "111111", "shortcuts": [], "running_appids": []}
+                script = script.replace("cef = _cef_probe()", f"cef = {cef_val!r}")
+                env = dict(os.environ, HOME=str(home), PATH=str(self.hs["bin"]) + os.pathsep + os.environ["PATH"])
+                return subprocess.run(
+                    [sys.executable, "-"], input=script, env=env, cwd=home,
+                    capture_output=True, text=True, check=True, timeout=timeout,
+                ).stdout
+            if cmd.startswith("steam steam://rungameid/"):
+                uri = cmd.split()[1]
+                subprocess.run([str(self.hs["bin"] / "steam"), uri], check=True)
+                dispatches.append(uri)
+                return ""
+            raise AssertionError(f"Unexpected SSH command: {cmd}")
+
+        with mock.patch.object(frame_android, "ssh", side_effect=fake_ssh), \
+             mock.patch.object(server, "ensure_master"), \
+             mock.patch.object(server, "_active_device_id", return_value="dev-a"):
+            try:
+                scan1 = server.imported_action({"action": "scan"})
+                heroic_cand = next(c for c in scan1["candidates"] if c["name"] == "Heroic Games")
+                heroic_id = heroic_cand["id"]
+                server.imported_action({"action": "import", "scan_token": scan1["scan_token"], "ids": [heroic_id]})
+                server.imported_action({"action": "launch", "id": heroic_id})
+                self.assertEqual(len(dispatches), 1)
+
+                # Control: missing file -> stale & HTTP 409, 0 dispatches
+                heroic.unlink()
+                dispatches.clear()
+                item_absent = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == heroic_id)
+                self.assertEqual(item_absent["status"], "stale")
+                self.assertFalse(item_absent["launch_supported"])
+                with self.assertRaises(server.Failure) as ctx_abs:
+                    server.imported_action({"action": "launch", "id": heroic_id})
+                self.assertEqual(ctx_abs.exception.status, 409)
+                self.assertEqual(dispatches, [])
+
+                # Replace launcher path with an empty directory -> must fail closed identically!
+                heroic.mkdir()
+                self.assertFalse(heroic.is_file())
+                self.assertTrue(heroic.is_dir())
+
+                probe = frame_existing.probe_frame()
+                analysis = frame_existing.analyze_probe(probe, saved_items=(), device_id="dev-a")
+                self.assertFalse(any(c["name"] == "Heroic Games" for c in analysis["candidates"]))
+                self.assertTrue(any(s["name"] == "Heroic Games" and s["status"] == "stale" for s in analysis["skipped"]))
+
+                item_dir = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == heroic_id)
+                self.assertEqual(item_dir["status"], "stale")
+                self.assertFalse(item_dir["launch_supported"])
+                with self.assertRaises(server.Failure) as ctx_dir:
+                    server.imported_action({"action": "launch", "id": heroic_id})
+                self.assertEqual(ctx_dir.exception.status, 409)
+                self.assertEqual(dispatches, [])
+
+                # Stale scan token captured while Heroic was a file must refuse import once replaced by directory
+                server.imported_action({"action": "remove", "id": heroic_id})
+                stale_imp = server.imported_action({"action": "import", "scan_token": scan1["scan_token"], "ids": [heroic_id]})
+                self.assertEqual(stale_imp["imported"], [])
+
+                # Restore regular file -> valid positive re-import & Open succeeds
+                heroic.rmdir()
+                heroic.write_bytes(orig_bytes)
+                heroic.chmod(0o755)
+                scan2 = server.imported_action({"action": "scan"})
+                h2 = next(c for c in scan2["candidates"] if c["name"] == "Heroic Games")
+                self.assertTrue(h2["launch_supported"])
+                server.imported_action({"action": "import", "scan_token": scan2["scan_token"], "ids": [h2["id"]]})
+                server.imported_action({"action": "launch", "id": h2["id"]})
+                self.assertEqual(len(dispatches), 1)
+                server.imported_action({"action": "remove", "id": h2["id"]})
+                self.assertEqual(server.imported_action({"action": "refresh"})["items"], [])
+            finally:
+                if heroic.is_dir():
+                    heroic.rmdir()
+                if not heroic.is_file():
+                    heroic.write_bytes(orig_bytes)
+                    heroic.chmod(0o755)
+            self.assertEqual(snapshot_tree(home), initial_tree)
+
+    def test_multi_account_flatpak_and_devkit_independent_import_persistence_reopen_and_removal(self):
+        """Blocker 3: account A's Flatpak/Devkit saves never suppress account B; A+B persist across A/B/A with wrong-account guards."""
+        home = self.hs["home"]
+        acct2_cfg = home / ".local/share/Steam/userdata/222222/config"
+        acct2_cfg.mkdir(parents=True)
+        ext_devkit = home / "devkit-game/ValveClientBuild"
+        acct2_rows = [
+            {"appid": 3200000222, "name": "Firefox", "exe": f'"{self.hs["bin"]}/flatpak"', "launch_options": "run org.mozilla.firefox"},
+            {"appid": 3200000223, "name": "Valve Client Build", "exe": f'"{ext_devkit}/game.exe"', "start_dir": f'"{ext_devkit}"', "devkit_gameid": "ValveClientBuild"},
+        ]
+        (acct2_cfg / "shortcuts.vdf").write_bytes(build_shortcuts_vdf(acct2_rows))
+        stamp_path = home / frame_titles.UTILS / frame_titles.STAMP
+        stamp_path.write_text(frame_titles.utils_stamp(), encoding="utf-8")
+        before_tree = snapshot_tree(home)
+
+        dispatches = []
+        state = {"active": "111111"}
+
+        def fake_ssh(cmd, input=None, timeout=45):
+            if cmd == "python3 -":
+                script = input.replace('"/etc/machine-id"', repr(str(self.hs["etc"] / "machine-id")))
+                cef_val = {"running": True, "active_account": state["active"], "shortcuts": [], "running_appids": []}
+                script = script.replace("cef = _cef_probe()", f"cef = {cef_val!r}")
+                env = dict(os.environ, HOME=str(home), PATH=str(self.hs["bin"]) + os.pathsep + os.environ["PATH"])
+                return subprocess.run(
+                    [sys.executable, "-"], input=script, env=env, cwd=home,
+                    capture_output=True, text=True, check=True, timeout=timeout,
+                ).stdout
+            if cmd.startswith("steam steam://rungameid/"):
+                uri = cmd.split()[1]
+                subprocess.run([str(self.hs["bin"] / "steam"), uri], check=True)
+                dispatches.append(f"steam {uri}")
+                return ""
+            if "steam-devkit-rpc run-game" in cmd:
+                out = subprocess.check_output(
+                    ["bash", "-c", cmd], cwd=str(home), text=True, timeout=timeout,
+                    env=dict(os.environ, HOME=str(home), PATH=str(self.hs["bin"]) + os.pathsep + os.environ["PATH"]),
+                )
+                dispatches.append(cmd)
+                return out
+            if cmd.startswith("cat devkit-utils/") or "test -d devkit-game/" in cmd:
+                return subprocess.check_output(
+                    ["bash", "-c", cmd], cwd=str(home), text=True, timeout=timeout,
+                    env=dict(os.environ, HOME=str(home), PATH=str(self.hs["bin"]) + os.pathsep + os.environ["PATH"]),
+                )
+            raise AssertionError(f"Unexpected SSH command: {cmd}")
+
+        with mock.patch.object(frame_android, "ssh", side_effect=fake_ssh), \
+             mock.patch.object(server, "ensure_master"), \
+             mock.patch.object(server, "_active_device_id", return_value="dev-a"):
+            # 1. Account A (111111): scan, import Firefox & Valve Client Build, verify ready & same-account Open
+            scan_a = server.imported_action({"action": "scan"})
+            ff_a = next(c for c in scan_a["candidates"] if c["name"] == "Firefox")
+            dk_a = next(c for c in scan_a["candidates"] if c["name"] == "Valve Client Build")
+            self.assertEqual(ff_a["steam_account"], "111111")
+            self.assertEqual(dk_a["steam_account"], "111111")
+            imp_a = server.imported_action({"action": "import", "scan_token": scan_a["scan_token"], "ids": [ff_a["id"], dk_a["id"]]})
+            self.assertEqual(len(imp_a["imported"]), 2)
+            server.imported_action({"action": "launch", "id": ff_a["id"]})
+            server.imported_action({"action": "launch", "id": dk_a["id"]})
+            self.assertEqual(len(dispatches), 2)
+
+            # 2. Switch to Account B (222222): A's saves are wrong_account (409, 0 RPCs), and B CAN discover & import its own!
+            state["active"] = "222222"
+            dispatches.clear()
+            ref_b_before = {x["id"]: x for x in server.imported_action({"action": "refresh"})["items"]}
+            self.assertEqual(ref_b_before[ff_a["id"]]["status"], "wrong_account")
+            self.assertEqual(ref_b_before[dk_a["id"]]["status"], "wrong_account")
+            for blocked_id in (ff_a["id"], dk_a["id"]):
+                with self.assertRaises(server.Failure) as ctx:
+                    server.imported_action({"action": "launch", "id": blocked_id})
+                self.assertEqual(ctx.exception.status, 409)
+            self.assertEqual(dispatches, [])
+
+            scan_b = server.imported_action({"action": "scan"})
+            ff_b = next((c for c in scan_b["candidates"] if c["name"] == "Firefox"), None)
+            dk_b = next((c for c in scan_b["candidates"] if c["name"] == "Valve Client Build"), None)
+            self.assertIsNotNone(ff_b, f"Account B Firefox wrongly suppressed: {scan_b['skipped']}")
+            self.assertIsNotNone(dk_b, f"Account B Devkit wrongly suppressed: {scan_b['skipped']}")
+            self.assertNotEqual(ff_b["id"], ff_a["id"])
+            self.assertNotEqual(dk_b["id"], dk_a["id"])
+            self.assertEqual(ff_b["steam_account"], "222222")
+            self.assertEqual(ff_b["launcher"]["appid"], 3200000222)
+            self.assertEqual(dk_b["steam_account"], "222222")
+            self.assertEqual(dk_b["launcher"]["appid"], 3200000223)
+
+            imp_b = server.imported_action({"action": "import", "scan_token": scan_b["scan_token"], "ids": [ff_b["id"], dk_b["id"]]})
+            self.assertEqual(len(imp_b["imported"]), 2)
+            self.assertEqual(len(imp_b["items"]), 4)
+
+            # Re-scan on Account B deduplicates B's own imported Firefox & Devkit
+            scan_b2 = server.imported_action({"action": "scan"})
+            self.assertFalse(any(c["name"] in ("Firefox", "Valve Client Build") for c in scan_b2["candidates"]))
+            self.assertTrue(any(s["name"] == "Firefox" and s["status"] == "already_imported" for s in scan_b2["skipped"]))
+            self.assertTrue(any(s["name"] == "Valve Client Build" and s["status"] == "already_imported" for s in scan_b2["skipped"]))
+
+            # On Account B: B's items open cleanly; A's items remain blocked with 0 RPCs
+            server.imported_action({"action": "launch", "id": ff_b["id"]})
+            server.imported_action({"action": "launch", "id": dk_b["id"]})
+            self.assertEqual(len(dispatches), 2)
+            self.assertIn(frame_existing._shortcut_game_id(3200000222), dispatches[0])
+            self.assertIn("gameid=ValveClientBuild", dispatches[1])
+            dispatches.clear()
+            for blocked_id in (ff_a["id"], dk_a["id"]):
+                with self.assertRaises(server.Failure) as ctx:
+                    server.imported_action({"action": "launch", "id": blocked_id})
+                self.assertEqual(ctx.exception.status, 409)
+            self.assertEqual(dispatches, [])
+
+            # 3. Switch back to Account A (A/B/A persistence): all 4 survive, A re-opens, B is wrong_account (0 RPCs)
+            state["active"] = "111111"
+            ref_a_again = {x["id"]: x for x in server.imported_action({"action": "refresh"})["items"]}
+            self.assertEqual(set(ref_a_again), {ff_a["id"], dk_a["id"], ff_b["id"], dk_b["id"]})
+            self.assertEqual(ref_a_again[ff_a["id"]]["status"], "ready")
+            self.assertEqual(ref_a_again[dk_a["id"]]["status"], "ready")
+            self.assertEqual(ref_a_again[ff_b["id"]]["status"], "wrong_account")
+            self.assertEqual(ref_a_again[dk_b["id"]]["status"], "wrong_account")
+
+            server.imported_action({"action": "launch", "id": ff_a["id"]})
+            server.imported_action({"action": "launch", "id": dk_a["id"]})
+            self.assertEqual(len(dispatches), 2)
+            self.assertIn(frame_existing._shortcut_game_id(3200000104), dispatches[0])
+            dispatches.clear()
+            for blocked_id in (ff_b["id"], dk_b["id"]):
+                with self.assertRaises(server.Failure) as ctx:
+                    server.imported_action({"action": "launch", "id": blocked_id})
+                self.assertEqual(ctx.exception.status, 409)
+            self.assertEqual(dispatches, [])
+
+            # 4. Reference-only removal of Account A's entries preserves Account B's entries and Frame files
+            server.imported_action({"action": "remove", "id": ff_a["id"]})
+            server.imported_action({"action": "remove", "id": dk_a["id"]})
+            state["active"] = "222222"
+            remaining = {x["id"]: x for x in server.imported_action({"action": "refresh"})["items"]}
+            self.assertEqual(set(remaining), {ff_b["id"], dk_b["id"]})
+            self.assertEqual(remaining[ff_b["id"]]["status"], "ready")
+            self.assertEqual(remaining[dk_b["id"]]["status"], "ready")
+            server.imported_action({"action": "launch", "id": ff_b["id"]})
+            self.assertEqual(len(dispatches), 1)
+            server.imported_action({"action": "remove", "id": ff_b["id"]})
+            server.imported_action({"action": "remove", "id": dk_b["id"]})
+            self.assertEqual(server.imported_action({"action": "refresh"})["items"], [])
+
+            # 5. Prior (legacy unscoped-ID) saves under account 111111 still deduplicate on 111111 and never block 222222
+            probe_now = frame_existing.probe_frame()
+            hid = probe_now["headset_id"]
+            legacy_ff = frame_existing._normalize_saved_item({
+                "id": frame_existing._import_id("flatpak", "org.mozilla.firefox"),
+                "kind": "flatpak",
+                "category": "flatpak",
+                "name": "Firefox",
+                "source_label": "Flatpak (user)",
+                "flatpak_id": "org.mozilla.firefox",
+                "launcher": {"method": "steam_shortcut", "appid": 3200000104, "steam_account": "111111"},
+                "steam_account": "111111",
+                "location": "org.mozilla.firefox",
+                "imported_at": 1700000000,
+            })
+            legacy_dk = frame_existing._normalize_saved_item({
+                "id": frame_existing._import_id("devkit", "ValveClientBuild"),
+                "kind": "devkit",
+                "category": "devkit",
+                "name": "Valve Client Build",
+                "source_label": "External Devkit game",
+                "devkit_id": "ValveClientBuild",
+                "launcher": {"method": "devkit", "devkit_id": "ValveClientBuild", "appid": 3200000105, "steam_account": "111111"},
+                "steam_account": "111111",
+                "location": "~/devkit-game/ValveClientBuild",
+                "imported_at": 1700000000,
+            })
+            frame_existing._save_store({
+                "version": frame_existing.STORE_VERSION,
+                "targets": {
+                    f"headset:{hid}": {
+                        "headset_id": hid,
+                        "device_id": "dev-a",
+                        "updated_at": 1700000000,
+                        "items": [legacy_ff, legacy_dk],
+                    },
+                },
+            })
+            # Account 111111 sees legacy records as ready & already_imported (no duplicate offered)
+            state["active"] = "111111"
+            scan_leg_a = server.imported_action({"action": "scan"})
+            self.assertFalse(any(c["name"] in ("Firefox", "Valve Client Build") for c in scan_leg_a["candidates"]))
+            ref_leg_a = {x["id"]: x for x in server.imported_action({"action": "refresh"})["items"]}
+            self.assertEqual(ref_leg_a[legacy_ff["id"]]["status"], "ready")
+            self.assertEqual(ref_leg_a[legacy_dk["id"]]["status"], "ready")
+
+            # Account 222222 still gets its own Firefox & Valve Client Build while legacy 111111 stays wrong_account
+            state["active"] = "222222"
+            scan_leg_b = server.imported_action({"action": "scan"})
+            self.assertTrue(any(c["name"] == "Firefox" and c["steam_account"] == "222222" for c in scan_leg_b["candidates"]))
+            self.assertTrue(any(c["name"] == "Valve Client Build" and c["steam_account"] == "222222" for c in scan_leg_b["candidates"]))
+
+        self.assertEqual(snapshot_tree(home), before_tree)
+
 
 class CrossPlatformAccountTargetAndPackagingTests(unittest.TestCase):
     """Cross-platform safety, account/target isolation, and multi-platform packaging checks."""
