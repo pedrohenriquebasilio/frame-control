@@ -67,7 +67,31 @@ mark('fetch fixture installed');
 
 class ReceiptBoundAudit(unittest.TestCase):
     @staticmethod
+    def _has_exited(proc):
+        if proc.returncode is not None:
+            return True
+        if os.name != 'nt' and hasattr(os, 'waitid') and hasattr(os, 'WNOWAIT'):
+            return os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is not None
+        return proc.poll() is not None
+
+    @classmethod
+    def _wait_for_exit(cls, proc, timeout):
+        if os.name == 'nt' or not (hasattr(os, 'waitid') and hasattr(os, 'WNOWAIT')):
+            proc.wait(timeout=timeout)
+            return
+        deadline = time.monotonic() + timeout
+        delay = 0.0005
+        while not cls._has_exited(proc):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+            delay = min(delay * 2, remaining, 0.05)
+            time.sleep(delay)
+
+    @staticmethod
     def _kill_process_tree(proc):
+        # Only signal the owned process group while the session leader is unreaped
+        # so proc.pid / PGID cannot have been recycled to an unrelated process.
         if proc.returncode is not None:
             return
         if os.name != 'nt':
@@ -87,30 +111,27 @@ class ReceiptBoundAudit(unittest.TestCase):
     def _join_threads(threads, timeout):
         deadline = time.monotonic() + timeout
         for thread in threads:
-            remaining = max(0.0, deadline - time.monotonic())
-            thread.join(timeout=remaining)
+            thread.join(timeout=max(0.0, deadline - time.monotonic()))
         return all(not thread.is_alive() for thread in threads)
 
-    def _terminate_and_reap(self, proc, threads, teardown_timeout):
+    def _cleanup_process(self, proc, threads, teardown_timeout):
         teardown_started = time.monotonic()
+        teardown_deadline = teardown_started + teardown_timeout
         self._kill_process_tree(proc)
-        try:
-            proc.wait(timeout=teardown_timeout)
-        except subprocess.TimeoutExpired:
-            pass
+        if proc.returncode is None:
+            try:
+                proc.wait(timeout=max(0.0, teardown_deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                pass
         reaped = proc.returncode is not None
-        pipes_drained = self._join_threads(threads, teardown_timeout)
-        if not pipes_drained:
-            for stream in (proc.stdin, proc.stdout, proc.stderr):
-                if stream is not None:
-                    try:
-                        stream.close()
-                    except OSError:
-                        pass
-            pipes_drained = self._join_threads(threads, 1.0)
+        pipes_drained = self._join_threads(
+            threads, max(0.0, teardown_deadline - time.monotonic())
+        )
         teardown_elapsed = time.monotonic() - teardown_started
-        return (f'teardown={teardown_elapsed:.3f}s rc={proc.returncode} '
-                f'reaped={reaped} pipes_drained={pipes_drained}')
+        return pipes_drained, (
+            f'teardown={teardown_elapsed:.3f}s rc={proc.returncode} '
+            f'reaped={reaped} pipes_drained={pipes_drained}'
+        )
 
     def _run_staged_node(
         self,
@@ -128,8 +149,10 @@ class ReceiptBoundAudit(unittest.TestCase):
         Cold Node + global Response initialization is bounded by startup_timeout;
         once Node emits the synchronous ready_stage marker on stderr, fixture
         installation, assertions, body reads, and exit get the full
-        execution_timeout budget. Reader/writer threads drain pipes continuously
-        on both POSIX and Windows and reap the process on any timeout.
+        execution_timeout budget. Reader/writer threads drain and close their own
+        pipes on both POSIX and Windows; POSIX terminates the owned process group
+        while the session leader is still unreaped, then reaps and drains within
+        teardown_timeout without closing streams under active readers.
         """
         command = ['node', *node_args, '-e', script]
         popen_kwargs = {
@@ -150,6 +173,13 @@ class ReceiptBoundAudit(unittest.TestCase):
         stderr_chunks = []
         state = {'ready': False, 'stderr_done': False}
 
+        def close_stream(stream):
+            if stream is not None:
+                try:
+                    stream.close()
+                except (OSError, ValueError):
+                    pass
+
         def snapshot_output():
             with cond:
                 return ''.join(stdout_chunks), ''.join(stderr_chunks)
@@ -161,10 +191,7 @@ class ReceiptBoundAudit(unittest.TestCase):
             except (OSError, ValueError):
                 pass
             finally:
-                try:
-                    proc.stdin.close()
-                except OSError:
-                    pass
+                close_stream(proc.stdin)
 
         def read_stdout():
             try:
@@ -176,6 +203,8 @@ class ReceiptBoundAudit(unittest.TestCase):
                         stdout_chunks.append(line)
             except (OSError, ValueError):
                 pass
+            finally:
+                close_stream(proc.stdout)
 
         def read_stderr():
             try:
@@ -191,77 +220,86 @@ class ReceiptBoundAudit(unittest.TestCase):
             except (OSError, ValueError):
                 pass
             finally:
+                close_stream(proc.stderr)
                 with cond:
                     state['stderr_done'] = True
                     cond.notify_all()
 
-        threads = [
-            threading.Thread(target=read_stdout, daemon=True),
-            threading.Thread(target=read_stderr, daemon=True),
+        stream_threads = [
+            (proc.stdout, threading.Thread(target=read_stdout, daemon=True)),
+            (proc.stderr, threading.Thread(target=read_stderr, daemon=True)),
         ]
         if input_text is not None:
-            threads.append(threading.Thread(target=write_stdin, daemon=True))
-        for thread in threads:
-            thread.start()
+            stream_threads.append((proc.stdin, threading.Thread(target=write_stdin, daemon=True)))
+        threads = [thread for _, thread in stream_threads]
+        cleaned_up = False
+
+        def cleanup():
+            nonlocal cleaned_up
+            result = self._cleanup_process(proc, threads, teardown_timeout)
+            cleaned_up = True
+            return result
 
         try:
+            for thread in threads:
+                thread.start()
+
             started = time.monotonic()
             startup_deadline = started + startup_timeout
+            exited = False
             with cond:
                 while not state['ready'] and not state['stderr_done']:
                     remaining = startup_deadline - time.monotonic()
                     if remaining <= 0:
                         break
-                    cond.wait(timeout=remaining)
+                    exited = self._has_exited(proc)
+                    if exited:
+                        break
+                    cond.wait(timeout=min(remaining, 0.05))
                 ready = state['ready']
                 stderr_done = state['stderr_done']
             startup_elapsed = time.monotonic() - started
 
             if not ready:
-                if stderr_done:
+                timed_out = not (stderr_done or exited)
+                if not timed_out:
                     try:
-                        proc.wait(timeout=max(0.5, startup_deadline - time.monotonic()))
+                        self._wait_for_exit(proc, max(0.5, startup_deadline - time.monotonic()))
                     except subprocess.TimeoutExpired:
-                        teardown = self._terminate_and_reap(proc, threads, teardown_timeout)
-                        stdout, stderr = snapshot_output()
-                        self.fail(
-                            f'Speed Test fixture startup exceeded {startup_timeout}s '
-                            f'before {ready_stage!r} '
-                            f'(startup={startup_elapsed:.3f}s, {teardown}); '
-                            f'stdout={stdout!r}; stages={stderr!r}'
-                        )
-                    pipes_drained = self._join_threads(threads, teardown_timeout)
-                    stdout, stderr = snapshot_output()
-                    if not pipes_drained:
-                        self.fail(
-                            f'Speed Test fixture pipes did not close within '
-                            f'{teardown_timeout}s after startup exit '
-                            f'(rc={proc.returncode}, startup={startup_elapsed:.3f}s); '
-                            f'stdout={stdout!r}; stages={stderr!r}'
-                        )
-                    if proc.returncode == 0:
-                        self.fail(
-                            f'Speed Test fixture exited 0 without reaching '
-                            f'{ready_stage!r} (startup={startup_elapsed:.3f}s); '
-                            f'stdout={stdout!r}; stages={stderr!r}'
-                        )
-                    return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
-
-                teardown = self._terminate_and_reap(proc, threads, teardown_timeout)
+                        timed_out = True
+                pipes_drained, teardown = cleanup()
                 stdout, stderr = snapshot_output()
-                self.fail(
-                    f'Speed Test fixture startup exceeded {startup_timeout}s '
-                    f'before {ready_stage!r} '
-                    f'(startup={startup_elapsed:.3f}s, {teardown}); '
-                    f'stdout={stdout!r}; stages={stderr!r}'
-                )
+                if timed_out:
+                    self.fail(
+                        f'Speed Test fixture startup exceeded {startup_timeout}s '
+                        f'before {ready_stage!r} '
+                        f'(startup={startup_elapsed:.3f}s, {teardown}); '
+                        f'stdout={stdout!r}; stages={stderr!r}'
+                    )
+                with cond:
+                    ready = state['ready']
+                if not pipes_drained:
+                    phase = 'exit' if ready else 'startup exit'
+                    self.fail(
+                        f'Speed Test fixture pipes did not close within '
+                        f'{teardown_timeout}s after {phase} '
+                        f'(startup={startup_elapsed:.3f}s, {teardown}); '
+                        f'stdout={stdout!r}; stages={stderr!r}'
+                    )
+                if not ready and proc.returncode == 0:
+                    self.fail(
+                        f'Speed Test fixture exited 0 without reaching '
+                        f'{ready_stage!r} (startup={startup_elapsed:.3f}s); '
+                        f'stdout={stdout!r}; stages={stderr!r}'
+                    )
+                return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
 
             exec_started = time.monotonic()
             try:
-                proc.wait(timeout=execution_timeout)
+                self._wait_for_exit(proc, execution_timeout)
             except subprocess.TimeoutExpired:
                 exec_elapsed = time.monotonic() - exec_started
-                teardown = self._terminate_and_reap(proc, threads, teardown_timeout)
+                _, teardown = cleanup()
                 stdout, stderr = snapshot_output()
                 self.fail(
                     f'Speed Test fixture exceeded {execution_timeout}s '
@@ -270,31 +308,22 @@ class ReceiptBoundAudit(unittest.TestCase):
                     f'{teardown}); stdout={stdout!r}; stages={stderr!r}'
                 )
             exec_elapsed = time.monotonic() - exec_started
-            pipes_drained = self._join_threads(threads, teardown_timeout)
+            pipes_drained, teardown = cleanup()
             stdout, stderr = snapshot_output()
             if not pipes_drained:
                 self.fail(
                     f'Speed Test fixture pipes did not close within '
                     f'{teardown_timeout}s after exit '
-                    f'(rc={proc.returncode}, startup={startup_elapsed:.3f}s, '
-                    f'execution={exec_elapsed:.3f}s); '
-                    f'stdout={stdout!r}; stages={stderr!r}'
+                    f'(startup={startup_elapsed:.3f}s, execution={exec_elapsed:.3f}s, '
+                    f'{teardown}); stdout={stdout!r}; stages={stderr!r}'
                 )
             return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
         finally:
-            if proc.poll() is None:
-                self._kill_process_tree(proc)
-                try:
-                    proc.wait(timeout=teardown_timeout)
-                except subprocess.TimeoutExpired:
-                    pass
-            self._join_threads(threads, 1.0)
-            for stream in (proc.stdin, proc.stdout, proc.stderr):
-                if stream is not None:
-                    try:
-                        stream.close()
-                    except OSError:
-                        pass
+            if not cleaned_up:
+                self._cleanup_process(proc, [t for t in threads if t.is_alive()], teardown_timeout)
+            for stream, thread in stream_threads:
+                if not thread.is_alive():
+                    close_stream(stream)
     @unittest.skipUnless(shutil.which('node'), 'Node is needed for the browser reply check')
     def test_ludusavi_missing_fixture_rejects_every_write(self):
         page_script = audit.PAGE.split('<script>', 1)[1].split('</script>', 1)[0]
@@ -517,6 +546,168 @@ vm.runInNewContext(fs.readFileSync(0,'utf8'),context);
             "exited 0 without reaching 'Response initialized'",
             str(silent_exit.exception),
         )
+
+    @unittest.skipUnless(shutil.which('node'), 'Node is needed for the mock fetch check')
+    def test_speed_test_replay_cleans_up_inherited_descriptors_after_exit(self):
+        def read_pids(path):
+            if not path.exists():
+                return []
+            return [int(token) for token in path.read_text(encoding='utf-8').split()]
+
+        def wait_dead(pid, timeout=2.0):
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    if os.waitpid(pid, os.WNOHANG)[0] == pid:
+                        return True
+                except ChildProcessError:
+                    pass
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    return True
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.02)
+
+        def kill_and_wait(pid):
+            try:
+                os.kill(pid, signal.SIGKILL if os.name != 'nt' else signal.SIGTERM)
+            except OSError:
+                pass
+            if os.name != 'nt':
+                wait_dead(pid)
+
+        def wait_threads_gone(before, timeout=2.0):
+            deadline = time.monotonic() + timeout
+            while True:
+                leaked = [t for t in threading.enumerate() if t not in before and t.is_alive()]
+                if not leaked or time.monotonic() >= deadline:
+                    return leaked
+                time.sleep(0.02)
+
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            if os.name != 'nt':
+                # 1. Normal leader exit with a same-group child holding stdout open:
+                #    must terminate the owned group, drain pipes, and leave no leaks.
+                marker = tmp / 'same-group-stdout.pid'
+                preload = tmp / 'spawn-same-group.js'
+                preload.write_text(
+                    "const {spawn} = require('node:child_process');\n"
+                    "const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 30000)'], "
+                    "{stdio: ['ignore', 'inherit', 'ignore']});\n"
+                    f"require('node:fs').writeFileSync({json.dumps(str(marker))}, "
+                    "`${process.pid} ${child.pid}`);\n"
+                    "child.unref();\n",
+                    encoding='utf-8',
+                )
+                before_threads = set(threading.enumerate())
+                try:
+                    started = time.monotonic()
+                    result = self._run_staged_node(
+                        SPEED_TEST_REPLAY_SCRIPT,
+                        audit.SPEED_TEST_FETCH,
+                        startup_timeout=SPEED_TEST_STARTUP_TIMEOUT,
+                        execution_timeout=SPEED_TEST_EXECUTION_TIMEOUT,
+                        teardown_timeout=2.0,
+                        node_args=('-r', str(preload)),
+                    )
+                    elapsed = time.monotonic() - started
+                    leader_pid, child_pid = read_pids(marker)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn('all assertions passed', result.stderr)
+                    self.assertLess(elapsed, 5.0)
+                    self.assertTrue(wait_dead(leader_pid), f'leader {leader_pid} still alive')
+                    self.assertTrue(wait_dead(child_pid), f'same-group child {child_pid} leaked')
+                    self.assertEqual(wait_threads_gone(before_threads, 0.5), [])
+                finally:
+                    for pid in read_pids(marker)[1:]:
+                        kill_and_wait(pid)
+
+                # 2. Startup failure before ready_stage with a same-group child holding stderr:
+                #    must not stall on startup_timeout and must clean up the owned group.
+                stderr_marker = tmp / 'same-group-stderr.pid'
+                startup_script = (
+                    "const {spawn} = require('node:child_process');\n"
+                    "const fs = require('node:fs');\n"
+                    "const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 30000)'], "
+                    "{stdio: ['ignore', 'ignore', 'inherit']});\n"
+                    f"fs.writeFileSync({json.dumps(str(stderr_marker))}, String(child.pid));\n"
+                    "child.unref();\n"
+                    "fs.writeSync(2, `${performance.now().toFixed(1)}ms node started\\n`);\n"
+                    "throw new Error('startup boom');\n"
+                )
+                before_threads = set(threading.enumerate())
+                try:
+                    started = time.monotonic()
+                    startup_fail = self._run_staged_node(
+                        startup_script,
+                        None,
+                        startup_timeout=15.0,
+                        execution_timeout=10.0,
+                        teardown_timeout=2.0,
+                    )
+                    elapsed = time.monotonic() - started
+                    (stderr_child_pid,) = read_pids(stderr_marker)
+                    self.assertNotEqual(startup_fail.returncode, 0)
+                    self.assertIn('startup boom', startup_fail.stderr)
+                    self.assertIn('node started', startup_fail.stderr)
+                    self.assertLess(elapsed, 5.0)
+                    self.assertTrue(
+                        wait_dead(stderr_child_pid),
+                        f'startup same-group child {stderr_child_pid} leaked',
+                    )
+                    self.assertEqual(wait_threads_gone(before_threads, 0.5), [])
+                finally:
+                    for pid in read_pids(stderr_marker):
+                        kill_and_wait(pid)
+
+            # 3. Unowned/detached child holding stdout (or Windows child without killpg):
+            #    must fail within teardown_timeout without blocking on stream.close(),
+            #    and on POSIX must never signal the unrelated process group.
+            detached_marker = tmp / 'detached-stdout.pid'
+            detached_flag = 'true' if os.name != 'nt' else 'false'
+            detached_script = (
+                "const {spawn} = require('node:child_process');\n"
+                "const fs = require('node:fs');\n"
+                "const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 15000)'], "
+                f"{{stdio: ['ignore', 'inherit', 'ignore'], detached: {detached_flag}}});\n"
+                f"fs.writeFileSync({json.dumps(str(detached_marker))}, String(child.pid));\n"
+                "child.unref();\n"
+                "fs.writeSync(2, `${performance.now().toFixed(1)}ms Response initialized\\n`);\n"
+                "process.exit(0);\n"
+            )
+            before_threads = set(threading.enumerate())
+            try:
+                started = time.monotonic()
+                with self.assertRaises(AssertionError) as failure:
+                    self._run_staged_node(
+                        detached_script,
+                        None,
+                        startup_timeout=SPEED_TEST_STARTUP_TIMEOUT,
+                        execution_timeout=5.0,
+                        teardown_timeout=0.3,
+                    )
+                elapsed = time.monotonic() - started
+                (detached_pid,) = read_pids(detached_marker)
+                message = str(failure.exception)
+                self.assertIn(
+                    'Speed Test fixture pipes did not close within 0.3s after exit',
+                    message,
+                )
+                self.assertIn('rc=0', message)
+                self.assertIn('reaped=True', message)
+                self.assertIn('pipes_drained=False', message)
+                self.assertIn('Response initialized', message.split('stages=', 1)[1])
+                self.assertLess(elapsed, 5.0)
+                if os.name != 'nt':
+                    # Detached child belongs to a different process group and must be untouched.
+                    os.kill(detached_pid, 0)
+            finally:
+                for pid in read_pids(detached_marker):
+                    kill_and_wait(pid)
+            self.assertEqual(wait_threads_gone(before_threads, 2.0), [])
 
     @unittest.skipUnless(shutil.which('node'), 'Node is needed for the browser reply check')
     def test_battery_tracker_fixture_uses_legacy_envelopes_and_rejects_other_calls(self):
