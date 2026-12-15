@@ -5,7 +5,7 @@ so stdin is free for the archive or file list. Commands:
 
   plan                 JSON: the headset's build and every part worth saving, with sizes
   pack PART            a tar.gz of that part's files on stdout (reads only)
-  check                stdin JSON {"parts": [{"id", "files": [paths]}]}: what a restore would do
+  check                stdin JSON {"parts": [{"id", "files": [paths], "sha256": [hashes]}]}
   restore PART STAMP   stdin tar.gz: write that part's restorable files, keeping replaced ones
   session              JSON: Game Mode or Desktop Mode, and the switch command on this image
 
@@ -362,6 +362,23 @@ def target_status(part, rel):
     return None
 
 
+def _target(part, rel):
+    why = target_status(part, rel)
+    if why:
+        return why, None
+    try:
+        return None, _sha256(HOME / rel)
+    except FileNotFoundError:
+        return None, None
+    except OSError:
+        return 'refused', None
+
+
+def _snapshot(targets):
+    # Include the path, eligibility and old contents even when counts stay equal.
+    return hashlib.sha256(json.dumps(targets, sort_keys=True).encode()).hexdigest()
+
+
 def check(request):
     out = []
     raw_parts = request.get('parts') if isinstance(request, dict) else []
@@ -374,19 +391,25 @@ def check(request):
         if not isinstance(part, str) or part_roots(part) is None:
             out.append({'id': part, 'status': 'unknown'})
             continue
-        counts = {}
+        counts, targets = {}, {}
+        hashes = item.get('sha256')
         replace = new = 0
-        for rel in files:
-            why = target_status(part, rel)
+        for index, rel in enumerate(files):
+            why, existing = _target(part, rel)
+            if isinstance(rel, str):
+                targets[rel] = (why, existing)
             if why:
                 counts[why] = counts.get(why, 0) + 1
-            elif (HOME / rel).exists():
-                replace += 1
-            else:
+            elif existing is None:
                 new += 1
-        status = 'ok' if replace + new else next(
+            elif isinstance(hashes, list) and index < len(hashes) and existing == hashes[index]:
+                counts['same'] = counts.get('same', 0) + 1
+            else:
+                replace += 1
+        status = 'ok' if replace or new or counts.get('same') else next(
             (c for c in ('not_installed', 'no_prefix', 'no_account', 'reference', 'refused') if c in counts), 'empty')
-        out.append({'id': part, 'status': status, 'replace': replace, 'new': new, 'held': counts})
+        out.append({'id': part, 'status': status, 'replace': replace, 'new': new, 'held': counts,
+                    'snapshot': _snapshot(targets)})
     return {'parts': out}
 
 
@@ -398,18 +421,21 @@ def _sha256(path):
     return digest.hexdigest()
 
 
-def restore(part, stamp, source):
+def restore(part, stamp, source, snapshot=None, archive_hash=None):
     if part_roots(part) is None:
         raise ValueError('unknown backup part %r' % part)
     if not isinstance(stamp, str) or not re.fullmatch(r'\d{8}-\d{6}', stamp, re.ASCII):
         raise ValueError('bad restore stamp')
     # Spool first: everything is checked before anything is written.
     spool_dir = HOME / '.cache/frame-control'
+    if spool_dir.resolve() != HOME.resolve() / '.cache/frame-control':
+        raise ValueError('Check the temporary folder on the headset')
     spool_dir.mkdir(parents=True, exist_ok=True)
     written, replaced, held = [], [], {}
     with tempfile.TemporaryDirectory(prefix='restore-', dir=str(spool_dir)) as tmp:
         spool = Path(tmp) / 'part.tar.gz'
         spooled = 0
+        digest = hashlib.sha256()
         with open(str(spool), 'wb') as dst:
             while True:
                 chunk = source.read(1024 * 1024)
@@ -418,61 +444,83 @@ def restore(part, stamp, source):
                 spooled += len(chunk)
                 if spooled > MAX_PART:
                     raise ValueError('backup part is too big')
+                digest.update(chunk)
                 dst.write(chunk)
-        todo, names, total = [], set(), 0
+        if snapshot and digest.hexdigest() != archive_hash:
+            raise ValueError('The backup changed. Verify it and review again')
+        targets, total = {}, 0
         with tarfile.open(str(spool), 'r:gz') as archive:
             for member in archive:
-                if not member.isfile() or not safe_rel(member.name) or member.name in names:
+                if not member.isfile() or not safe_rel(member.name) or member.name in targets:
                     raise ValueError('backup has an unsafe, duplicate or non-file entry: %r' % member.name[:200])
-                names.add(member.name)
                 if member.size < 0 or member.size > MAX_FILE:
                     raise ValueError('backup file is too big')
                 total += member.size
-                if len(names) > MAX_FILES or total > MAX_PART:
+                if len(targets) >= MAX_FILES or total > MAX_PART:
                     raise ValueError('backup part is too big')
-                why = target_status(part, member.name)
-                if why:
-                    held[why] = held.get(why, 0) + 1
-                else:
-                    todo.append(member.name)
+                targets[member.name] = _target(part, member.name)
+        if snapshot and _snapshot(targets) != snapshot:
+            raise ValueError('Files on the headset changed. Review again')
         previous = HOME / PREVIOUS / stamp
-        keep = set(todo)
         with tarfile.open(str(spool), 'r:gz') as archive:
             for member in archive:
-                if member.name not in keep:
+                why, existing = targets[member.name]
+                if why:
+                    held[why] = held.get(why, 0) + 1
                     continue
+                if target_status(part, member.name):
+                    held['changed'] = 1
+                    break
                 target = HOME / member.name
                 target.parent.mkdir(parents=True, exist_ok=True)
-                part_file = target.parent / ('.frame-restore-%d.part' % os.getpid())
-                moved = False
+                fd, temporary = tempfile.mkstemp(prefix='.frame-restore-', suffix='.part', dir=target.parent)
+                part_file = Path(temporary)
                 try:
-                    extracted = archive.extractfile(member)
-                    if extracted is None:
-                        raise ValueError('could not read archive entry: %r' % member.name[:200])
-                    with extracted as src, open(str(part_file), 'wb') as dst:
-                        shutil.copyfileobj(src, dst, 1024 * 1024)
+                    with os.fdopen(fd, 'wb') as dst:
+                        extracted = archive.extractfile(member)
+                        if extracted is None:
+                            raise ValueError('could not read archive entry')
+                        with extracted as src:
+                            shutil.copyfileobj(src, dst, 1024 * 1024)
                     os.chmod(str(part_file), (member.mode & 0o755) | 0o600)
                     try:
                         os.utime(str(part_file), (member.mtime, member.mtime))
                     except (OSError, OverflowError, ValueError):
                         pass
-                    if target.exists():
-                        if _sha256(target) == _sha256(part_file):
+                    if _target(part, member.name) != (None, existing):
+                        held['changed'] = 1
+                        break
+                    if existing is not None:
+                        if existing == _sha256(part_file):
                             held['same'] = held.get('same', 0) + 1
                             continue
                         keep_copy = previous / member.name
+                        if keep_copy.resolve() != HOME.resolve() / PREVIOUS / stamp / member.name:
+                            raise ValueError('Check the folder for previous copies on the headset')
                         keep_copy.parent.mkdir(parents=True, exist_ok=True)
+                        if keep_copy.exists() or keep_copy.is_symlink():
+                            raise ValueError('A previous copy already exists. Review again')
                         shutil.copy2(str(target), str(keep_copy))
+                        if _sha256(keep_copy) != existing or _target(part, member.name) != (None, existing):
+                            held['changed'] = 1
+                            break
+                        os.replace(str(part_file), str(target))
                         replaced.append(member.name)
-                    os.replace(str(part_file), str(target))
-                    moved = True
+                    elif snapshot:
+                        # Never replace a file created after the last check.
+                        try:
+                            os.link(part_file, target)
+                        except FileExistsError:
+                            held['changed'] = 1
+                            break
+                    else:
+                        os.replace(str(part_file), str(target))
                     written.append(member.name)
                 finally:
-                    if not moved:
-                        try:
-                            os.unlink(str(part_file))
-                        except OSError:
-                            pass
+                    try:
+                        part_file.unlink()
+                    except FileNotFoundError:
+                        pass
     return {'id': part, 'written': len(written), 'replaced': len(replaced), 'held': held,
             'previous': (PREVIOUS + '/' + stamp) if replaced else None}
 
@@ -575,8 +623,8 @@ def main(argv):
             out.flush()
         elif cmd == 'check':
             print(json.dumps(check(json.load(sys.stdin))))
-        elif cmd == 'restore' and len(args) == 2:
-            print(json.dumps(restore(args[0], args[1], sys.stdin.buffer)))
+        elif cmd == 'restore' and len(args) in (2, 4):
+            print(json.dumps(restore(args[0], args[1], sys.stdin.buffer, *args[2:])))
         elif cmd == 'session':
             print(json.dumps(session()))
         else:

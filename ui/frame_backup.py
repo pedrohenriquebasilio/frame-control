@@ -26,6 +26,7 @@ import zlib
 
 import frame_android as android
 import frame_android_data
+import frame_backup_private
 import frame_host
 
 REMOTE = Path(__file__).resolve().parent / 'frame_backup_remote.py'
@@ -87,7 +88,11 @@ def remote_command(cmd, *args, via_stdin=False):
         return shlex.join(['python3', '-', cmd, *args])
     # Raw source in argv approaches Windows' 32,767-char CreateProcessW limit;
     # compress the bootstrap when stdin carries check/restore payloads.
-    code = base64.b64encode(zlib.compress(_remote_source().encode('utf-8'), 9)).decode('ascii')
+    return _bootstrap(_remote_source(), cmd, *args)
+
+
+def _bootstrap(source, cmd, *args):
+    code = base64.b64encode(zlib.compress(source.encode('utf-8'), 9)).decode('ascii')
     loader = (f"import base64,zlib;"
               f"exec(compile(zlib.decompress(base64.b64decode('{code}')),'frame_backup_remote','exec'))")
     return shlex.join(['python3', '-c', loader, cmd, *args])
@@ -383,7 +388,7 @@ def backup(report=lambda stage, percent=None: None, kinds=DEFAULT_KINDS, headset
     else:
         message = 'Saved %d part%s (%s) to %s' % (len(entries), '' if len(entries) == 1 else 's', human(size), final)
         if receipt['coverage'] != 'saved':
-            message = 'Partial copy. %s; %d skipped, %d unknown. Check the receipt before resetting.' % (
+            message = 'Partial copy. %s. %d skipped, %d unknown. Check the receipt before resetting.' % (
                 message, len(skipped), len(unknown))
     return {'message': message, 'name': name, 'path': str(final), 'parts': len(entries),
             'bytes': size, **receipt}
@@ -607,15 +612,54 @@ def verify(name):
     return {'name': name, 'parts': parts, **receipt}
 
 
-def restore_plan(name):
+def _private_command(part, *expected):
+    instance = str(part['instance'])
+    helper = frame_android_data.REMOTE.read_text(encoding='utf-8')
+    source = REMOTE.with_name('frame_backup_private.py').read_text(encoding='utf-8') + f'\nrun({helper!r})'
+    command = _bootstrap(source, 'restore' if expected else 'check', part['id'][8:], instance, *expected)
+    return ('running=$(podman ps --format "{{.Names}}") || exit 1; '
+            f'if printf "%s\\n" "$running" | grep -Fxq lepton-steamlaunch-{instance}; then exit 1; fi; '
+            'podman unshare ' + command)
+
+
+def _private_snapshot(part):
+    output = frame_android_data._stream(_private_command(part)).strip()
+    if not re.fullmatch(b'[0-9a-f]{64}', output):
+        raise BackupError('Could not check the private data folder')
+    return output.decode('ascii')
+
+
+def _restore_private(part, archive, snapshot, connected):
+    with android._install_lock:
+        try:
+            command = _private_command(part, snapshot, part['sha256'])
+            with archive.open('rb') as src:
+                if not connected():
+                    raise BackupError('The connection changed. Review again')
+                result = json.loads(frame_android_data._stream(command, src=src))
+            if isinstance(result, dict):
+                return result
+        except (android.FrameError, OSError, ValueError):
+            pass
+    raise BackupError('Private data restore unconfirmed. Check the app, close it and review again')
+
+
+def restore_plan(name, *, review=None):
     """Each part of a backup and whether it can go back now; reads only."""
     path, manifest = read_manifest(name)
+    return _plan(name, path, manifest, review)
+
+
+def _plan(name, path, manifest, review):
     parts, receipt = _verified_copy(path, manifest)
     plans = {part['id']: part for part in parts}
-    check = [{'id': part['id'], 'files': [entry['path'] for entry in part['files']]}
+    sources = {p['id']: p for p in manifest['parts']}
+    snapshots = {}
+    check = [{'id': part['id'], 'files': [entry['path'] for entry in part['files']],
+              'sha256': [entry['sha256'] for entry in part['files']]}
              for part in manifest['parts'] if part['kind'] != 'android' and plans[part['id']]['status'] == 'intact']
     if check:
-        answer = remote_json('check', src=json.dumps({'parts': check}).encode())
+        answer = remote_json('check', src=json.dumps({'parts': check}).encode(), timeout=1800)
         raw_results = answer.get('parts')
         for result in (raw_results if isinstance(raw_results, list) else []):
             if not isinstance(result, dict):
@@ -625,6 +669,9 @@ def restore_plan(name):
             if plan and plan['status'] == 'intact' and plan['kind'] != 'android':
                 raw_status = result.get('status')
                 status = raw_status if isinstance(raw_status, str) and raw_status in (*REASONS, 'ok') else 'unknown'
+                snapshot = result.get('snapshot')
+                if isinstance(snapshot, str) and re.fullmatch('[0-9a-f]{64}', snapshot):
+                    snapshots[rid] = snapshot
                 plan.update(status=status, replace=result.get('replace', 0),
                             new=result.get('new', 0), held=result.get('held', {}))
     android_parts = [p for p in plans.values() if p['kind'] == 'android' and p['status'] == 'intact']
@@ -636,25 +683,43 @@ def restore_plan(name):
                 plan['reason'] = android_error
         else:
             installed = {a['package']: a for a in apps}
-            instances = {part['id']: part.get('instance') for part in manifest['parts']}
             for plan in android_parts:
+                part = sources[plan['id']]
                 app = installed.get(plan['id'].split(':', 1)[1])
                 plan['status'] = 'not_installed' if not app else 'running' if app.get('running') else 'ok'
                 if plan['status'] == 'not_installed':
                     plan['reason'] = 'Install the app first, then restore its data'
-                elif type(app['instance']) is not int or app['instance'] != instances[plan['id']]:
+                elif type(app['instance']) is not int or app['instance'] != part.get('instance') or app['instance'] <= 0:
                     plan['status'] = 'refused'
                     plan['reason'] = 'The installed app instance does not match this backup'
                 elif plan['status'] == 'ok':
-                    plan['replace'] = 1  # the app's whole private data folder, kept beside it
-    for plan in plans.values():
+                    plan['replace'] = 1
+                    if review is not None:
+                        try:
+                            snapshot = _private_snapshot(part)
+                            if snapshot == frame_backup_private.archive_snapshot(path / part['archive']):
+                                plan.update(status='same', replace=0, reason='Private data already matches')
+                            else:
+                                snapshots[plan['id']] = snapshot
+                        except (android.FrameError, OSError, EOFError, tarfile.TarError, zlib.error):
+                            plan.update(status='unavailable', reason='Close the app and review its data again')
+    for rid, plan in plans.items():
+        if plan['status'] == 'ok' and review is not None:
+            if rid not in snapshots:
+                plan['status'] = 'unknown'
+            elif not (plan.get('new') or plan.get('replace')):
+                plan.update(status='same', reason='Files already match. Nothing will be written')
+            else:
+                source = json.dumps([manifest.get('headset'), sources[rid]], sort_keys=True).encode()
+                review[rid] = (hashlib.sha256(source).hexdigest(), snapshots[rid])
         if plan['status'] == 'intact':
             plan['status'] = 'unknown'
         plan['reason'] = plan.get('reason') or REASONS.get(plan['status'])
     return {'name': name, 'headset': manifest.get('headset'), 'parts': parts, **receipt}
 
 
-def restore(name, ids, confirmed=False, report=lambda stage, percent=None: None):
+def restore(name, ids, confirmed=False, report=lambda stage, percent=None: None, *,
+            reviewed=None, connected=lambda: True):
     """Restore the chosen parts that can go back now; the rest are skipped, not failed."""
     if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and PART.fullmatch(i) for i in ids):
         raise BackupError('choose what to restore')
@@ -663,7 +728,17 @@ def restore(name, ids, confirmed=False, report=lambda stage, percent=None: None)
     ids = list(dict.fromkeys(ids))
     path, manifest = read_manifest(name)
     by_id = {p['id']: p for p in manifest['parts']}
-    plan = {p['id']: p for p in restore_plan(name)['parts']}
+    if reviewed is None:
+        fresh = restore_plan(name)
+    else:
+        current = {}
+        selected = dict(manifest, parts=[p for p in manifest['parts'] if p['id'] in ids])
+        fresh = _plan(name, path, selected, current)
+        if not connected():
+            raise BackupError('The connection changed. Review again')
+        if any(key not in current or current[key] != reviewed.get(key) for key in ids):
+            raise BackupError('The backup or files on the headset changed. Nothing was written. Review again')
+    plan = {p['id']: p for p in fresh['parts']}
     stamp = time.strftime('%Y%m%d-%H%M%S')
     done, skipped = [], []
     for i, part_id in enumerate(ids):
@@ -677,16 +752,26 @@ def restore(name, ids, confirmed=False, report=lambda stage, percent=None: None)
             continue
         report('Restoring ' + label, 5 + 90 * i / len(ids))
         archive = path / part['archive']
+        if not connected():
+            skipped.extend({'id': key, 'reason': 'The connection changed. Review again'} for key in ids[i:])
+            break
         try:
             if not stat.S_ISDIR(archive.parent.lstat().st_mode) or not stat.S_ISREG(archive.lstat().st_mode):
                 raise BackupError('Unsafe archive path. Check another copy')
             if part['kind'] == 'android':
-                result = android.restore_data(part_id.split(':', 1)[1], str(archive))
+                if reviewed is None:
+                    result = android.restore_data(part_id.split(':', 1)[1], str(archive))
+                else:
+                    result = _restore_private(part, archive, reviewed[part_id][1], connected)
             else:
+                expected = (reviewed[part_id][1], part['sha256']) if reviewed is not None else ()
                 with open(str(archive), 'rb') as src:
-                    result = remote_json('restore', part_id, stamp, src=src, timeout=1800)
+                    result = remote_json('restore', part_id, stamp, *expected, src=src, timeout=1800)
         except (android.FrameError, OSError) as error:
             skipped.append({'id': part_id, 'label': label, 'reason': str(error)})
+            if reviewed is not None:
+                skipped.extend({'id': key, 'reason': 'Restore stopped. Review again'} for key in ids[i + 1:])
+                break
             continue
         if part['kind'] == 'android':
             if not result.get('previous'):
@@ -697,8 +782,14 @@ def restore(name, ids, confirmed=False, report=lambda stage, percent=None: None)
             held = result.get('held', {})
             written = result.get('written')
             same = held.get('same', 0) if isinstance(held, dict) else 0
+            if isinstance(held, dict) and held.get('changed'):
+                if written:
+                    done.append(dict(result, id=part_id, label=label))
+                skipped.extend({'id': key, 'reason': 'Files changed during restore. Check the headset and review again'}
+                               for key in ids[i:])
+                break
             if type(written) is not int or written < 1:
-                reason = ('Files already identical; nothing written' if same == len(part['files']) else
+                reason = ('Files already identical. Nothing written' if same == len(part['files']) else
                           'No writes confirmed. Check the headset before retrying')
                 skipped.append({'id': part_id, 'label': label, 'reason': reason})
                 continue
@@ -726,7 +817,7 @@ def session_command(selector):
     return shlex.join([selector, 'switch-to-game-mode' if selector == 'steamosctl' else 'gamescope'])
 
 
-def return_to_game_mode(confirmed=False):
+def return_to_game_mode(confirmed=False, *, check_target=None):
     if confirmed is not True:
         raise BackupError('confirm first: switching closes the desktop and any apps open in it')
     state = session_status()
@@ -739,6 +830,8 @@ def return_to_game_mode(confirmed=False):
         raise BackupError("couldn't tell that the headset is in Desktop Mode, so nothing was changed. "
                           'Use the manual steps in the guide if it is stuck.')
     command = session_command(state.get('selector'))
+    if check_target:
+        check_target()
     try:
         # The session restarts under it, so the command may not get to answer.
         _ssh(command, timeout=60)

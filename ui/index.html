@@ -887,8 +887,9 @@
     <section class="panel" id="backup" hidden>
       <div class="shelf-head"><h2>Back up the Frame</h2><span class="spacer"></span>
         <button class="small" id="backupFolder">Open backups folder</button></div>
+      <div class="sub" id="backupSource">Select a headset to back up to this computer.</div>
       <p class="sub">Copy supported saves and settings to a dated folder on this computer. Close games and apps first.
-        Games themselves aren't copied: reinstall them from Steam.</p>
+        Games aren't copied. Reinstall them from Steam.</p>
       <div class="chips" id="backupKinds">
         <label><input type="checkbox" value="saves" checked> Game saves</label>
         <label><input type="checkbox" value="settings" checked> Steam and desktop settings</label>
@@ -902,13 +903,14 @@
       <div class="list" id="backupSummary"></div>
       <div class="shelf-head" style="margin-top:20px"><h2>Verify and restore</h2><span class="spacer"></span>
         <button class="small" id="backupRefresh">Refresh</button></div>
-      <p class="sub">Before a reset, check the receipt for anything missing and verify the archives on this computer.
+      <p class="sub">Verify a backup on this computer, even offline. Check for missing items before a reset.
         Verification does not prove a game can load your progress.</p>
       <div class="list" id="backupList"><div class="sub">Open this tool to see your backups.</div></div>
       <div id="restorePlan" aria-live="polite"></div>
       <div class="hint">After a factory reset, sign in to Steam, reinstall your games and start each once, and reinstall
-        your Android apps. Then restore. Parts that can't go back yet are skipped, not failed. Files a restore replaces are
-        kept on the headset in ~/.local/share/frame-control/restore-previous.</div>
+        your Android apps. Then restore. Unavailable items are skipped. Replaced files are
+        kept on the headset in ~/.local/share/frame-control/restore-previous, and each Android app keeps its latest
+        previous folder beside the restored data.</div>
 
       <div class="shelf-head" style="margin-top:20px"><h2>Stuck in Desktop Mode?</h2><span class="spacer"></span>
         <button class="small" id="sessionCheck">Check</button></div>
@@ -3147,54 +3149,90 @@ function sizeText(n) {
 }
 const backupKinds = () => [...$("backupKinds").querySelectorAll("input:checked")].map(i => i.value);
 let backupSeq = 0, restoreSeq = 0, estimateSeq = 0, backupBusy = false;
+let restoreReview = null, estimateTarget = null, sessionTarget = null;
+function backupMessage(message, fallback) {
+  const text = String(message || "").trim();
+  return !text || /^(?:\{|\[|Traceback)|[\r\n]/.test(text) ? fallback : text;
+}
 function backupReceipt(receipt) {
   const {saved = [], skipped = [], unknown = []} = receipt;
   const title = {saved: "Copy receipt", partial: "Partial copy", empty: "Nothing saved", unknown: "Coverage unknown"};
-  const lines = (items, state) => items.map(item => `<li>${state}: ${esc(item.label || item.id)}${item.path ? ` · ${esc(item.path)}` : ""} — ${esc(item.reason || `${item.files} file${item.files === 1 ? "" : "s"}`)}</li>`).join("");
+  const lines = (items, state) => items.map(item => `<li>${state} · ${esc(item.label || item.id)}${item.path ? ` · ${esc(item.path)}` : ""} — ${esc(backupMessage(item.reason, item.files != null ? `${item.files} file${item.files === 1 ? "" : "s"}` : "Check the original and retry"))}</li>`).join("");
   return `<details style="overflow-wrap:anywhere"><summary>${title[receipt.coverage] || "Coverage unknown"} · ${saved.length} saved · ${skipped.length} skipped · ${unknown.length} unknown</summary>
     <ul>${lines(skipped, "Skipped")}${lines(unknown, "Unknown")}${lines(saved, "Saved")}</ul></details>`;
 }
 async function loadBackups() {
+  backupConnection();
   const seq = ++backupSeq;
-  ++restoreSeq;
-  $("restorePlan").replaceChildren();
+  if (!backupBusy) {
+    ++restoreSeq;
+    restoreReview = null;
+    $("restorePlan").replaceChildren();
+  }
   try {
     const r = await api("/api/backup", {action: "list"});
     if (seq !== backupSeq) return;
     $("backupList").innerHTML = r.backups.length ? r.backups.map(b => `<div class="item"><div class="grow">
-        <div class="t">${esc(b.name)}</div><div class="s">${b.error ? `Unknown: ${esc(b.error)}. Choose another copy or back up again.` :
+        <div class="t">${esc(b.name)}</div><div class="s">${b.error ? `${esc(backupMessage(b.error, "Unreadable backup"))}. Choose another copy or back up again.` :
         esc([b.headset, b.build && `SteamOS build ${b.build}`, sizeText(b.bytes)].filter(Boolean).join(" · "))}</div>
-        ${b.error ? "" : backupReceipt(b) + (b.parts ? '<div class="sub">Recorded at copy time. Verify to check the archives and Android file counts.</div>' : "")}</div>
+        ${b.error ? "" : backupReceipt(b) + (b.parts ? '<div class="sub">Recorded at copy time. Verify to check the files now.</div>' : "")}</div>
         ${b.error || !b.parts ? "" : `<button class="small" data-backup-verify="${esc(b.name)}">Verify</button>`}</div>`).join("")
       : `<div class="sub">No backups in ${esc(r.folder)} yet.</div>`;
-  } catch (e) { if (seq === backupSeq) failed($("backupList"), e); }
+  } catch (e) {
+    if (seq === backupSeq) $("backupList").textContent = backupMessage(e.message, "Check the backups folder and refresh.");
+  }
+}
+function replacementCount(parts) {
+  let files = 0, folders = 0;
+  for (const p of parts) {
+    if (p.kind === "android") folders += p.replace || 0;
+    else files += p.replace || 0;
+  }
+  return [files && `${files} file${files === 1 ? "" : "s"}`,
+    folders && `${folders} private Android app data folder${folders === 1 ? "" : "s"}`].filter(Boolean).join(" and ");
 }
 function backupPartRow(p, restore) {
   const detail = restore
-    ? (p.status === "ok" ? [p.replace ? `replaces ${p.replace} file${p.replace === 1 ? "" : "s"}` : "", p.new ? `${p.new} new` : "",
+    ? (p.status === "ok" ? [p.replace ? `Replaces ${replacementCount([p])}` : "", p.new ? `${p.new} new` : "",
+                            p.held?.same ? `${p.held.same} identical` : "",
                             p.held && p.held.reference ? `${p.held.reference} kept for reference` : ""].filter(Boolean).join(", ") || "ready"
-                         : p.reason || p.status)
+                         : backupMessage(p.reason, "Check this item and review again"))
     : [`${p.files} file${p.files === 1 ? "" : "s"}`, sizeText(p.bytes), p.skipped && p.skipped.length ? `${p.skipped.length} skipped` : ""].filter(Boolean).join(" · ");
-  const box = restore ? `<input type="checkbox" data-restore-part="${esc(p.id)}" ${p.status === "ok" ? "checked" : "disabled"} aria-label="Restore ${esc(p.label)}"> ` : "";
-  return `<div class="item"><div class="grow"><div class="t">${box}${esc(p.label)}</div><div class="s">${esc(detail)}</div></div></div>`;
+  const initial = p.status !== "ok" ? "disabled" : p.kind === "android" ? "" : "checked";
+  const box = restore ? `<input type="checkbox" autocomplete="off" data-restore-part="${esc(p.id)}" ${initial} aria-label="Restore ${esc(p.label)}"> ` : "";
+  const title = restore ? `<label>${box}${esc(p.label)}</label>` : esc(p.label);
+  return `<div class="item"><div class="grow"><div class="t">${title}</div><div class="sub">${esc(detail)}</div></div></div>`;
 }
+$("backupKinds").onchange = () => {
+  ++estimateSeq;
+  if (estimateTarget) $("backupSummary").textContent = "Your choices changed. Estimate again for the new selection.";
+  estimateTarget = null;
+};
 $("backupPreview").onclick = e => act("Estimate backup", async () => {
   if (backupBusy) return {message: "Wait for the current job to finish before estimating."};
-  const seq = ++estimateSeq;
-  const kinds = backupKinds(), r = await api("/api/backup", {action: "preview", kinds});
+  const seq = ++estimateSeq, target = restoreTarget(), kinds = backupKinds();
+  if (!target || !kinds.length) return {message: "Connect a headset and choose what to copy."};
+  estimateTarget = target;
+  $("backupSummary").textContent = `Checking ${target.destination}…`;
+  let r;
+  try { r = await api("/api/backup", {action: "preview", kinds}, target.device); }
+  catch (err) {
+    if (seq === estimateSeq) $("backupSummary").textContent = backupMessage(err.message, "Check the headset and estimate again.");
+    return {message: "Couldn’t estimate this backup. Check the selected headset and try again."};
+  }
   if (seq !== estimateSeq) return {message: "Estimate expired. Check the new receipt after copying."};
   const rows = r.parts.filter(p => kinds.includes(p.kind)).map(p => backupPartRow(p, false));
   if (kinds.includes("android")) rows.push(...r.android.map(a => `<div class="item"><div class="grow"><div class="t">${esc(a.label)} (Android app data)</div>
-      <div class="s">${a.running ? "Open now: close it or it's skipped" : "Keep this app closed while copying"}</div></div></div>`));
-  if (r.android_error && kinds.includes("android")) rows.push(`<div class="sub">Android apps couldn't be listed: ${esc(r.android_error)}</div>`);
-  $("backupSummary").innerHTML = `<div class="sub">Estimate only. The backup scans again when it starts. Files can disappear between scans. Check the new receipt for each game before resetting.</div>` +
-    (r.unknown || []).map(item => `<div class="sub">Unknown: ${esc(item.label)}${item.path ? ` · ${esc(item.path)}` : ""} — ${esc(item.reason)}</div>`).join("") +
+      <div class="s">${a.running ? "Close this app to include it" : "Keep this app closed while copying"}</div></div></div>`));
+  if (r.android_error && kinds.includes("android")) rows.push(`<div class="sub">Android apps couldn't be listed. Close them and estimate again.</div>`);
+  $("backupSummary").innerHTML = `<div class="sub">Estimate for ${esc(target.destination)} · ${sizeText(r.parts.reduce((sum, p) => sum + (p.bytes || 0), 0))} in saves and settings. ${kinds.includes("android") ? "Android sizes are unknown. " : ""}Check the receipt after copying.</div>` +
+    (r.unknown || []).map(item => `<div class="sub">Unknown · ${esc(item.label)}${item.path ? ` · ${esc(item.path)}` : ""} — ${esc(item.reason)}</div>`).join("") +
     (rows.join("") || '<div class="sub">No supported files found for that choice.</div>') +
     `<details><summary>Save and settings exclusions (not filters for private Android data)</summary><ul>${r.excluded.map(x => `<li>${esc(x)}</li>`).join("")}</ul></details>`;
   return {message: `Estimate only for SteamOS build ${r.build || "unknown"}. Check the receipt after copying.`};
 }, e.currentTarget);
 // Like runJob, without counting as an install in the header.
-async function backupJob(label, start) {
+async function backupJob(label, start, onError) {
   log(label + "…");
   try {
     const { job } = await start();
@@ -3211,7 +3249,9 @@ async function backupJob(label, start) {
       return j.result || {};
     }
   } catch (e) {
-    log(`${label} failed: ${e.message}`, "e"); toast(`${label} failed: ${e.message}`, true);
+    const reason = backupMessage(e.message, "Check Backups and the connection before retrying.");
+    log(`${label} · ${reason}`, "e"); toast(reason, true);
+    if (onError) onError(reason);
   }
 }
 function backupProgress(j) {
@@ -3221,17 +3261,24 @@ $("backupStart").onclick = async e => {
   const kinds = backupKinds();
   if (!kinds.length) return toast("Choose something to back up", true);
   if (backupBusy) return;
-  if (kinds.includes("android") && !confirm("Include private Android app data? This unencrypted copy may contain sign-ins and other personal information. Keep it private.")) return;
+  const target = restoreTarget();
+  if (!target) return toast("Connect to the headset you want to back up.", true);
+  if (kinds.includes("android") && !confirm(`Include private Android app data from ${target.destination}? This unencrypted copy may contain sign-ins. Keep it private.`)) return;
   ++estimateSeq;
+  estimateTarget = null;
   $("backupPreview").disabled = true;
   backupBusy = true; e.currentTarget.disabled = true;
   $("backupSummary").replaceChildren();
   try {
-    const r = await backupJob("Back up the Frame", () => api("/api/backup", {action: "backup", kinds, includePrivateAndroid: kinds.includes("android")}));
+    const r = await backupJob("Back up the Frame", () => api("/api/backup", {action: "backup", kinds, attempt: target.status, includePrivateAndroid: kinds.includes("android")}, target.device),
+      reason => { $("backupSummary").textContent = `${target.destination} · ${reason}`; });
     if (r) {
-      $("backupSummary").innerHTML = `<div class="sub">${esc(r.message)}</div>
+      $("backupSummary").innerHTML = `<strong>${esc(target.destination)} → This computer</strong><div class="sub">${esc(r.message)}</div>
         <div class="sub">This receipt uses the scan at copy time. If anything you expected is missing, check its location and back up again before resetting.</div>` + backupReceipt(r);
       $("backupSummary").querySelector("details").open = true;
+      restoreReview = null;
+      ++restoreSeq;
+      $("restorePlan").replaceChildren();
       loadBackups();
     }
   } finally { backupBusy = false; $("backupPreview").disabled = false; $("backupStart").disabled = false; $("backupProgress").textContent = ""; }
@@ -3240,6 +3287,7 @@ $("backupFolder").onclick = e => act("Open backups folder", () => api("/api/back
 $("backupRefresh").onclick = loadBackups;
 $("backupList").onclick = async e => {
   const button = e.target.closest("[data-backup-verify]"); if (!button || backupBusy) return;
+  restoreReview = null;
   const seq = ++restoreSeq, name = button.dataset.backupVerify;
   $("restorePlan").textContent = `Checking ${name} on this computer…`;
   try {
@@ -3250,60 +3298,182 @@ $("backupList").onclick = async e => {
     $("restorePlan").innerHTML = `<h3>${esc(name)} · ${intact} of ${result.parts.length} listed archives intact</h3>` +
       (incomplete ? `<p class="sub"><strong>Coverage is incomplete or unknown.</strong> Check missing items and make another copy before resetting. You can still recover intact parts.</p>` : "") +
       `<p class="sub">This checks local files only. It does not test recovery or replace missing data.</p>` + backupReceipt(result) +
-      result.parts.map(part => `<div class="sub">${esc(part.label)}: ${part.status === "intact" ? "Checksum matches; archive readable" : esc(part.reason || "Unknown")}</div>`).join("") +
+      result.parts.map(part => `<div class="sub">${esc(part.label)} · ${part.status === "intact" ? "Archive readable. Checksum matches." : esc(part.reason || "Unknown")}</div>`).join("") +
       `<div class="row" style="margin-top:12px">${intact ? `<button class="small" data-backup-plan="${esc(name)}">Review restore…</button>` : "Make a new backup or choose another copy."}
        <button class="small" data-backup-open="${esc(name)}">Show files</button></div>`;
     $("restorePlan").querySelector("details").open = incomplete;
-  } catch (err) { if (seq === restoreSeq) failed($("restorePlan"), err); }
+  } catch (err) {
+    if (seq !== restoreSeq) return;
+    if (err.stale) $("restorePlan").textContent = "The connection changed. Verify this backup again.";
+    else $("restorePlan").textContent = backupMessage(err.message, "Check the backup folder and verify again.");
+  }
 };
+// Verify reads the local copy even when there is no connected headset.
+function restoreTarget() {
+  const s = connUI?.link.s, device = window.connDevice || null;
+  if (s?.phase !== "connected" || connUI.shared?.online === false) return null;
+  if (!s.local && (!device || device === "none" || device !== s.device?.id)) return null;
+  const selected = $("devSel")?.value;
+  if (selected && selected !== device) return null;
+  return {device, generation: devGen, route: s.route_generation, attempt: s.attempt, status: s.status_id,
+          destination: s.device?.name || device || "This Frame"};
+}
+function retryRestore(name, message) {
+  restoreReview = null;
+  $("restorePlan").innerHTML = `<h3>${esc(name)}</h3><p>${esc(message)}</p>
+    <button class="small" data-backup-plan="${esc(name)}">Review again</button>`;
+}
+function sameBackupTarget(target, before) {
+  return target && before && Object.keys(target).every(key => target[key] === before[key]);
+}
+function currentRestore(review) {
+  if (!review || restoreReview !== review) return false;
+  if (sameBackupTarget(restoreTarget(), review.target)) return true;
+  retryRestore(review.name, "The connection changed. Check which headset is selected.");
+  return false;
+}
+// Connection updates redraw the header even when the same headset reconnects.
+// Also check synchronously at each decision, independent of when the header renders.
+function backupConnection() {
+  currentRestore(restoreReview);
+  const target = restoreTarget();
+  if ($("backupSource")) $("backupSource").textContent = target ? `${target.destination} → This computer` : "Connect a headset to make a backup.";
+  if (estimateTarget && !sameBackupTarget(target, estimateTarget)) {
+    ++estimateSeq;
+    estimateTarget = null;
+    $("backupSummary").textContent = "The connection changed. Estimate again for the selected headset.";
+  }
+  if (sessionTarget && !sameBackupTarget(target, sessionTarget)) {
+    sessionTarget = null;
+    $("sessionGame").disabled = true;
+    $("sessionState").textContent = "The connection changed. Check the selected headset again.";
+  }
+}
+if ($("conn") && window.MutationObserver) new MutationObserver(backupConnection).observe($("conn"), {childList:true});
+$("devSel")?.addEventListener("change", backupConnection);
+
+function restoreSelection(review) {
+  const selected = new Set([...$("restorePlan").querySelectorAll("[data-restore-part]:checked")].map(i => i.dataset.restorePart));
+  return review.parts.filter(p => p.status === "ok" && selected.has(p.id));
+}
+function restoreSummary(chosen) {
+  if (!chosen.length) return "Choose an item to restore.";
+  const count = replacementCount(chosen);
+  const added = chosen.reduce((n, p) => n + (p.new || 0), 0);
+  const same = chosen.reduce((n, p) => n + (p.held?.same || 0), 0);
+  return [`${chosen.length} selected`, count ? "Replaces " + count : "No replacements",
+    added && `${added} new`, same && `${same} identical`].filter(Boolean).join(" · ");
+}
+function updateRestoreSelection() {
+  if (!currentRestore(restoreReview)) return;
+  const chosen = restoreSelection(restoreReview);
+  $("restoreSummary").textContent = restoreReview.parts.some(p => p.status === "ok")
+    ? restoreSummary(chosen) : "Nothing to write. Check the items above.";
+  $("restoreStart").disabled = !chosen.length;
+}
+$("restorePlan").onchange = updateRestoreSelection;
 $("restorePlan").onclick = async e => {
   const open = e.target.closest("[data-backup-open]");
   if (open) return act("Show backup files", () => api("/api/backup", {action: "open", name: open.dataset.backupOpen}), open);
   const review = e.target.closest("[data-backup-plan]");
   if (review && !backupBusy) {
-    const seq = ++restoreSeq, name = review.dataset.backupPlan;
-    $("restorePlan").textContent = "Checking what can go back on the headset…";
+    ++restoreSeq;
+    const name = review.dataset.backupPlan, target = restoreTarget();
+    if (!target) return retryRestore(name, "Connect to the headset you want to restore to.");
+    const pending = {name, target};
+    restoreReview = pending;
+    $("restorePlan").textContent = `Checking what can go back on ${target.destination}…`;
     try {
-      const result = await api("/api/backup", {action: "plan", name});
-      if (seq !== restoreSeq) return;
-      $("restorePlan").innerHTML = `<h3>Restore ${esc(name)}</h3>` + backupReceipt(result) + result.parts.map(part => backupPartRow(part, true)).join("") +
-        `<div class="row" style="margin-top:12px"><button class="small danger" id="restoreStart" ${result.parts.some(part => part.status === "ok") ? "" : "disabled"}>Restore selected</button>
+      const result = await api("/api/backup", {action: "plan", name, attempt: target.status}, target.device);
+      if (!currentRestore(pending)) return;
+      pending.parts = result.parts;
+      pending.token = result.review;
+      pending.source = result.headset?.name;
+      $("restorePlan").innerHTML = `<h3>Restore to ${esc(target.destination)}</h3>
+        <p>From ${esc(name)}${result.headset?.name ? " · " + esc(result.headset.name) : ""}</p>` + backupReceipt(result) +
+        (result.parts.some(p => p.kind === "android" && p.status === "ok") ? '<p class="sub">Choose private Android apps individually. Each replaces its entire data folder, including sign-ins.</p>' : "") +
+        `<div class="list">${result.parts.map(part => backupPartRow(part, true)).join("")}</div>
+        <p id="restoreSummary"></p>
+        <div class="row" style="margin-top:12px"><button class="small danger" id="restoreStart">Restore selected</button>
+         <button class="small" data-backup-plan="${esc(name)}">Review again</button>
          <button class="small" data-backup-open="${esc(name)}">Show files</button></div>`;
-      $("restorePlan").plan = result;
-    } catch (err) { if (seq === restoreSeq) failed($("restorePlan"), err); }
+      updateRestoreSelection();
+    } catch (err) {
+      if (currentRestore(pending)) retryRestore(name, backupMessage(err.message, "Check the headset and try again."));
+    }
     return;
   }
   if (!e.target.closest("#restoreStart") || backupBusy) return;
-  const plan = $("restorePlan").plan;
-  const parts = [...$("restorePlan").querySelectorAll("[data-restore-part]:checked")].map(i => i.dataset.restorePart);
-  if (!plan || !parts.length) return toast("Choose something to restore", true);
-  const chosen = plan.parts.filter(p => parts.includes(p.id));
-  const replacing = chosen.reduce((n, p) => n + (p.replace || 0), 0);
-  if (!confirm(`Restore ${chosen.length} part${chosen.length === 1 ? "" : "s"} from ${plan.name}?\n\n` +
-               `${replacing ? `This replaces ${replacing} file${replacing === 1 ? "" : "s"} or app data folder${replacing === 1 ? "" : "s"} on the headset. ` : ""}` +
-               "Replaced files are kept on the headset. Close the games and apps you're restoring first.")) return;
+  const plan = restoreReview;
+  if (!currentRestore(plan)) return;
+  if (!plan.token) return retryRestore(plan.name, "Reload Frame Control and review this backup again.");
+  const chosen = restoreSelection(plan);
+  if (!chosen.length) return toast("Choose something to restore", true);
+  const {name, target} = plan;
+  const privateApps = chosen.filter(p => p.kind === "android");
+  const confirmed = await confirm(`Restore ${name}${plan.source ? " from " + plan.source : ""} to ${target.destination}?\n\n` +
+      `${restoreSummary(chosen)}\n${chosen.map(p => p.label).join("\n")}\n\n` +
+      "Replaced files and folders stay on the headset. Close the games and apps first.");
+  if (!currentRestore(plan) || !confirmed || backupBusy) return;
+  if (privateApps.length) {
+    const consent = await confirm(`Replace private Android data on ${target.destination}?\n\n` +
+      privateApps.map(p => `${p.label} · ${p.id.slice(8)}`).join("\n") +
+      "\n\nThis replaces each entire folder and may change sign-ins. Only the latest previous folder is kept.");
+    if (!currentRestore(plan) || !consent || backupBusy) return;
+  }
+  const selection = restoreSelection(plan);
+  if (selection.length !== chosen.length || selection.some((part, i) => part !== chosen[i])) {
+    return retryRestore(name, "Your selection changed. Review the items again.");
+  }
+  restoreReview = null;
   backupBusy = true;
+  const seq = ++restoreSeq, parts = chosen.map(p => p.id);
+  $("restorePlan").textContent = `Checking the selected files before restoring to ${target.destination}…`;
   try {
-    const r = await backupJob("Restore from backup", () => api("/api/backup", {action: "restore", name: plan.name, parts, confirm: true}));
-    if (r) $("restorePlan").innerHTML = `<div class="sub">${esc(r.message)}</div>` + (r.skipped || []).map(s =>
-      `<div class="item"><div class="grow"><div class="t">${esc(s.label || s.id)}</div><div class="s">Skipped: ${esc(s.reason)}</div></div></div>`).join("");
+    const r = await backupJob("Restore from backup", () => api("/api/backup", {
+      action: "restore", name, parts, confirm: true, review: plan.token, privateParts: privateApps.map(p => p.id)
+    }, target.device), reason => {
+      if (seq === restoreSeq) retryRestore(name, `${target.destination} · ${reason}`);
+    });
+    if (seq !== restoreSeq || !r) return;
+    $("restorePlan").innerHTML = `<h3>${esc(target.destination)} · ${esc(r.message)}</h3><p class="sub">From ${esc(name)}</p>` +
+      (r.restored || []).map(item => `<div>${esc(item.label || item.id)} · ${item.written != null ? `${item.written} written · ${item.replaced} replaced` : "Private folder restored"}</div>`).join("") +
+      (r.skipped || []).map(s => `<p>${esc(s.label || s.id)} · Skipped · ${esc(backupMessage(s.reason, "Check this item and review again"))}</p>`).join("") +
+      (r.skipped?.length ? `<button class="small" data-backup-plan="${esc(name)}">Review again</button>` : "");
   } finally { backupBusy = false; $("backupProgress").textContent = ""; }
 };
-const SESSION_TEXT = {game: "Game Mode: the headset is running normally. A desktop you see is a panel; close it from the Steam dashboard.",
-  desktop: "Desktop Mode: the headset started the full desktop instead of Game Mode.",
-  unknown: "Couldn't tell which mode the headset is in."};
+const SESSION_TEXT = {game: "Game Mode is running. Close a desktop panel from the Steam dashboard.",
+  desktop: "Desktop Mode is running. Save your work before switching.",
+  unknown: "Couldn’t identify the session. Check again or use the guide below."};
 $("sessionCheck").onclick = async e => {
+  const target = restoreTarget();
+  sessionTarget = target;
+  $("sessionGame").disabled = true;
+  if (!target) {
+    $("sessionState").textContent = "Connect the headset, then check again.";
+    return;
+  }
   e.currentTarget.disabled = true;
+  $("sessionState").textContent = `Checking ${target.destination}…`;
   try {
-    const s = await api("/api/backup", {action: "session"});
-    $("sessionState").textContent = SESSION_TEXT[s.mode] + (s.selector ? "" : " This SteamOS build has no session switch command; use the manual steps.");
+    const s = await api("/api/backup", {action: "session"}, target.device);
+    if (sessionTarget !== target) return;
+    $("sessionState").textContent = `${target.destination} · ${SESSION_TEXT[s.mode] || SESSION_TEXT.unknown}` +
+      (s.mode === "desktop" && !s.selector ? " Use the manual steps below for this SteamOS version." : "");
     $("sessionGame").disabled = s.mode !== "desktop" || !s.selector;
-  } catch (err) { failed($("sessionState"), err); }
-  finally { $("sessionCheck").disabled = false; }
+  } catch {
+    if (sessionTarget === target) $("sessionState").textContent = `Couldn’t reach ${target.destination}. Reconnect and check again.`;
+  } finally { $("sessionCheck").disabled = false; }
 };
-$("sessionGame").onclick = e => {
-  if (!confirm("Return the headset to Game Mode?\n\nThis closes the desktop and any apps open in it, then starts Steam's Game Mode.")) return;
-  act("Return to Game Mode", () => api("/api/backup", {action: "gamemode", confirm: true}), e.currentTarget);
+$("sessionGame").onclick = async () => {
+  const target = sessionTarget;
+  if (!sameBackupTarget(restoreTarget(), target) || backupBusy) return;
+  if (!confirm(`Return ${target.destination} to Game Mode?\n\nThis closes the desktop and any apps open in it.`)) return;
+  $("sessionGame").disabled = true;
+  const r = await act("Return to Game Mode", () => api("/api/backup", {
+    action: "gamemode", confirm: true, attempt: target.status
+  }, target.device));
+  if (sessionTarget === target) $("sessionState").textContent = r?.message || "Check the headset before trying again.";
 };
 
 // ---- Mac in the headset: windows and displays as panels (ui/frame_macview.py) ----

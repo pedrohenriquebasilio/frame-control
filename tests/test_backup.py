@@ -1,6 +1,7 @@
 """Backup and recovery kit (ui/frame_backup.py, ui/frame_backup_remote.py) against a folder laid
 out like the Frame's home. The headset-side script runs for real, locally; only SSH is faked."""
 import sandbox  # noqa: F401  (first: keeps tests off real data and services)
+import hashlib
 import io
 import json
 import os
@@ -297,6 +298,39 @@ class Remote(unittest.TestCase):
         kept = self.home / remote.PREVIOUS / '20261023-120000' / save
         self.assertEqual(kept.read_bytes(), b'played since')
         self.assertFalse([p for p in (self.home / save).parent.iterdir() if p.name.endswith('.part')])
+
+    def test_review_rechecks_stream_and_targets_before_and_during_writes(self):
+        first, second = ('.config/unity3d/game/' + key for key in ('first', 'second'))
+        members = [(first, b'save 1'), (second, b'save 2')]
+        data = self.archive(members).getvalue()
+        part = 'saves:linux'
+        review = remote.check({'parts': [{'id': part, 'files': [first, second]}]})['parts'][0]
+
+        def restore(payload):
+            return remote.restore(part, '20261023-120000', io.BytesIO(payload), review['snapshot'],
+                                  hashlib.sha256(data).hexdigest())
+
+        with self.assertRaisesRegex(ValueError, 'backup changed'):
+            restore(self.archive([(first, b'unapproved')]).getvalue())
+        other = write(self.home, second, b'appeared')
+        with self.assertRaisesRegex(ValueError, 'Files.*changed'):
+            restore(data)
+        self.assertFalse((self.home / first).exists())
+        self.assertEqual(other.read_bytes(), b'appeared')
+        other.unlink()
+
+        copy = remote.shutil.copyfileobj
+
+        def changed(src, dst, size):
+            copy(src, dst, size)
+            if (self.home / first).exists():
+                other.write_bytes(b'newer')
+
+        with patch.object(remote.shutil, 'copyfileobj', side_effect=changed):
+            result = restore(data)
+        self.assertEqual((result['written'], result['replaced'], result['held']), (1, 0, {'changed': 1}))
+        self.assertEqual(((self.home / first).read_bytes(), other.read_bytes()), (b'save 1', b'newer'))
+        self.assertFalse((self.home / remote.PREVIOUS).exists())
 
     def test_unsafe_archives_write_nothing(self):
         manifest(self.home, 1234, 'Test Game')
@@ -1342,6 +1376,97 @@ class Local(unittest.TestCase):
         self.assertEqual(receipt['coverage'], 'partial')
         self.assertEqual(receipt['unknown'][0]['path'], '.config/unity3d/Company/LinuxGame/prefs')
 
+    def test_review_rejects_changed_contents_or_replacement_set_before_any_writes(self):
+        name = backup.backup(kinds=['saves'])['name']
+        root = self.home / (USER % 1234)
+        one = root / 'AppData/Roaming/Studio/Game/save1.dat'
+        two = root / 'Documents/My Games/Game/profile.sav'
+        other = self.home / '.config/unity3d/Company/LinuxGame/prefs'
+        one.write_bytes(b'current!')
+        other.write_bytes(b'untouched')
+        review = {}
+        plan = backup.restore_plan(name, review=review)
+        row = next(row for row in plan['parts'] if row['id'] == 'saves:1234')
+        self.assertEqual((row['replace'], row['new'], row['held']), (1, 0, {'same': 1}))
+        ids = ['saves:linux', 'saves:1234']
+        for first, second in ((b'CURRENT!', b'profile'), (b'save one', b'PROFILE'), (None, b'profile')):
+            with self.subTest(first=first, second=second):
+                if first is None:
+                    one.unlink()
+                else:
+                    one.write_bytes(first)
+                two.write_bytes(second)
+                with self.assertRaisesRegex(backup.BackupError, 'Review again'):
+                    backup.restore(name, ids, True, reviewed=review)
+                self.assertEqual(one.read_bytes() if one.exists() else None, first)
+                self.assertEqual(two.read_bytes(), second)
+                self.assertEqual(other.read_bytes(), b'untouched')
+                self.assertFalse((self.home / remote.PREVIOUS).exists())
+        # A new review accepts the changed set. Unselected edits do not block it.
+        fresh = {}
+        backup.restore_plan(name, review=fresh)
+        other.write_bytes(b'untouched too')
+        result = backup.restore(name, ids[1:], True, reviewed=fresh)
+        self.assertEqual((result['restored'][0]['written'], result['restored'][0]['replaced']), (1, 0))
+        self.assertEqual((one.read_bytes(), other.read_bytes()), (b'save one', b'untouched too'))
+
+    def test_review_rejects_valid_replacement_archive_and_stale_connection(self):
+        name = backup.backup(kinds=['saves'])['name']
+        target = write(self.home, '.config/unity3d/Company/LinuxGame/prefs', b'current')
+        ids = ['saves:linux']
+        review = {}
+        backup.restore_plan(name, review=review)
+        with self.assertRaisesRegex(backup.BackupError, 'connection changed'):
+            backup.restore(name, ids, True, reviewed=review, connected=lambda: False)
+        path, receipt = backup.read_manifest(name)
+        part = next(row for row in receipt['parts'] if row['id'] == ids[0])
+        archive = path / part['archive']
+        with tarfile.open(archive, 'w:gz') as tar:
+            member = tarfile.TarInfo(part['files'][0]['path'])
+            member.size = 5
+            tar.addfile(member, io.BytesIO(b'other'))
+        part.update(files=backup.inspect_archive(archive), sha256=backup._sha256(archive))
+        (path / 'manifest.json').write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(backup.BackupError, 'Review again'):
+            backup.restore(name, ids, True, reviewed=review)
+        self.assertEqual(target.read_bytes(), b'current')
+        self.assertFalse((self.home / remote.PREVIOUS).exists())
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Runs the stopped-app helper locally')
+    def test_private_folder_rechecked_under_the_package_lock(self):
+        package = 'org.example.game'
+        instance = android.instance_id(package)
+        part = 'android:' + package
+        name, _, _ = self.android_receipt()
+        meta = self.app_metadata(package)
+        internal = self.home / android.COMPAT / str(instance) / 'internal'
+        target = write(internal, package + '/session.db', b'live')
+        previous = write(internal, '.' + package + '.before-restore-1/session.db', b'previous')
+        with patch.object(android.frame_host, 'run_ssh', side_effect=self.app_transport):
+            review = {}
+            plan = backup.restore_plan(name, review=review)
+            self.assertEqual(plan['parts'][0]['status'], 'ok')
+            self.assertNotIn('session.db', json.dumps(plan))
+            for change in ('contents', 'launcher'):
+                def during(*args):
+                    if change == 'contents':
+                        target.write_bytes(b'later')
+                    else:
+                        meta.with_name('instance.id').write_text(str(instance + 1))
+                result = backup.restore(name, [part], True, during, reviewed=review)
+                self.assertFalse(result['restored'])
+                self.assertEqual(target.read_bytes(), b'later' if change == 'contents' else b'live')
+                self.assertEqual(previous.read_bytes(), b'previous')
+                self.assertFalse(list(internal.glob('.frame-restore-*')))
+                target.write_bytes(b'live')
+            self.app_metadata(package)
+            result = backup.restore(name, [part], True, reviewed=review)
+            self.assertEqual(target.read_bytes(), b'synthetic-app-login')
+            self.assertEqual((Path(result['restored'][0]['previous']) / 'session.db').read_bytes(), b'live')
+            same = {}
+            self.assertEqual(backup.restore_plan(name, review=same)['parts'][0]['status'], 'same')
+            self.assertNotIn(part, same)
+
     def test_no_op_is_not_reported_as_a_restore(self):
         name = backup.backup(kinds=['saves'])['name']
         result = backup.restore(name, ['saves:linux'], confirmed=True)
@@ -1621,6 +1746,14 @@ class GameMode(unittest.TestCase):
 
 
 class Endpoint(unittest.TestCase):
+    def test_review_without_backup_name_is_rejected(self):
+        with patch.object(server, 'LINK') as link, \
+                patch.object(server, 'agent_target', return_value={'id': 'frame-a'}):
+            link.status_route.return_value = True
+            with self.assertRaisesRegex(server.Failure, 'not a backup name') as error:
+                server.backup_action({'action': 'plan', 'attempt': 'connected'})
+            self.assertEqual(error.exception.status, 400)
+
     def test_omitted_kinds_use_only_saves_and_settings(self):
         with patch.object(server, 'agent_target', return_value={'name': 'Fixture'}), \
                 patch.object(server, 'ensure_master'), \
@@ -1628,6 +1761,68 @@ class Endpoint(unittest.TestCase):
                 patch.object(backup, 'backup') as copy:
             server.backup_action({'action': 'backup'})
         self.assertEqual(copy.call_args.args[1], ['saves', 'settings'])
+
+    def test_review_binds_attempt_source_and_selected_apps_without_crossing_tabs(self):
+        name = '2026-10-23-120000'
+        ids = ['saves:linux', 'android:org.demo.one', 'android:org.demo.two']
+        request = dict(action='plan', name=name, attempt='connected')
+        submit = dict(action='restore', name=name, parts=ids, confirm=True, privateParts=ids[1:])
+
+        def planned(name, review):
+            review.update(dict.fromkeys(ids, ('source', 'snapshot')))
+            return dict(name=name, parts=[])
+
+        def refused(body, status=409):
+            with self.assertRaises(server.Failure) as caught:
+                server.backup_action(body)
+            self.assertEqual(caught.exception.status, status)
+
+        with patch.object(server, 'LINK') as link, patch.object(server, 'ensure_master'), \
+                patch.object(server, 'agent_target', return_value={'id': 'frame-a'}) as target, \
+                patch.object(backup, 'restore_plan', side_effect=planned), \
+                patch.object(server, 'start_job', side_effect=lambda label, work, progress: work(None)), \
+                patch.object(backup, 'restore', return_value={'message': 'restored'}) as restore:
+            attempt = 'connected'
+            link.status_route.side_effect = lambda device, key: device == 'frame-a' and key == attempt
+            refused(submit)
+            refused(dict(request, attempt='earlier'))
+            first, second, third, fourth, fifth = [server.backup_action(request)['review'] for _ in range(5)]
+            refused(dict(submit, name='2026-10-23-120001', review=third))
+            refused(dict(submit, parts=['saves:222'], privateParts=[], review=fourth))
+            target.return_value = {'id': 'frame-b'}
+            refused(dict(submit, review=fifth))
+            target.return_value = {'id': 'frame-a'}
+            for consent in (None, False, True, [], ids[1:2], ids[2:], ids[1:]*2, ['android:org.demo.other']):
+                refused(dict(submit, review=first, privateParts=consent), 400)
+            refused(dict(submit, parts=ids+ids[1:], privateParts=ids[1:]*2, review=first), 400)
+            restore.assert_not_called()
+            self.assertEqual(server.backup_action(dict(submit, review=first))['message'], 'restored')
+            refused(dict(submit, review=first))
+            attempt = 'reconnected'
+            refused(dict(submit, review=second))
+            restore.assert_called_once()
+            self.assertEqual(restore.call_args.args[1], ids)
+            self.assertEqual(set(restore.call_args.kwargs['reviewed']), set(ids))
+
+    def test_restore_and_repair_stop_if_the_connection_changes_before_dispatch(self):
+        body = dict(action='plan', name='2026-10-23-120000', attempt='before')
+        with patch.object(server, 'LINK') as link, patch.object(server, 'agent_target', return_value={'id': 'a'}), \
+                patch.object(server, 'ensure_master'), patch.object(backup, '_ssh') as ssh, \
+                patch.object(backup, 'restore_plan', side_effect=lambda name, review: review.update({'saves:linux': 1}) or {}), \
+                patch.object(server, 'start_job', side_effect=lambda label, work, progress: work), \
+                patch.object(backup, 'restore') as restore:
+            link.status_route.return_value = ('frame-a', ())
+            token = server.backup_action(body)['review']
+            work = server.backup_action(dict(body, action='restore', parts=['saves:linux'], confirm=True, review=token))
+            link.status_route.return_value = None
+            with self.assertRaises(server.Failure):
+                work(None)
+            restore.assert_not_called()
+            link.status_route.side_effect = [('frame-a', ()), None]
+            with patch.object(backup, 'session_status', return_value={'mode': 'desktop', 'selector': 'steamosctl'}):
+                with self.assertRaises(server.Failure):
+                    server.backup_action(dict(action='gamemode', attempt='before', confirm=True))
+            ssh.assert_not_called()
 
     def test_guards_run_before_the_headset(self):
         with patch.object(backup, '_ssh') as ssh, patch.object(server, 'start_job') as job:

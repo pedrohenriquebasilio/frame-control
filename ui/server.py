@@ -2249,7 +2249,8 @@ def _tmp_places():
     """Where each kind of staging folder goes, and its name before the server's PID."""
     tmp = Path(tempfile.gettempdir())
     return [(tmp, WEB_TMP_PREFIX), (tmp, ANDROID_BACKUP_TMP), (tmp, frame_titles.TMP_PREFIX), (tmp, frame_android.TMP_PREFIX),
-            (tmp, frame_agent.TMP_PREFIX), (frame_host.cache_dir("apk-sources"), apk_fdroid.TMP_PREFIX)]
+            (tmp, frame_agent.TMP_PREFIX), (frame_host.cache_dir("apk-sources"), apk_fdroid.TMP_PREFIX),
+            (frame_host.cache_dir(), server_ssh.LOCAL_BIN_PREFIX)]
 
 
 def sweep_tmp(own=False):
@@ -2341,6 +2342,34 @@ def _panel_error(stdout):
 # or restore at a time: both are long jobs the page follows through /api/job.
 
 _backup_lock = threading.Lock()
+_review_lock = threading.Lock()
+_restore_reviews = {}  # One entry per open review, including reviews in other tabs.
+_REVIEW_AGAIN = "The connection or selection changed. Check the headset and review again."
+
+
+def _backup_connected(device, attempt):
+    return bool(LINK and LINK.status_route(device, attempt) and agent_target()["id"] == device)
+
+
+def _review_restore(body):
+    name = body.get("name")
+    device = agent_target()["id"]
+    attempt = body.get("attempt")
+    if "attempt" not in body and LINK:
+        attempt = LINK.snapshot().get("status_id")
+    if not _backup_connected(device, attempt):
+        raise Failure(_REVIEW_AGAIN, 409)
+    files = {}
+    plan = frame_backup.restore_plan(name, review=files)
+    if not _backup_connected(device, attempt):
+        raise Failure(_REVIEW_AGAIN, 409)
+    token = secrets.token_hex(16)
+    with _review_lock:
+        # Bound abandoned reviews. A new review never retargets an existing one.
+        if len(_restore_reviews) >= 64:
+            _restore_reviews.pop(next(iter(_restore_reviews)))
+        _restore_reviews[token] = (name, device, attempt, files)
+    return dict(plan, review=token)
 
 
 def backup_action(body):
@@ -2359,11 +2388,24 @@ def backup_action(body):
     if action == "verify":
         return frame_backup.verify(body.get("name"))
     if action == "plan":
-        return frame_backup.restore_plan(body.get("name"))
+        return _review_restore(body)
     if action == "session":
         return frame_backup.session_status()
+    if action in ("backup", "gamemode"):
+        device = agent_target().get("id")
+
+        def check_target():
+            if "attempt" in body and not _backup_connected(device, body["attempt"]):
+                raise Failure("The connection changed. Check the selected headset and try again.", 409)
+
     if action == "gamemode":
-        return frame_backup.return_to_game_mode(confirmed=True)
+        check_target()
+        if not _backup_lock.acquire(blocking=False):
+            raise Failure("Wait for the backup or restore to finish.", 409)
+        try:
+            return frame_backup.return_to_game_mode(confirmed=True, check_target=check_target)
+        finally:
+            _backup_lock.release()
     if action == "open":
         folder = frame_backup.backup_root()
         if body.get("name") is not None:
@@ -2381,16 +2423,43 @@ def backup_action(body):
         if action == "preview":
             return frame_backup.preview(kinds)
         if "android" in kinds and body.get("includePrivateAndroid") is not True:
-            raise Failure("Confirm private Android data first: backups are unencrypted and may contain sign-ins", 400)
+            raise Failure("Confirm private Android data first. Backups are unencrypted and may contain sign-ins.", 400)
+        check_target()
         name = agent_target()["name"]
-        work = lambda report: frame_backup.backup(report, kinds, headset=name)  # noqa: E731
+
+        def work(report):
+            check_target()
+            return frame_backup.backup(report, kinds, headset=name)
+
         label = "Back up the Frame"
     elif action == "restore":
         name, ids = body.get("name"), body.get("parts")
         if not isinstance(ids, list) or not ids or not all(
                 isinstance(i, str) and frame_backup.PART.fullmatch(i) for i in ids):
             raise Failure("Choose what to restore", 400)
-        work = lambda report: frame_backup.restore(name, ids, True, report)  # noqa: E731
+        private = [part for part in ids if part.startswith("android:")]
+        if len(ids) != len(set(ids)):
+            raise Failure("Choose each restore item only once.", 400)
+        if body.get("privateParts", []) != private:
+            raise Failure("Confirm private data for each selected Android app.", 400)
+        token = body.get("review")
+        with _review_lock:
+            review = _restore_reviews.pop(token, None) if isinstance(token, str) else None
+        if not review:
+            raise Failure(_REVIEW_AGAIN, 409)
+        source, device, attempt, files = review
+
+        def connected():
+            return _backup_connected(device, attempt)
+
+        if source != name or any(key not in files for key in ids) or not connected():
+            raise Failure(_REVIEW_AGAIN, 409)
+
+        def work(report):
+            if not connected():
+                raise Failure(_REVIEW_AGAIN, 409)
+            return frame_backup.restore(name, ids, True, report, reviewed=files, connected=connected)
+
         label = "Restore from backup"
     else:
         raise Failure("Unknown backup action", 400)

@@ -34,12 +34,13 @@ class Backup(harness.FrameTestCase):
 
         ssh(f"rm ~/'{SAVE}'")
         name = folder.name
-        plan = {p['id']: p for p in ok('POST', '/api/backup', {'action': 'plan', 'name': name})['parts']}
+        review = ok('POST', '/api/backup', {'action': 'plan', 'name': name})
+        plan = {p['id']: p for p in review['parts']}
         self.assertEqual((plan['saves:620980']['status'], plan['saves:620980']['new']), ('ok', 1))
         status, out, _ = api('POST', '/api/backup', {'action': 'restore', 'name': name, 'parts': ['saves:620980']})
         self.assertEqual(status, 400, out)  # not confirmed
         job = finished(ok('POST', '/api/backup', {'action': 'restore', 'name': name, 'parts': ['saves:620980'],
-                                                  'confirm': True}), 120)
+                                                  'review': review['review'], 'confirm': True}), 120)
         self.assertIsNone(job['error'], job)
         self.assertEqual(ssh(f"cat ~/'{SAVE}'"), 'level 7')
 

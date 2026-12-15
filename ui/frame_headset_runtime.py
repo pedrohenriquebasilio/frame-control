@@ -96,6 +96,10 @@ def terminate_owned(proc, timeout=5):
 
 def serve():
     bundle = BASE / 'bundle/ui'
+    wrapper = bundle / 'local-bin/ssh'
+    if (wrapper.parent.is_symlink() or wrapper.is_symlink() or not wrapper.is_file()
+            or not os.access(wrapper, os.X_OK)):
+        raise RuntimeError_('Frame Control needs its executable local-bin/ssh wrapper to run on the headset')
     key = os.urandom(24).hex()
     BASE.mkdir(parents=True, exist_ok=True, mode=0o700)
     state_file = BASE / 'state.json'

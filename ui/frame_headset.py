@@ -13,7 +13,61 @@ import tarfile
 
 
 ROOT = Path(__file__).resolve().parent.parent
-ARCHIVE_DIRS = ('ui', 'apk-catalog', 'frame/android', 'frame/nxnative', 'frame/love', 'frame/devkit-utils', 'frame/openxr-compat', 'scripts')
+# Match the desktop resource boundary even when running from a source checkout.
+ARCHIVE_DIRS = {
+    'ui': (
+        '*.py', '*.html', '*.js', '*.css', 'framey-compatibility.json', 'local-bin/ssh',
+        'apk_sources/*.py', 'apk_sources/github_curated.json',
+        'vendor/hls-1.6.13.light.min.js', 'vendor/hls-LICENSE',
+        'vendor/react-18.3.1.min.js', 'vendor/react-dom-18.3.1.min.js',
+        'vendor/REACT-LICENSE.txt', 'vendor/REACT-DOM-LICENSE.txt',
+        'vendor/deckyfileserver-1.2.0/GO-LICENSE.txt', 'vendor/deckyfileserver-1.2.0/LICENSE.txt',
+        'vendor/deckyfileserver-1.2.0/README.md', 'vendor/deckyfileserver-1.2.0/aarch64.gz',
+        'vendor/deckyfileserver-1.2.0/source.tar.gz', 'vendor/deckyfileserver-1.2.0/x86_64.gz',
+        'vendor/emuchievements-2.0.5/LICENSE.txt', 'vendor/emuchievements-2.0.5/README.md',
+        'vendor/emuchievements-2.0.5/aarch64.gz', 'vendor/emuchievements-2.0.5/main.py.gz',
+        'vendor/emuchievements-2.0.5/source.tar.gz', 'vendor/emuchievements-2.0.5/x86_64.gz',
+        'vendor/wine-cellar-0.2.1/LICENSE.txt', 'vendor/wine-cellar-0.2.1/README.md',
+        'vendor/wine-cellar-0.2.1/aarch64.gz', 'vendor/wine-cellar-0.2.1/main.py.gz',
+        'vendor/wine-cellar-0.2.1/main.py',
+        'vendor/localsend-0.4.5/GO-LICENSE.txt', 'vendor/localsend-0.4.5/LICENSE.txt',
+        'vendor/localsend-0.4.5/README.md', 'vendor/localsend-0.4.5/aarch64.gz',
+        'vendor/localsend-0.4.5/source.tar.gz', 'vendor/psutil-7.2.2/LICENSE.txt',
+        'vendor/psutil-7.2.2/README.md', 'vendor/psutil-7.2.2/aarch64.whl',
+        'vendor/psutil-7.2.2/x86_64.whl',
+    ),
+    'apk-catalog': ('*.py', 'pins.json', 'site/apps.js'),
+    'frame/android': ('*.py', '*.js', '*.sh'),
+    'frame/nxnative': ('*.py', '*.patch', 'README.md', 'LICENSE.nxnative',
+                       'profiles/**/*.tsv', 'profiles/**/*.h', 'profiles/**/*.md'),
+    'frame/love': ('*.py', '*.java', 'README.md', 'LICENSE.SDL.txt'),
+    'frame/devkit-utils': ('devkit_utils/*.py', 'README.md', 'VALVE-README.md', 'steamos-set-password.sh'),
+    'frame/openxr-compat': ('XrApiLayer_FRAME_compat.json', 'prebuilt/arm64-v8a/*.so.gz'),
+    'scripts': ('*.sh', 'obs-headset-source.py', 'frame_power_sample.py', 'frame_power_report.py',
+                'build-framey-fileserver.py', 'build-framey-localsend.py', 'build-framey-emuchievements.py'),
+}
+PANEL_REQUIRED = (
+    'ui/server.py', 'ui/server_ssh.py', 'ui/frame_headset.py', 'ui/frame_headset_runtime.py', 'ui/headset.html',
+    'ui/local-bin/ssh', 'ui/frame_backup_private.py', 'ui/frame_existing.py',
+    'ui/framey_compatibility.py', 'ui/framey-compatibility.json',
+    'ui/vendor/deckyfileserver-1.2.0/aarch64.gz', 'ui/vendor/deckyfileserver-1.2.0/x86_64.gz',
+    'ui/vendor/deckyfileserver-1.2.0/source.tar.gz', 'ui/vendor/deckyfileserver-1.2.0/LICENSE.txt',
+    'ui/vendor/deckyfileserver-1.2.0/GO-LICENSE.txt', 'ui/vendor/deckyfileserver-1.2.0/README.md',
+    'scripts/build-framey-fileserver.py',
+    'ui/vendor/emuchievements-2.0.5/aarch64.gz', 'ui/vendor/emuchievements-2.0.5/x86_64.gz',
+    'ui/vendor/emuchievements-2.0.5/main.py.gz', 'ui/vendor/emuchievements-2.0.5/source.tar.gz',
+    'ui/vendor/emuchievements-2.0.5/LICENSE.txt', 'ui/vendor/emuchievements-2.0.5/README.md',
+    'scripts/build-framey-emuchievements.py',
+    'ui/vendor/wine-cellar-0.2.1/aarch64.gz', 'ui/vendor/wine-cellar-0.2.1/main.py.gz',
+    'ui/vendor/wine-cellar-0.2.1/main.py', 'ui/vendor/wine-cellar-0.2.1/LICENSE.txt',
+    'ui/vendor/wine-cellar-0.2.1/README.md',
+    'ui/vendor/localsend-0.4.5/aarch64.gz', 'ui/vendor/localsend-0.4.5/source.tar.gz',
+    'ui/vendor/localsend-0.4.5/LICENSE.txt', 'ui/vendor/localsend-0.4.5/GO-LICENSE.txt',
+    'ui/vendor/localsend-0.4.5/README.md', 'scripts/build-framey-localsend.py',
+    'ui/vendor/psutil-7.2.2/aarch64.whl', 'ui/vendor/psutil-7.2.2/x86_64.whl',
+    'ui/vendor/psutil-7.2.2/LICENSE.txt', 'ui/vendor/psutil-7.2.2/README.md',
+)
+MAX_MEMBER = 8 * 1024 * 1024
 MAX_ARCHIVE = 32 * 1024 * 1024
 
 
@@ -130,7 +184,10 @@ try:
                    or m.size > 8*1024*1024 for m in members):
                 raise RuntimeError('Invalid headset bundle member')
             archive.extractall(stage, members=members, filter='data')
-        if not (stage/'ui/server.py').is_file() or not (stage/'ui/frame_headset_runtime.py').is_file():
+        wrapper = stage/'ui/local-bin/ssh'
+        if (not (stage/'ui/server.py').is_file() or not (stage/'ui/frame_headset_runtime.py').is_file()
+                or wrapper.parent.is_symlink() or wrapper.is_symlink() or not wrapper.is_file()
+                or not os.access(wrapper, os.X_OK)):
             raise RuntimeError('Incomplete headset bundle')
         unit.parent.mkdir(parents=True, exist_ok=True)
         previous_unit = unit.read_bytes() if unit.exists() else None
@@ -174,39 +231,29 @@ def bundle():
     """Pack app code shipped with the desktop app; never include user data."""
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode='w') as archive:
-        for dirname in ARCHIVE_DIRS:
+        required = set(PANEL_REQUIRED)
+        for dirname, patterns in ARCHIVE_DIRS.items():
             folder = ROOT / dirname
-            if not folder.is_dir():
-                continue
-            for path in sorted(folder.rglob('*')):
-                if not path.is_file() or path.is_symlink() or '__pycache__' in path.parts:
+            for path in sorted({p for pattern in patterns for p in folder.glob(pattern)}):
+                rel = path.relative_to(ROOT)
+                if (not path.is_file() or path.is_symlink() or '__pycache__' in rel.parts
+                        or any((ROOT / parent).is_symlink() for parent in rel.parents)):
                     continue
-                # Game outputs and user sources never belong in the app bundle.
-                # Match the desktop/iOS helper and profile resource boundary.
-                if dirname in ('frame/nxnative', 'frame/love'):
-                    rel = path.relative_to(folder)
-                    helper = (len(rel.parts) == 1 and
-                              (path.suffix == '.py' or path.name == 'README.md' or
-                               (dirname == 'frame/nxnative' and
-                                (path.suffix == '.patch' or path.name == 'LICENSE.nxnative')) or
-                               (dirname == 'frame/love' and
-                                (path.suffix == '.java' or path.name == 'LICENSE.SDL.txt'))))
-                    profile = (dirname == 'frame/nxnative' and len(rel.parts) >= 3 and
-                               rel.parts[0] == 'profiles' and path.suffix in ('.tsv', '.h', '.md'))
-                    if not helper and not profile:
-                        continue
-                native_dependency = path.relative_to(ROOT).as_posix() in (
-                    'ui/vendor/psutil-7.2.2/aarch64.whl', 'ui/vendor/psutil-7.2.2/x86_64.whl')
-                game_profile = (path.is_relative_to(ROOT / 'frame/nxnative/profiles')
-                                and path.suffix in ('.tsv', '.h'))
-                if (path.suffix not in ('.py', '.html', '.js', '.css', '.json', '.sh', '.gz', '.zst', '.so', '.txt', '.md', '.patch', '.java')
-                        and path.name not in ('ssh', 'LICENSE.nxnative') and not native_dependency and not game_profile):
-                    continue
+                if path.stat().st_size > MAX_MEMBER:
+                    raise ValueError(f'Headset file is too large. Check {rel}')
+                name = rel.as_posix()
                 data = path.read_bytes()
-                info = tarfile.TarInfo(path.relative_to(ROOT).as_posix())
+                if name == 'ui/local-bin/ssh':
+                    # Windows resources can lose the executable bit and use CRLF.
+                    data = data.replace(b'\r\n', b'\n')
+                if data:
+                    required.discard(name)
+                info = tarfile.TarInfo(name)
                 info.size, info.mtime, info.uid, info.gid = len(data), 0, 0, 0
-                info.mode = 0o755 if path.stat().st_mode & 0o111 else 0o644
+                info.mode = 0o755 if name == 'ui/local-bin/ssh' or path.stat().st_mode & 0o111 else 0o644
                 archive.addfile(info, io.BytesIO(data))
+        if (ROOT / 'ui').exists() and required:
+            raise ValueError('Missing headset resources ' + ', '.join(sorted(required)))
     with io.BytesIO() as out:
         with gzip.GzipFile(fileobj=out, mode='wb', mtime=0) as gz:
             gz.write(raw.getvalue())

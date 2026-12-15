@@ -65,6 +65,7 @@
           "vendor/REACT-LICENSE.txt",
           "vendor/react-dom-18.3.1.min.js",
           "vendor/REACT-DOM-LICENSE.txt",
+          "local-bin/ssh",
           "telemetry.json",
           "framey-compatibility.json"
         ]
@@ -73,6 +74,16 @@
         "from": "../ui/vendor/deckyfileserver-1.2.0",
         "to": "ui/vendor/deckyfileserver-1.2.0",
         "filter": ["*.gz", "*.txt", "README.md"]
+      },
+      {
+        "from": "../ui/vendor/emuchievements-2.0.5",
+        "to": "ui/vendor/emuchievements-2.0.5",
+        "filter": ["aarch64.gz", "x86_64.gz", "main.py.gz", "source.tar.gz", "LICENSE.txt", "README.md"]
+      },
+      {
+        "from": "../ui/vendor/wine-cellar-0.2.1",
+        "to": "ui/vendor/wine-cellar-0.2.1",
+        "filter": ["aarch64.gz", "main.py.gz", "main.py", "LICENSE.txt", "README.md"]
       },
       {
         "from": "../ui/vendor/transformers-4.3.2",
@@ -94,7 +105,7 @@
         "to": "ui/apk_sources",
         "filter": [
           "*.py",
-          "*.json"
+          "github_curated.json"
         ]
       },
       {
@@ -106,7 +117,8 @@
           "frame_power_sample.py",
           "frame_power_report.py",
           "build-framey-fileserver.py",
-          "build-framey-localsend.py"
+          "build-framey-localsend.py",
+          "build-framey-emuchievements.py"
         ]
       },
       {
@@ -140,8 +152,10 @@
         "from": "../frame/devkit-utils",
         "to": "frame/devkit-utils",
         "filter": [
-          "**/*",
-          "!**/__pycache__/**"
+          "LICENSE", "README.md", "VALVE-README.md", "deckard-capture", "devkit_utils/*.py",
+          "steam-client-create-shortcut", "steam-devkit-rpc", "steamos-delete",
+          "steamos-dump-controller-config", "steamos-get-status", "steamos-list-games",
+          "steamos-prepare-upload", "steamos-set-password.sh", "steamos-set-steam-client"
         ]
       },
       {

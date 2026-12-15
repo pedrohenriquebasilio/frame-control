@@ -14,6 +14,13 @@ const crypto = require("crypto");
 
 const REQUIRED = [
   "ui/server.py",
+  "ui/frame_headset.py",
+  "ui/frame_headset_runtime.py",
+  "ui/headset.html",
+  "ui/local-bin/ssh",
+  "ui/frame_backup_private.py",
+  "ui/framey_compatibility.py",
+  "ui/framey-compatibility.json",
   "ui/server_ssh.py",
   "ui/server_input.py",
   "ui/server_android_adb.py",
@@ -30,6 +37,18 @@ const REQUIRED = [
   "ui/vendor/deckyfileserver-1.2.0/GO-LICENSE.txt",
   "ui/vendor/deckyfileserver-1.2.0/README.md",
   "scripts/build-framey-fileserver.py",
+  "ui/vendor/emuchievements-2.0.5/aarch64.gz",
+  "ui/vendor/emuchievements-2.0.5/x86_64.gz",
+  "ui/vendor/emuchievements-2.0.5/main.py.gz",
+  "ui/vendor/emuchievements-2.0.5/source.tar.gz",
+  "ui/vendor/emuchievements-2.0.5/LICENSE.txt",
+  "ui/vendor/emuchievements-2.0.5/README.md",
+  "scripts/build-framey-emuchievements.py",
+  "ui/vendor/wine-cellar-0.2.1/aarch64.gz",
+  "ui/vendor/wine-cellar-0.2.1/main.py.gz",
+  "ui/vendor/wine-cellar-0.2.1/main.py",
+  "ui/vendor/wine-cellar-0.2.1/LICENSE.txt",
+  "ui/vendor/wine-cellar-0.2.1/README.md",
   "ui/vendor/localsend-0.4.5/aarch64.gz",
   "ui/vendor/localsend-0.4.5/source.tar.gz",
   "ui/vendor/localsend-0.4.5/LICENSE.txt",
@@ -39,6 +58,7 @@ const REQUIRED = [
   "ui/vendor/psutil-7.2.2/aarch64.whl",
   "ui/vendor/psutil-7.2.2/x86_64.whl",
   "ui/vendor/psutil-7.2.2/LICENSE.txt",
+  "ui/vendor/psutil-7.2.2/README.md",
   "ui/frame_power.py",
   "ui/frame_status.py",
   "scripts/frame_power_sample.py",
@@ -108,9 +128,17 @@ function size(file) {
   }
 }
 
-// Required files that are missing or empty.
+// Required files that are missing, symlinked, or empty.
 function missing(dir) {
-  return REQUIRED.filter((rel) => size(path.join(dir, rel)) <= 0);
+  return REQUIRED.filter((rel) => {
+    let current = dir;
+    for (const part of rel.split("/")) {
+      current = path.join(current, part);
+      try { if (fs.lstatSync(current).isSymbolicLink()) return true; }
+      catch { return true; }
+    }
+    return size(current) <= 0;
+  });
 }
 
 // Files under reference that are absent or differ in the installed copy.
