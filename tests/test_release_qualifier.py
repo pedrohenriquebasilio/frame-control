@@ -336,6 +336,36 @@ if caught is None:
 print(json.dumps({"message": caught}))
 '''
 
+ISOLATED_PYTHON_BOOTSTRAP = r'''"""Arm a child-local faulthandler watchdog and signal readiness before exec."""
+import faulthandler, os, signal, sys
+
+ctrl_fd = int(sys.argv[1])
+watchdog_timeout = float(sys.argv[2])
+script = sys.argv[3]
+sys.argv = ["<isolated-signal-child>", *sys.argv[4:]]
+
+os.set_inheritable(ctrl_fd, False)
+ctrl_file = os.fdopen(ctrl_fd, "wb", buffering=0)
+
+# Block stop signals while starting faulthandler's C watchdog thread so the
+# thread inherits a blocked mask and can never steal process-directed signals
+# meant for the main thread's stops_held() / sigwait().
+old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
+try:
+    faulthandler.dump_traceback_later(
+        watchdog_timeout, repeat=False, file=ctrl_file, exit=True
+    )
+finally:
+    signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+
+ctrl_file.write(b"READY\n")
+try:
+    exec(compile(script, "<isolated-signal-child>", "exec"), {"__name__": "__main__"})
+finally:
+    faulthandler.cancel_dump_traceback_later()
+    ctrl_file.close()
+'''
+
 STANDBY = {"activity": 3, "proximity": [2.3125], "battery": [88]}
 
 
@@ -845,45 +875,205 @@ class ReleaseQualifier(unittest.TestCase):
                 if marker in text:
                     return text, True
 
-    def run_isolated_python(self, script, *args, timeout=30, env=None):
-        """Run a self-signaling test body in a fresh single-threaded child process.
+    @staticmethod
+    def _terminate_process_group(child):
+        """Force-kill child's process group before reaping so child.pid cannot be reused."""
+        if child.returncode is not None:
+            return
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except OSError:
+            try:
+                child.kill()
+            except OSError:
+                pass
+
+    def run_isolated_python(self, script, *args, timeout=30, startup_timeout=30, env=None):
+        """Run a self-signaling test body in a fresh child process with bounded diagnostics.
 
         Earlier tests in a shared unittest discover process may leave unblocked
         background threads alive; an in-process os.kill(os.getpid(), ...) inside
         stops_held() can then be consumed by another thread between sigpending()
         and sigwait(), hanging the test runner indefinitely.
+
+        A child-local faulthandler.dump_traceback_later() watchdog (with stop signals
+        blocked on its C thread) writes nonfatal stack diagnostics to a dedicated
+        control pipe and exits without SIGABRT. Waiting for the child's READY line
+        separates cold interpreter startup (bounded by startup_timeout) from script
+        execution (bounded by timeout plus a short teardown grace).
         """
-        command = [sys.executable, "-X", "faulthandler", "-c", script, *args]
-        child = subprocess.Popen(
-            command,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-        )
-        self.addCleanup(self._cleanup_child, child, True)
+        teardown_grace = 5.0
+        ctrl_r, ctrl_w = os.pipe()
+        command = [
+            sys.executable,
+            "-X",
+            "faulthandler",
+            "-c",
+            ISOLATED_PYTHON_BOOTSTRAP,
+            str(ctrl_w),
+            str(timeout),
+            script,
+            *args,
+        ]
         try:
-            out, err = child.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            out, err = "", ""
+            child = subprocess.Popen(
+                command,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                pass_fds=(ctrl_w,),
+                start_new_session=True,
+            )
+        except Exception:
+            os.close(ctrl_r)
+            os.close(ctrl_w)
+            raise
+        os.close(ctrl_w)
+        self.addCleanup(self._cleanup_child, child, True)
+
+        out_chunks = []
+        err_chunks = []
+        ctrl_buf = bytearray()
+        diag_chunks = []
+        ready = False
+        timed_out = False
+        timeout_stage = None
+        ctrl_closed = False
+
+        def drain_remaining(sel, streams, grace=1.0):
+            drain_deadline = time.monotonic() + grace
+            while streams:
+                remaining = drain_deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                events = sel.select(remaining)
+                if not events:
+                    break
+                for key, _ in events:
+                    fd = key.fd
+                    kind = key.data
+                    try:
+                        chunk = os.read(fd, 4096)
+                    except OSError:
+                        chunk = b""
+                    if not chunk:
+                        sel.unregister(fd)
+                        streams.pop(fd, None)
+                    elif kind == "out":
+                        out_chunks.append(chunk)
+                    elif kind == "err":
+                        err_chunks.append(chunk)
+                    elif kind == "ctrl":
+                        if ready:
+                            diag_chunks.append(chunk)
+                        else:
+                            ctrl_buf.extend(chunk)
+
+        try:
+            with selectors.DefaultSelector() as sel:
+                streams = {
+                    child.stdout.fileno(): "out",
+                    child.stderr.fileno(): "err",
+                    ctrl_r: "ctrl",
+                }
+                for fd, kind in streams.items():
+                    sel.register(fd, selectors.EVENT_READ, kind)
+
+                deadline = time.monotonic() + startup_timeout
+                while streams:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        timed_out = True
+                        timeout_stage = "execution" if ready else "startup"
+                        break
+                    events = sel.select(remaining)
+                    if not events:
+                        continue
+                    for key, _ in events:
+                        fd = key.fd
+                        kind = key.data
+                        try:
+                            chunk = os.read(fd, 4096)
+                        except OSError:
+                            chunk = b""
+                        if not chunk:
+                            sel.unregister(fd)
+                            streams.pop(fd, None)
+                            if kind == "ctrl":
+                                ctrl_closed = True
+                            continue
+                        if kind == "out":
+                            out_chunks.append(chunk)
+                        elif kind == "err":
+                            err_chunks.append(chunk)
+                        else:
+                            if not ready:
+                                ctrl_buf.extend(chunk)
+                                nl = ctrl_buf.find(b"\n")
+                                if nl != -1:
+                                    ready_line = bytes(ctrl_buf[:nl])
+                                    rest = bytes(ctrl_buf[nl + 1:])
+                                    ctrl_buf.clear()
+                                    if ready_line != b"READY":
+                                        diag_chunks.append(ready_line + b"\n" + rest)
+                                    else:
+                                        ready = True
+                                        deadline = time.monotonic() + timeout + teardown_grace
+                                        if rest:
+                                            diag_chunks.append(rest)
+                            else:
+                                diag_chunks.append(chunk)
+                    if ctrl_closed and diag_chunks:
+                        # Watchdog wrote diagnostics and exited; stop waiting on any
+                        # grandchild that might still hold stdout/stderr open.
+                        timed_out = True
+                        timeout_stage = "execution"
+                        break
+
+                if diag_chunks:
+                    timed_out = True
+                    timeout_stage = timeout_stage or "execution"
+
+                if timed_out:
+                    self._terminate_process_group(child)
+                    drain_remaining(sel, streams, grace=1.0)
+                    try:
+                        child.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        pass
+                else:
+                    try:
+                        child.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        timed_out = True
+                        timeout_stage = "execution" if ready else "startup"
+                        self._terminate_process_group(child)
+                        drain_remaining(sel, streams, grace=1.0)
+                        try:
+                            child.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            pass
+        finally:
             try:
-                child.send_signal(signal.SIGABRT)
-                out, err = child.communicate(timeout=5)
-            except (OSError, subprocess.TimeoutExpired):
-                try:
-                    os.killpg(child.pid, signal.SIGKILL)
-                except OSError:
-                    pass
-                try:
-                    out, err = child.communicate(timeout=5)
-                except (OSError, subprocess.TimeoutExpired):
-                    pass
-            finally:
-                self._cleanup_child(child, new_session=True)
+                os.close(ctrl_r)
+            except OSError:
+                pass
+            self._cleanup_child(child, new_session=True)
+
+        out = b"".join(out_chunks).decode("utf-8", errors="replace")
+        err = b"".join(err_chunks).decode("utf-8", errors="replace")
+        diag = b"".join(diag_chunks).decode("utf-8", errors="replace")
+
+        if timed_out:
+            if timeout_stage == "startup":
+                self.fail(
+                    f"isolated signal child timed out during startup after {startup_timeout}s\n"
+                    f"stdout:\n{out}\nstderr:\n{err}\nfaulthandler:\n{diag}"
+                )
             self.fail(
                 f"isolated signal child timed out after {timeout}s\n"
-                f"stdout:\n{out}\nstderr:\n{err}"
+                f"stdout:\n{out}\nstderr:\n{err}\nfaulthandler:\n{diag}"
             )
         return subprocess.CompletedProcess(command, child.returncode, out, err)
 
@@ -985,16 +1175,94 @@ class ReleaseQualifier(unittest.TestCase):
         # emits a faulthandler traceback naming sigwait, and leaves no live process.
         pid_file = self.dir / "hung-child.pid"
         hang_script = (
-            "import os, pathlib, signal, sys; "
-            "pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); "
-            "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM}); "
-            "signal.sigwait({signal.SIGTERM})"
+            "import os, signal, sys\n"
+            "with open(sys.argv[1], 'w', encoding='utf-8') as f:\n"
+            "    f.write(str(os.getpid()))\n"
+            "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})\n"
+            "signal.sigwait({signal.SIGTERM})\n"
         )
+        started = time.monotonic()
         with self.assertRaises(AssertionError) as failure:
             self.run_isolated_python(hang_script, str(pid_file), timeout=0.5)
+        elapsed = time.monotonic() - started
         message = str(failure.exception)
         self.assertIn("isolated signal child timed out after 0.5s", message)
         self.assertIn("sigwait", message)
+        self.assertLess(elapsed, 10.0)
+        hung_pid = int(pid_file.read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(hung_pid, 0)
+
+    def test_isolated_signal_child_delayed_startup_still_dumps_sigwait_traceback(self):
+        # Cold/slow interpreter startup exceeding the execution timeout must still wait
+        # for child readiness, then fire the child-local faulthandler watchdog on sigwait.
+        delay_dir = self.dir / "slow-startup"
+        delay_dir.mkdir()
+        marker_file = self.dir / "slow-startup.ran"
+        (delay_dir / "sitecustomize.py").write_text(
+            "import time\n"
+            f"with open({str(marker_file)!r}, 'w', encoding='utf-8') as f:\n"
+            "    f.write('1')\n"
+            "time.sleep(0.8)\n",
+            encoding="utf-8",
+        )
+        env = dict(os.environ)
+        existing_pp = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = (
+            f"{delay_dir}{os.pathsep}{existing_pp}" if existing_pp else str(delay_dir)
+        )
+        pid_file = self.dir / "delayed-hung-child.pid"
+        hang_script = (
+            "import os, signal, sys\n"
+            "with open(sys.argv[1], 'w', encoding='utf-8') as f:\n"
+            "    f.write(str(os.getpid()))\n"
+            "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})\n"
+            "signal.sigwait({signal.SIGTERM})\n"
+        )
+        started = time.monotonic()
+        with self.assertRaises(AssertionError) as failure:
+            self.run_isolated_python(
+                hang_script, str(pid_file), timeout=0.5, startup_timeout=10, env=env
+            )
+        elapsed = time.monotonic() - started
+        message = str(failure.exception)
+        self.assertTrue(marker_file.exists())
+        self.assertIn("isolated signal child timed out after 0.5s", message)
+        self.assertIn("sigwait", message)
+        self.assertGreaterEqual(elapsed, 1.2)
+        self.assertLess(elapsed, 10.0)
+        hung_pid = int(pid_file.read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(hung_pid, 0)
+
+    def test_isolated_signal_child_startup_hang_is_bounded_and_cleans_up(self):
+        # A child that hangs during interpreter startup before sending READY must be
+        # bounded by startup_timeout, force-killed, and reaped.
+        hang_dir = self.dir / "hang-startup"
+        hang_dir.mkdir()
+        pid_file = self.dir / "startup-hung-child.pid"
+        (hang_dir / "sitecustomize.py").write_text(
+            "import os, signal\n"
+            f"with open({str(pid_file)!r}, 'w', encoding='utf-8') as f:\n"
+            "    f.write(str(os.getpid()))\n"
+            "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})\n"
+            "signal.sigwait({signal.SIGTERM})\n",
+            encoding="utf-8",
+        )
+        env = dict(os.environ)
+        existing_pp = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = (
+            f"{hang_dir}{os.pathsep}{existing_pp}" if existing_pp else str(hang_dir)
+        )
+        started = time.monotonic()
+        with self.assertRaises(AssertionError) as failure:
+            self.run_isolated_python(
+                "print('unreachable')", timeout=0.5, startup_timeout=1.0, env=env
+            )
+        elapsed = time.monotonic() - started
+        message = str(failure.exception)
+        self.assertIn("isolated signal child timed out during startup after 1.0s", message)
+        self.assertLess(elapsed, 10.0)
         hung_pid = int(pid_file.read_text())
         with self.assertRaises(ProcessLookupError):
             os.kill(hung_pid, 0)
