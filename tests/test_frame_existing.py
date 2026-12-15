@@ -1609,6 +1609,411 @@ class SyntheticHeadsetDiscoveryAndLifecycleTests(unittest.TestCase):
 
         self.assertEqual(snapshot_tree(home), before_tree)
 
+    def test_android_shortcut_repoint_same_folder_change_spellings_and_legacy_fail_safe(self):
+        """P1 #1 regression: real launcher binding across scan/import/reload/launch, same-folder exe change, equivalent spellings, and fail-safe legacy records."""
+        home = self.hs["home"]
+        vr_dir = home / "Applications/Android/org.external.vrgame"
+        vr_launch = vr_dir / "launch.sh"
+        orig_launch = vr_launch.read_bytes()
+        orig_vdf = self.hs["acct1_vdf"].read_bytes()
+        other_sh = vr_dir / "other.sh"
+        non_lepton = vr_dir / "heroic-copy.AppImage"
+        initial_tree = snapshot_tree(home)
+        dispatches = []
+        state = {"active": "111111", "cef_shortcuts": []}
+
+        def fake_ssh(cmd, input=None, timeout=45):
+            if cmd == "python3 -":
+                script = input.replace('"/etc/machine-id"', repr(str(self.hs["etc"] / "machine-id")))
+                cef_val = {
+                    "running": True,
+                    "active_account": state["active"],
+                    "shortcuts": state["cef_shortcuts"],
+                    "running_appids": [],
+                }
+                script = script.replace("cef = _cef_probe()", f"cef = {cef_val!r}")
+                env = dict(os.environ, HOME=str(home), PATH=str(self.hs["bin"]) + os.pathsep + os.environ["PATH"])
+                return subprocess.run(
+                    [sys.executable, "-"], input=script, env=env, cwd=home,
+                    capture_output=True, text=True, check=True, timeout=timeout,
+                ).stdout
+            if cmd.startswith("steam steam://rungameid/"):
+                uri = cmd.split()[1]
+                subprocess.run([str(self.hs["bin"] / "steam"), uri], check=True)
+                dispatches.append(uri)
+                return ""
+            raise AssertionError(f"Unexpected SSH command: {cmd}")
+
+        def read_vdf_rows():
+            return json.loads(fake_ssh("python3 -", input=frame_existing._build_probe_script()))["vdf_shortcuts"]["111111"]
+
+        def write_rows(rows):
+            self.hs["acct1_vdf"].write_bytes(build_shortcuts_vdf(rows))
+            state["cef_shortcuts"] = [dict(r) for r in rows]
+
+        state["cef_shortcuts"] = read_vdf_rows()
+
+        with mock.patch.object(frame_android, "ssh", side_effect=fake_ssh), \
+             mock.patch.object(server, "ensure_master"), \
+             mock.patch.object(server, "_active_device_id", return_value="dev-a"):
+            try:
+                # 1. Scan binds canonical resolved launcher target in launcher["target"]
+                scan1 = server.imported_action({"action": "scan"})
+                vr_cand = next(c for c in scan1["candidates"] if c["name"] == "External VR Game")
+                vr_id = vr_cand["id"]
+                appid = vr_cand["launcher"]["appid"]
+                self.assertEqual(vr_cand["launcher"]["target"], "~/Applications/Android/org.external.vrgame/launch.sh")
+
+                # 2. Repoint 3200000102 in BOTH CEF & VDF from launch.sh to heroic.AppImage while KEEPING Start In at org.external.vrgame
+                repointed = [dict(r) for r in read_vdf_rows()]
+                next(r for r in repointed if r["appid"] == appid)["exe"] = f'"{self.hs["heroic"]}"'
+                write_rows(repointed)
+
+                # Old scan token must refuse import; fresh probe must NOT match 3200000102 to org.external.vrgame
+                live_after_repoint = frame_existing.analyze_probe(frame_existing.probe_frame(), device_id="dev-a")
+                self.assertFalse(any(c["id"] == vr_id for c in live_after_repoint["candidates"]))
+                stale_imp = server.imported_action({"action": "import", "scan_token": scan1["scan_token"], "ids": [vr_id]})
+                self.assertEqual(stale_imp["imported"], [])
+                self.assertEqual(len(stale_imp["skipped"]), 1)
+
+                # 3. Same-folder executable change (launch.sh -> other.sh in org.external.vrgame) also blocks stale scan token
+                other_sh.write_text("#!/bin/bash\nexec lepton waitforexitandrun -- app.apk\n", encoding="utf-8")
+                other_sh.chmod(0o755)
+                same_folder_rows = [dict(r) for r in read_vdf_rows()]
+                next(r for r in same_folder_rows if r["appid"] == appid)["exe"] = f'"{other_sh}"'
+                write_rows(same_folder_rows)
+                stale_same_folder = server.imported_action({"action": "import", "scan_token": scan1["scan_token"], "ids": [vr_id]})
+                self.assertEqual(stale_same_folder["imported"], [])
+                self.assertEqual(len(stale_same_folder["skipped"]), 1)
+
+                # 4. Restore valid launch.sh -> import, reload ready, valid positive Open succeeds
+                self.hs["acct1_vdf"].write_bytes(orig_vdf)
+                state["cef_shortcuts"] = read_vdf_rows()
+                scan_ok = server.imported_action({"action": "scan"})
+                imp_ok = server.imported_action({"action": "import", "scan_token": scan_ok["scan_token"], "ids": [vr_id]})
+                self.assertEqual(len(imp_ok["imported"]), 1)
+                self.assertEqual(imp_ok["imported"][0]["launcher"]["target"], "~/Applications/Android/org.external.vrgame/launch.sh")
+                frame_existing.clear_scans()
+                ref_ok = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == vr_id)
+                self.assertEqual(ref_ok["status"], "ready")
+                self.assertTrue(ref_ok["launch_supported"])
+                server.imported_action({"action": "launch", "id": vr_id})
+                self.assertEqual(len(dispatches), 1)
+
+                # 5. Saved record after cross-folder repoint (keeping Start In at org.external.vrgame) -> stale, 409, 0 RPC
+                write_rows(repointed)
+                frame_existing.clear_scans()
+                ref_repointed = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == vr_id)
+                self.assertEqual(ref_repointed["status"], "stale")
+                self.assertFalse(ref_repointed["launch_supported"])
+                dispatches.clear()
+                with self.assertRaises(server.Failure) as ctx_rep:
+                    server.imported_action({"action": "launch", "id": vr_id})
+                self.assertEqual(ctx_rep.exception.status, 409)
+                self.assertEqual(dispatches, [])
+
+                # 6. Saved record after same-folder exe change (launch.sh -> other.sh) -> stale, 409, 0 RPC
+                write_rows(same_folder_rows)
+                frame_existing.clear_scans()
+                ref_same_dir = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == vr_id)
+                self.assertEqual(ref_same_dir["status"], "stale")
+                self.assertFalse(ref_same_dir["launch_supported"])
+                with self.assertRaises(server.Failure) as ctx_same:
+                    server.imported_action({"action": "launch", "id": vr_id})
+                self.assertEqual(ctx_same.exception.status, 409)
+                self.assertEqual(dispatches, [])
+
+                # 7. Symlink replacing launch.sh inside org.external.vrgame pointing to heroic.AppImage -> stale, 409, 0 RPC
+                self.hs["acct1_vdf"].write_bytes(orig_vdf)
+                state["cef_shortcuts"] = read_vdf_rows()
+                vr_launch.unlink()
+                os.symlink(str(self.hs["heroic"]), str(vr_launch))
+                ref_sym = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == vr_id)
+                self.assertEqual(ref_sym["status"], "stale")
+                self.assertFalse(ref_sym["launch_supported"])
+                with self.assertRaises(server.Failure) as ctx_sym:
+                    server.imported_action({"action": "launch", "id": vr_id})
+                self.assertEqual(ctx_sym.exception.status, 409)
+                self.assertEqual(dispatches, [])
+                vr_launch.unlink()
+                vr_launch.write_bytes(orig_launch)
+                vr_launch.chmod(0o755)
+
+                # 8. Equivalent spellings & quotes of the SAME launcher stay ready and open cleanly
+                spellings = [
+                    (str(vr_launch), f'"{vr_dir}"'),                                 # unquoted
+                    (f"'{vr_launch}'", f'"{vr_dir}"'),                               # single-quoted
+                    ('"~/Applications/Android/org.external.vrgame/launch.sh"', f'"{vr_dir}"'),
+                    (f'"{vr_dir}/./launch.sh"', f'"{vr_dir}/"'),                     # dot segment & trailing slash
+                    ('"./launch.sh"', f'"{vr_dir}"'),                                # relative to Start In
+                ]
+                base_rows = read_vdf_rows()
+                for exe_spelling, sdir_spelling in spellings:
+                    with self.subTest(exe=exe_spelling, start_dir=sdir_spelling):
+                        rows_sp = [dict(r) for r in base_rows]
+                        sc_sp = next(r for r in rows_sp if r["appid"] == appid)
+                        sc_sp["exe"] = exe_spelling
+                        sc_sp["start_dir"] = sdir_spelling
+                        write_rows(rows_sp)
+                        ref_sp = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == vr_id)
+                        self.assertEqual(ref_sp["status"], "ready")
+                        self.assertTrue(ref_sp["launch_supported"])
+                        dispatches.clear()
+                        server.imported_action({"action": "launch", "id": vr_id})
+                        self.assertEqual(len(dispatches), 1)
+
+                # 9. Fail-safe legacy record (saved without launcher["target"], location = folder only)
+                store = frame_existing._load_store()
+                bucket = next(iter(store["targets"].values()))
+                bucket["items"][0]["launcher"].pop("target", None)
+                bucket["items"][0]["location"] = "~/Applications/Android/org.external.vrgame"
+                frame_existing._save_store(store)
+
+                # 9a. Intact legacy record -> ready & opens cleanly
+                self.hs["acct1_vdf"].write_bytes(orig_vdf)
+                state["cef_shortcuts"] = read_vdf_rows()
+                ref_leg_ok = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == vr_id)
+                self.assertEqual(ref_leg_ok["status"], "ready")
+                self.assertTrue(ref_leg_ok["launch_supported"])
+                dispatches.clear()
+                server.imported_action({"action": "launch", "id": vr_id})
+                self.assertEqual(len(dispatches), 1)
+
+                # 9b. Legacy record repointed to heroic.AppImage (keeping Start In) -> stale, 409, 0 RPC
+                write_rows(repointed)
+                ref_leg_rep = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == vr_id)
+                self.assertEqual(ref_leg_rep["status"], "stale")
+                self.assertFalse(ref_leg_rep["launch_supported"])
+                dispatches.clear()
+                with self.assertRaises(server.Failure) as ctx_lrep:
+                    server.imported_action({"action": "launch", "id": vr_id})
+                self.assertEqual(ctx_lrep.exception.status, 409)
+                self.assertEqual(dispatches, [])
+
+                # 9c. Legacy record repointed to non-Lepton ELF binary inside org.external.vrgame -> stale, 409, 0 RPC
+                non_lepton.write_bytes(self.hs["heroic"].read_bytes())
+                non_lepton.chmod(0o755)
+                elf_rows = [dict(r) for r in read_vdf_rows()]
+                next(r for r in elf_rows if r["appid"] == appid)["exe"] = f'"{non_lepton}"'
+                write_rows(elf_rows)
+                ref_leg_elf = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == vr_id)
+                self.assertEqual(ref_leg_elf["status"], "stale")
+                self.assertFalse(ref_leg_elf["launch_supported"])
+                with self.assertRaises(server.Failure) as ctx_lelf:
+                    server.imported_action({"action": "launch", "id": vr_id})
+                self.assertEqual(ctx_lelf.exception.status, 409)
+                self.assertEqual(dispatches, [])
+
+                # Reference-only removal leaves Frame files untouched
+                server.imported_action({"action": "remove", "id": vr_id})
+                self.assertEqual(server.imported_action({"action": "refresh"})["items"], [])
+            finally:
+                self.hs["acct1_vdf"].write_bytes(orig_vdf)
+                if vr_launch.is_symlink() or not vr_launch.exists():
+                    if vr_launch.is_symlink():
+                        vr_launch.unlink()
+                    vr_launch.write_bytes(orig_launch)
+                    vr_launch.chmod(0o755)
+                for extra in (other_sh, non_lepton):
+                    if extra.exists() or extra.is_symlink():
+                        extra.unlink()
+            self.assertEqual(snapshot_tree(home), initial_tree)
+
+    def test_multi_apk_all_android_discovery_paths_fail_closed_and_preserve_single_apk(self):
+        """P1 #2 regression: enumerate all APKs across _inspect_apk_dir, _scan_android_dirs, and _scan_lepton_compat before selecting."""
+        home = self.hs["home"]
+        qmp_dir = self.hs["ext_and_dir"]
+        vr_dir = home / "Applications/Android/org.external.vrgame"
+        compat_pkg_dir = home / ".local/share/Steam/steamapps/compatdata/3056000/internal/data/app/org.adb.sideloaded-1"
+        orig_qmp_apk = (qmp_dir / "player.apk").read_bytes()
+        orig_vr_apk = (vr_dir / "app.apk").read_bytes()
+        orig_vdf = self.hs["acct1_vdf"].read_bytes()
+        initial_tree = snapshot_tree(home)
+        dispatches = []
+        state = {"active": "111111", "cef_shortcuts": []}
+
+        def fake_ssh(cmd, input=None, timeout=45):
+            if cmd == "python3 -":
+                script = input.replace('"/etc/machine-id"', repr(str(self.hs["etc"] / "machine-id")))
+                cef_val = {
+                    "running": True,
+                    "active_account": state["active"],
+                    "shortcuts": state["cef_shortcuts"],
+                    "running_appids": [],
+                }
+                script = script.replace("cef = _cef_probe()", f"cef = {cef_val!r}")
+                env = dict(os.environ, HOME=str(home), PATH=str(self.hs["bin"]) + os.pathsep + os.environ["PATH"])
+                return subprocess.run(
+                    [sys.executable, "-"], input=script, env=env, cwd=home,
+                    capture_output=True, text=True, check=True, timeout=timeout,
+                ).stdout
+            if cmd.startswith("steam steam://rungameid/"):
+                uri = cmd.split()[1]
+                subprocess.run([str(self.hs["bin"] / "steam"), uri], check=True)
+                dispatches.append(uri)
+                return ""
+            raise AssertionError(f"Unexpected SSH command: {cmd}")
+
+        def read_vdf_rows():
+            return json.loads(fake_ssh("python3 -", input=frame_existing._build_probe_script()))["vdf_shortcuts"]["111111"]
+
+        state["cef_shortcuts"] = read_vdf_rows()
+
+        with mock.patch.object(frame_android, "ssh", side_effect=fake_ssh), \
+             mock.patch.object(server, "ensure_master"), \
+             mock.patch.object(server, "_active_device_id", return_value="dev-a"):
+            try:
+                # 1. Capture pre-mutation scan token for Quest Media Player, External VR Game, and Lepton ADB app
+                scan1 = server.imported_action({"action": "scan"})
+                qmp_cand = next(c for c in scan1["candidates"] if c["name"] == "Quest Media Player")
+                vr_cand = next(c for c in scan1["candidates"] if c["name"] == "External VR Game")
+                adb_cand = next(c for c in scan1["candidates"] if c.get("package") == "org.adb.sideloaded")
+                qmp_id, vr_id, adb_id = qmp_cand["id"], vr_cand["id"], adb_cand["id"]
+
+                # 2. Path A (_inspect_apk_dir): add app.apk (original pkg) alongside player.apk (different pkg)
+                (qmp_dir / "app.apk").write_bytes(orig_qmp_apk)
+                (qmp_dir / "player.apk").write_bytes(make_test_apk("org.different.player"))
+
+                probe_qmp = frame_existing.probe_frame()
+                qmp_hint = next(
+                    v["script_hint"] for v in probe_qmp["shortcut_checks"].values()
+                    if v.get("resolved", "").endswith("run-lepton.sh")
+                )
+                self.assertEqual(qmp_hint["apk_count"], 2)
+                self.assertIsNone(qmp_hint["apk"])
+
+                # Stale scan token must refuse import; fresh scan skips as ambiguous
+                stale_qmp = server.imported_action({"action": "import", "scan_token": scan1["scan_token"], "ids": [qmp_id]})
+                self.assertEqual(stale_qmp["imported"], [])
+                scan_qmp_amb = server.imported_action({"action": "scan"})
+                self.assertFalse(any(c["id"] == qmp_id for c in scan_qmp_amb["candidates"]))
+                self.assertTrue(any(
+                    s["name"] == "Quest Media Player" and s["status"] == "ambiguous"
+                    for s in scan_qmp_amb["skipped"]
+                ))
+
+                # Restore single player.apk -> import cleanly, positive Open works
+                (qmp_dir / "app.apk").unlink()
+                (qmp_dir / "player.apk").write_bytes(orig_qmp_apk)
+                scan_ok = server.imported_action({"action": "scan"})
+                imp = server.imported_action({
+                    "action": "import",
+                    "scan_token": scan_ok["scan_token"],
+                    "ids": [qmp_id, vr_id, adb_id],
+                })
+                self.assertEqual(len(imp["imported"]), 3)
+                server.imported_action({"action": "launch", "id": qmp_id})
+                server.imported_action({"action": "launch", "id": vr_id})
+                self.assertEqual(len(dispatches), 2)
+
+                # Re-introduce app.apk + player.apk on saved Quest Media Player -> ambiguous, 409, 0 RPC
+                (qmp_dir / "app.apk").write_bytes(orig_qmp_apk)
+                (qmp_dir / "player.apk").write_bytes(make_test_apk("org.different.player"))
+                frame_existing.clear_scans()
+                qmp_item = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == qmp_id)
+                self.assertEqual(qmp_item["status"], "ambiguous")
+                self.assertFalse(qmp_item["launch_supported"])
+                dispatches.clear()
+                with self.assertRaises(server.Failure) as ctx_qmp:
+                    server.imported_action({"action": "launch", "id": qmp_id})
+                self.assertEqual(ctx_qmp.exception.status, 409)
+                self.assertEqual(dispatches, [])
+
+                # Symlinked second APK alongside app.apk -> still apk_count=2, ambiguous, 409, 0 RPC
+                (qmp_dir / "player.apk").unlink()
+                os.symlink(str(vr_dir / "app.apk"), str(qmp_dir / "player.apk"))
+                qmp_sym = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == qmp_id)
+                self.assertEqual(qmp_sym["status"], "ambiguous")
+                self.assertFalse(qmp_sym["launch_supported"])
+                with self.assertRaises(server.Failure) as ctx_qsym:
+                    server.imported_action({"action": "launch", "id": qmp_id})
+                self.assertEqual(ctx_qsym.exception.status, 409)
+                self.assertEqual(dispatches, [])
+
+                # Restore single player.apk -> positive recovery works cleanly
+                (qmp_dir / "player.apk").unlink()
+                (qmp_dir / "app.apk").unlink()
+                (qmp_dir / "player.apk").write_bytes(orig_qmp_apk)
+                qmp_rec = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == qmp_id)
+                self.assertEqual(qmp_rec["status"], "ready")
+                self.assertTrue(qmp_rec["launch_supported"])
+                server.imported_action({"action": "launch", "id": qmp_id})
+                self.assertEqual(len(dispatches), 1)
+
+                # 3. Path B (_scan_android_dirs): add second APK alongside app.apk in ~/Applications/Android/org.external.vrgame
+                (vr_dir / "second.apk").write_bytes(make_test_apk("org.different.game"))
+                probe_vr = frame_existing.probe_frame()
+                u_vr = next(u for u in probe_vr["unmanaged_android"] if u["folder"] == "org.external.vrgame")
+                self.assertEqual(u_vr["apk_count"], 2)
+                self.assertIsNone(u_vr["apk"])
+
+                # Saved External VR Game becomes ambiguous, 409, 0 RPC
+                vr_item = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == vr_id)
+                self.assertEqual(vr_item["status"], "ambiguous")
+                self.assertFalse(vr_item["launch_supported"])
+                dispatches.clear()
+                with self.assertRaises(server.Failure) as ctx_vr:
+                    server.imported_action({"action": "launch", "id": vr_id})
+                self.assertEqual(ctx_vr.exception.status, 409)
+                self.assertEqual(dispatches, [])
+
+                # Fresh scan skips org.external.vrgame as ambiguous & stale scan refuses import after removing ref
+                server.imported_action({"action": "remove", "id": vr_id})
+                (vr_dir / "second.apk").unlink()
+                pre_vr_multi_scan = server.imported_action({"action": "scan"})
+                self.assertTrue(any(c["id"] == vr_id for c in pre_vr_multi_scan["candidates"]))
+                (vr_dir / "second.apk").write_bytes(make_test_apk("org.different.game"))
+                scan_vr_amb = server.imported_action({"action": "scan"})
+                self.assertFalse(any(c["id"] == vr_id for c in scan_vr_amb["candidates"]))
+                self.assertTrue(any(
+                    s["status"] == "ambiguous" and "2 APK files" in s.get("reason", "")
+                    for s in scan_vr_amb["skipped"]
+                ))
+                stale_vr = server.imported_action({"action": "import", "scan_token": pre_vr_multi_scan["scan_token"], "ids": [vr_id]})
+                self.assertEqual(stale_vr["imported"], [])
+                self.assertEqual(len(stale_vr["skipped"]), 1)
+
+                # Corrupt single APK in ~/Applications/Android/org.external.vrgame fails closed at discovery too
+                (vr_dir / "second.apk").unlink()
+                (vr_dir / "app.apk").write_bytes(b"not-a-valid-apk")
+                scan_vr_bad = server.imported_action({"action": "scan"})
+                self.assertFalse(any(c.get("android_folder") == "org.external.vrgame" for c in scan_vr_bad["candidates"]))
+                self.assertTrue(any(
+                    s["status"] == "ambiguous" and "could not be verified" in s.get("reason", "")
+                    for s in scan_vr_bad["skipped"]
+                ))
+                (vr_dir / "app.apk").write_bytes(orig_vr_apk)
+
+                # 4. Path C (_scan_lepton_compat): same-package split APK succeeds; mixed-package APK fails closed
+                (compat_pkg_dir / "split_config.arm64_v8a.apk").write_bytes(make_test_apk("org.adb.sideloaded"))
+                adb_split = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == adb_id)
+                self.assertEqual(adb_split["status"], "reference_only")
+
+                (compat_pkg_dir / "extra.apk").write_bytes(make_test_apk("org.other.pkg"))
+                adb_mixed = next(x for x in server.imported_action({"action": "refresh"})["items"] if x["id"] == adb_id)
+                self.assertEqual(adb_mixed["status"], "missing")
+                (compat_pkg_dir / "extra.apk").unlink()
+                (compat_pkg_dir / "split_config.arm64_v8a.apk").unlink()
+
+                # Clean reference-only removal
+                for iid in (qmp_id, adb_id):
+                    server.imported_action({"action": "remove", "id": iid})
+                self.assertEqual(server.imported_action({"action": "refresh"})["items"], [])
+            finally:
+                self.hs["acct1_vdf"].write_bytes(orig_vdf)
+                for p in (qmp_dir / "app.apk", qmp_dir / "player.apk"):
+                    if p.is_symlink() or p.exists():
+                        p.unlink()
+                (qmp_dir / "player.apk").write_bytes(orig_qmp_apk)
+                if (vr_dir / "second.apk").exists() or (vr_dir / "second.apk").is_symlink():
+                    (vr_dir / "second.apk").unlink()
+                (vr_dir / "app.apk").write_bytes(orig_vr_apk)
+                for fn in ("split_config.arm64_v8a.apk", "extra.apk"):
+                    ep = compat_pkg_dir / fn
+                    if ep.exists() or ep.is_symlink():
+                        ep.unlink()
+            self.assertEqual(snapshot_tree(home), initial_tree)
+
 
 class CrossPlatformAccountTargetAndPackagingTests(unittest.TestCase):
     """Cross-platform safety, account/target isolation, and multi-platform packaging checks."""
@@ -1907,6 +2312,33 @@ class CrossPlatformAccountTargetAndPackagingTests(unittest.TestCase):
             # Switching between named device and None must reject the scan token
             with self.assertRaises(frame_existing.ConflictError):
                 frame_existing.import_selected(scan_res["scan_token"], [keep_id], device_id=None)
+
+    def test_launcher_target_normalization_and_same_probe_target_fail_closed(self):
+        norm = frame_existing._normalize_launcher({
+            "method": "steam_shortcut",
+            "appid": 3200000102,
+            "steam_account": "111111",
+            "target": '"~/Applications/Android/org.external.vrgame/./launch.sh"',
+        })
+        self.assertEqual(norm["target"], "~/Applications/Android/org.external.vrgame/launch.sh")
+
+        # Control chars or non-path values are dropped from target
+        bad_norm = frame_existing._normalize_launcher({
+            "method": "steam_shortcut",
+            "appid": 3200000102,
+            "target": "/home/deck/bad\npath",
+        })
+        self.assertNotIn("target", bad_norm)
+
+        # _same_probe_target fails closed when live check has no resolved/display path or tilde cannot be resolved
+        self.assertFalse(frame_existing._same_probe_target("~/Apps/a.sh", {}))
+        self.assertFalse(frame_existing._same_probe_target("~/Apps/a.sh", {"resolved": "/home/deck/Apps/a.sh"}))
+        self.assertTrue(frame_existing._same_probe_target(
+            "~/Apps/a.sh", {"resolved": "/home/deck/Apps/a.sh"}, home="/home/deck",
+        ))
+        self.assertFalse(frame_existing._same_probe_target(
+            "~/Apps/a.sh", {"resolved": "/home/deck/Apps/b.sh"}, home="/home/deck",
+        ))
 
 
 class ServerImportedEndpointGuardTests(unittest.TestCase):
