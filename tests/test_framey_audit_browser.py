@@ -1,6 +1,7 @@
 """The local frontend audit still renders receipt-bound Framey panels."""
 import sandbox  # noqa: F401
 import base64
+import contextlib
 import hashlib
 import importlib.util
 import io
@@ -17,6 +18,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import zipfile
 
 
@@ -652,6 +654,129 @@ vm.runInNewContext(fs.readFileSync(0,'utf8'),context);
 
     @unittest.skipUnless(shutil.which('node'), 'Node is needed for the mock fetch check')
     def test_speed_test_replay_cleans_up_inherited_descriptors_after_exit(self):
+        def wait_threads_gone(before, timeout=2.0):
+            deadline = time.monotonic() + timeout
+            while True:
+                leaked = [t for t in threading.enumerate() if t not in before and t.is_alive()]
+                if not leaked or time.monotonic() >= deadline:
+                    return leaked
+                time.sleep(0.02)
+
+        if os.name == 'nt':
+            # On Windows, Node stdio inheritance does not reliably keep an
+            # anonymous pipe open across exit, and we must not send arbitrary
+            # PID signals. Retain an extra writer on the real stdout pipe owned
+            # by this fixture so drained output succeeds and held output times
+            # out deterministically until the fixture releases the writer.
+            @contextlib.contextmanager
+            def stdout_pipe_fixture(*, hold_writer):
+                read_fd, write_fd = os.pipe()
+                real_popen = subprocess.Popen
+
+                def wrapped_popen(*args, **kwargs):
+                    nonlocal read_fd, write_fd
+                    if read_fd is None or kwargs.get('stdout') is not subprocess.PIPE:
+                        return real_popen(*args, **kwargs)
+                    kwargs = dict(kwargs)
+                    kwargs['stdout'] = write_fd
+                    proc = real_popen(*args, **kwargs)
+                    try:
+                        proc.stdout = io.open(
+                            read_fd,
+                            'r',
+                            encoding=kwargs.get('encoding'),
+                            errors=kwargs.get('errors'),
+                        )
+                        read_fd = None
+                    except BaseException:
+                        proc.kill()
+                        proc.wait()
+                        for stream in (proc.stdin, proc.stderr):
+                            if stream is not None:
+                                stream.close()
+                        raise
+                    if not hold_writer:
+                        os.close(write_fd)
+                        write_fd = None
+                    return proc
+
+                def release_writer():
+                    nonlocal write_fd
+                    if write_fd is not None:
+                        os.close(write_fd)
+                        write_fd = None
+
+                try:
+                    with mock.patch.object(subprocess, 'Popen', side_effect=wrapped_popen):
+                        yield release_writer
+                finally:
+                    if read_fd is not None:
+                        os.close(read_fd)
+                    release_writer()
+
+            probe_script = (
+                "const fs = require('node:fs');\n"
+                "fs.writeSync(1, 'stdout-probe\\n');\n"
+                "fs.writeSync(2, `${performance.now().toFixed(1)}ms Response initialized\\n`);\n"
+                "process.exit(0);\n"
+            )
+
+            # Control: when the extra writer is closed after spawn, real Node
+            # stdout drains cleanly and the helper succeeds without leaks.
+            before_threads = set(threading.enumerate())
+            with stdout_pipe_fixture(hold_writer=False):
+                drained = self._run_staged_node(
+                    probe_script,
+                    None,
+                    startup_timeout=SPEED_TEST_STARTUP_TIMEOUT,
+                    execution_timeout=SPEED_TEST_EXECUTION_TIMEOUT,
+                    teardown_timeout=2.0,
+                )
+            self.assertEqual(drained.returncode, 0, drained.stderr)
+            self.assertEqual(drained.stdout, 'stdout-probe\n')
+            self.assertIn('Response initialized', drained.stderr)
+            self.assertEqual(wait_threads_gone(before_threads, 2.0), [])
+
+            # Held writer: while the fixture retains the extra writer on Node's
+            # real stdout pipe, the helper must fail within teardown_timeout
+            # without blocking on stream.close(); releasing the writer must then
+            # let the reader thread exit cleanly.
+            before_threads = set(threading.enumerate())
+            with stdout_pipe_fixture(hold_writer=True) as release_writer:
+                started = time.monotonic()
+                with self.assertRaises(AssertionError) as failure:
+                    self._run_staged_node(
+                        probe_script,
+                        None,
+                        startup_timeout=SPEED_TEST_STARTUP_TIMEOUT,
+                        execution_timeout=SPEED_TEST_EXECUTION_TIMEOUT,
+                        teardown_timeout=0.3,
+                    )
+                elapsed = time.monotonic() - started
+                message = str(failure.exception)
+                self.assertIn(
+                    'Speed Test fixture pipes did not close within 0.3s after exit',
+                    message,
+                )
+                self.assertIn('rc=0', message)
+                self.assertIn('reaped=True', message)
+                self.assertIn('pipes_drained=False', message)
+                stdout_part = message.split('stdout=', 1)[1].split('; stages=', 1)[0]
+                self.assertIn('stdout-probe', stdout_part)
+                self.assertIn('Response initialized', message.split('stages=', 1)[1])
+                teardown_match = re.search(r'teardown=(\d+\.\d+)s', message)
+                self.assertIsNotNone(teardown_match, message)
+                self.assertGreaterEqual(float(teardown_match.group(1)), 0.2)
+                self.assertLess(float(teardown_match.group(1)), 2.0)
+                self.assertLess(elapsed, SPEED_TEST_EXECUTION_TIMEOUT)
+                self.assertTrue(
+                    any(t not in before_threads and t.is_alive() for t in threading.enumerate()),
+                    'expected stdout reader thread to stay alive while extra writer is held',
+                )
+                release_writer()
+            self.assertEqual(wait_threads_gone(before_threads, 2.0), [])
+            return
+
         def read_pids(path):
             if not path.exists():
                 return []
@@ -675,181 +800,170 @@ vm.runInNewContext(fs.readFileSync(0,'utf8'),context);
 
         def kill_and_wait(pid):
             try:
-                os.kill(pid, signal.SIGKILL if os.name != 'nt' else signal.SIGTERM)
+                os.kill(pid, signal.SIGKILL)
             except OSError:
                 pass
-            if os.name != 'nt':
-                wait_dead(pid)
-
-        def wait_threads_gone(before, timeout=2.0):
-            deadline = time.monotonic() + timeout
-            while True:
-                leaked = [t for t in threading.enumerate() if t not in before and t.is_alive()]
-                if not leaked or time.monotonic() >= deadline:
-                    return leaked
-                time.sleep(0.02)
+            wait_dead(pid)
 
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
-            if os.name != 'nt':
-                can_clean_group = self._supports_nonreaping_exit_wait()
-                if sys.platform == 'darwin' and hasattr(select, 'kqueue'):
-                    self.assertTrue(can_clean_group)
-                if sys.platform.startswith('linux') and hasattr(os, 'waitid'):
-                    self.assertTrue(can_clean_group)
+            can_clean_group = self._supports_nonreaping_exit_wait()
+            if sys.platform == 'darwin' and hasattr(select, 'kqueue'):
+                self.assertTrue(can_clean_group)
+            if sys.platform.startswith('linux') and hasattr(os, 'waitid'):
+                self.assertTrue(can_clean_group)
 
-                # 1. Normal leader exit with a same-group child holding stdout open:
-                #    platforms with non-reaping waits must terminate the owned group
-                #    before fixture teardown; platforms without must fail within the
-                #    bounded teardown timeout without signaling after leader reaping.
-                marker = tmp / 'same-group-stdout.pid'
-                preload = tmp / 'spawn-same-group.js'
-                preload.write_text(
-                    "const {spawn} = require('node:child_process');\n"
-                    "const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 30000)'], "
-                    "{stdio: ['ignore', 'inherit', 'ignore']});\n"
-                    f"require('node:fs').writeFileSync({json.dumps(str(marker))}, "
-                    "`${process.pid} ${child.pid}`);\n"
-                    "child.unref();\n",
-                    encoding='utf-8',
-                )
-                before_threads = set(threading.enumerate())
-                child_dead = False
-                try:
-                    started = time.monotonic()
-                    if can_clean_group:
-                        result = self._run_staged_node(
+            # 1. Normal leader exit with a same-group child holding stdout open:
+            #    platforms with non-reaping waits must terminate the owned group
+            #    before fixture teardown; platforms without must fail within the
+            #    bounded teardown timeout without signaling after leader reaping.
+            marker = tmp / 'same-group-stdout.pid'
+            preload = tmp / 'spawn-same-group.js'
+            preload.write_text(
+                "const {spawn} = require('node:child_process');\n"
+                "const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 30000)'], "
+                "{stdio: ['ignore', 'inherit', 'ignore']});\n"
+                f"require('node:fs').writeFileSync({json.dumps(str(marker))}, "
+                "`${process.pid} ${child.pid}`);\n"
+                "child.unref();\n",
+                encoding='utf-8',
+            )
+            before_threads = set(threading.enumerate())
+            child_dead = False
+            try:
+                started = time.monotonic()
+                if can_clean_group:
+                    result = self._run_staged_node(
+                        SPEED_TEST_REPLAY_SCRIPT,
+                        audit.SPEED_TEST_FETCH,
+                        startup_timeout=SPEED_TEST_STARTUP_TIMEOUT,
+                        execution_timeout=SPEED_TEST_EXECUTION_TIMEOUT,
+                        teardown_timeout=2.0,
+                        node_args=('-r', str(preload)),
+                    )
+                    elapsed = time.monotonic() - started
+                    leader_pid, child_pid = read_pids(marker)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn('all assertions passed', result.stderr)
+                    self.assertLess(elapsed, 5.0)
+                    self.assertTrue(wait_dead(leader_pid), f'leader {leader_pid} still alive')
+                    child_dead = wait_dead(child_pid)
+                    self.assertTrue(child_dead, f'same-group child {child_pid} leaked')
+                    self.assertEqual(wait_threads_gone(before_threads, 0.5), [])
+                else:
+                    with self.assertRaises(AssertionError) as failure:
+                        self._run_staged_node(
                             SPEED_TEST_REPLAY_SCRIPT,
                             audit.SPEED_TEST_FETCH,
                             startup_timeout=SPEED_TEST_STARTUP_TIMEOUT,
                             execution_timeout=SPEED_TEST_EXECUTION_TIMEOUT,
-                            teardown_timeout=2.0,
+                            teardown_timeout=0.3,
                             node_args=('-r', str(preload)),
                         )
-                        elapsed = time.monotonic() - started
-                        leader_pid, child_pid = read_pids(marker)
-                        self.assertEqual(result.returncode, 0, result.stderr)
-                        self.assertIn('all assertions passed', result.stderr)
-                        self.assertLess(elapsed, 5.0)
-                        self.assertTrue(wait_dead(leader_pid), f'leader {leader_pid} still alive')
-                        child_dead = wait_dead(child_pid)
-                        self.assertTrue(child_dead, f'same-group child {child_pid} leaked')
-                        self.assertEqual(wait_threads_gone(before_threads, 0.5), [])
-                    else:
-                        with self.assertRaises(AssertionError) as failure:
-                            self._run_staged_node(
-                                SPEED_TEST_REPLAY_SCRIPT,
-                                audit.SPEED_TEST_FETCH,
-                                startup_timeout=SPEED_TEST_STARTUP_TIMEOUT,
-                                execution_timeout=SPEED_TEST_EXECUTION_TIMEOUT,
-                                teardown_timeout=0.3,
-                                node_args=('-r', str(preload)),
-                            )
-                        elapsed = time.monotonic() - started
-                        leader_pid, child_pid = read_pids(marker)
-                        message = str(failure.exception)
-                        self.assertIn(
-                            'Speed Test fixture pipes did not close within 0.3s after exit',
-                            message,
-                        )
-                        self.assertIn('rc=0', message)
-                        self.assertIn('reaped=True', message)
-                        self.assertIn('pipes_drained=False', message)
-                        self.assertIn('all assertions passed', message.split('stages=', 1)[1])
-                        self.assertLess(elapsed, 5.0)
-                        self.assertTrue(wait_dead(leader_pid), f'leader {leader_pid} still alive')
-                        os.kill(child_pid, 0)
-                finally:
-                    if not child_dead:
-                        for pid in read_pids(marker)[1:]:
-                            kill_and_wait(pid)
-                if not can_clean_group:
-                    self.assertTrue(wait_dead(child_pid), f'same-group child {child_pid} leaked')
-                    self.assertEqual(wait_threads_gone(before_threads, 2.0), [])
+                    elapsed = time.monotonic() - started
+                    leader_pid, child_pid = read_pids(marker)
+                    message = str(failure.exception)
+                    self.assertIn(
+                        'Speed Test fixture pipes did not close within 0.3s after exit',
+                        message,
+                    )
+                    self.assertIn('rc=0', message)
+                    self.assertIn('reaped=True', message)
+                    self.assertIn('pipes_drained=False', message)
+                    self.assertIn('all assertions passed', message.split('stages=', 1)[1])
+                    self.assertLess(elapsed, 5.0)
+                    self.assertTrue(wait_dead(leader_pid), f'leader {leader_pid} still alive')
+                    os.kill(child_pid, 0)
+            finally:
+                if not child_dead:
+                    for pid in read_pids(marker)[1:]:
+                        kill_and_wait(pid)
+            if not can_clean_group:
+                self.assertTrue(wait_dead(child_pid), f'same-group child {child_pid} leaked')
+                self.assertEqual(wait_threads_gone(before_threads, 2.0), [])
 
-                # 2. Startup failure before ready_stage with a same-group child holding stderr:
-                #    must not stall on startup_timeout; cleans up owned group when non-reaping
-                #    waits are available, otherwise fails within teardown_timeout.
-                stderr_marker = tmp / 'same-group-stderr.pid'
-                startup_script = (
-                    "const {spawn} = require('node:child_process');\n"
-                    "const fs = require('node:fs');\n"
-                    "const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 30000)'], "
-                    "{stdio: ['ignore', 'ignore', 'inherit']});\n"
-                    f"fs.writeFileSync({json.dumps(str(stderr_marker))}, String(child.pid));\n"
-                    "child.unref();\n"
-                    "fs.writeSync(2, `${performance.now().toFixed(1)}ms node started\\n`);\n"
-                    "throw new Error('startup boom');\n"
-                )
-                before_threads = set(threading.enumerate())
-                stderr_child_dead = False
-                try:
-                    started = time.monotonic()
-                    if can_clean_group:
-                        startup_fail = self._run_staged_node(
+            # 2. Startup failure before ready_stage with a same-group child holding stderr:
+            #    must not stall on startup_timeout; cleans up owned group when non-reaping
+            #    waits are available, otherwise fails within teardown_timeout.
+            stderr_marker = tmp / 'same-group-stderr.pid'
+            startup_script = (
+                "const {spawn} = require('node:child_process');\n"
+                "const fs = require('node:fs');\n"
+                "const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 30000)'], "
+                "{stdio: ['ignore', 'ignore', 'inherit']});\n"
+                f"fs.writeFileSync({json.dumps(str(stderr_marker))}, String(child.pid));\n"
+                "child.unref();\n"
+                "fs.writeSync(2, `${performance.now().toFixed(1)}ms node started\\n`);\n"
+                "throw new Error('startup boom');\n"
+            )
+            before_threads = set(threading.enumerate())
+            stderr_child_dead = False
+            try:
+                started = time.monotonic()
+                if can_clean_group:
+                    startup_fail = self._run_staged_node(
+                        startup_script,
+                        None,
+                        startup_timeout=15.0,
+                        execution_timeout=10.0,
+                        teardown_timeout=2.0,
+                    )
+                    elapsed = time.monotonic() - started
+                    (stderr_child_pid,) = read_pids(stderr_marker)
+                    self.assertNotEqual(startup_fail.returncode, 0)
+                    self.assertIn('startup boom', startup_fail.stderr)
+                    self.assertIn('node started', startup_fail.stderr)
+                    self.assertLess(elapsed, 5.0)
+                    stderr_child_dead = wait_dead(stderr_child_pid)
+                    self.assertTrue(
+                        stderr_child_dead,
+                        f'startup same-group child {stderr_child_pid} leaked',
+                    )
+                    self.assertEqual(wait_threads_gone(before_threads, 0.5), [])
+                else:
+                    with self.assertRaises(AssertionError) as failure:
+                        self._run_staged_node(
                             startup_script,
                             None,
                             startup_timeout=15.0,
                             execution_timeout=10.0,
-                            teardown_timeout=2.0,
+                            teardown_timeout=0.3,
                         )
-                        elapsed = time.monotonic() - started
-                        (stderr_child_pid,) = read_pids(stderr_marker)
-                        self.assertNotEqual(startup_fail.returncode, 0)
-                        self.assertIn('startup boom', startup_fail.stderr)
-                        self.assertIn('node started', startup_fail.stderr)
-                        self.assertLess(elapsed, 5.0)
-                        stderr_child_dead = wait_dead(stderr_child_pid)
-                        self.assertTrue(
-                            stderr_child_dead,
-                            f'startup same-group child {stderr_child_pid} leaked',
-                        )
-                        self.assertEqual(wait_threads_gone(before_threads, 0.5), [])
-                    else:
-                        with self.assertRaises(AssertionError) as failure:
-                            self._run_staged_node(
-                                startup_script,
-                                None,
-                                startup_timeout=15.0,
-                                execution_timeout=10.0,
-                                teardown_timeout=0.3,
-                            )
-                        elapsed = time.monotonic() - started
-                        (stderr_child_pid,) = read_pids(stderr_marker)
-                        message = str(failure.exception)
-                        self.assertIn(
-                            'Speed Test fixture pipes did not close within 0.3s after startup exit',
-                            message,
-                        )
-                        self.assertRegex(message, r'rc=(?!0\b)-?\d+')
-                        self.assertIn('reaped=True', message)
-                        self.assertIn('pipes_drained=False', message)
-                        stages_part = message.split('stages=', 1)[1]
-                        self.assertIn('startup boom', stages_part)
-                        self.assertIn('node started', stages_part)
-                        self.assertLess(elapsed, 5.0)
-                        os.kill(stderr_child_pid, 0)
-                finally:
-                    if not stderr_child_dead:
-                        for pid in read_pids(stderr_marker):
-                            kill_and_wait(pid)
-                if not can_clean_group:
-                    self.assertTrue(
-                        wait_dead(stderr_child_pid),
-                        f'startup same-group child {stderr_child_pid} leaked',
+                    elapsed = time.monotonic() - started
+                    (stderr_child_pid,) = read_pids(stderr_marker)
+                    message = str(failure.exception)
+                    self.assertIn(
+                        'Speed Test fixture pipes did not close within 0.3s after startup exit',
+                        message,
                     )
-                    self.assertEqual(wait_threads_gone(before_threads, 2.0), [])
+                    self.assertRegex(message, r'rc=(?!0\b)-?\d+')
+                    self.assertIn('reaped=True', message)
+                    self.assertIn('pipes_drained=False', message)
+                    stages_part = message.split('stages=', 1)[1]
+                    self.assertIn('startup boom', stages_part)
+                    self.assertIn('node started', stages_part)
+                    self.assertLess(elapsed, 5.0)
+                    os.kill(stderr_child_pid, 0)
+            finally:
+                if not stderr_child_dead:
+                    for pid in read_pids(stderr_marker):
+                        kill_and_wait(pid)
+            if not can_clean_group:
+                self.assertTrue(
+                    wait_dead(stderr_child_pid),
+                    f'startup same-group child {stderr_child_pid} leaked',
+                )
+                self.assertEqual(wait_threads_gone(before_threads, 2.0), [])
 
-            # 3. Unowned/detached child holding stdout (or Windows child without killpg):
+            # 3. Unowned/detached child holding stdout:
             #    must fail within teardown_timeout without blocking on stream.close(),
-            #    and on POSIX must never signal the unrelated process group.
+            #    and must never signal the unrelated process group.
             detached_marker = tmp / 'detached-stdout.pid'
-            detached_flag = 'true' if os.name != 'nt' else 'false'
             detached_script = (
                 "const {spawn} = require('node:child_process');\n"
                 "const fs = require('node:fs');\n"
                 "const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 15000)'], "
-                f"{{stdio: ['ignore', 'inherit', 'ignore'], detached: {detached_flag}}});\n"
+                "{stdio: ['ignore', 'inherit', 'ignore'], detached: true});\n"
                 f"fs.writeFileSync({json.dumps(str(detached_marker))}, String(child.pid));\n"
                 "child.unref();\n"
                 "fs.writeSync(2, `${performance.now().toFixed(1)}ms Response initialized\\n`);\n"
@@ -878,9 +992,8 @@ vm.runInNewContext(fs.readFileSync(0,'utf8'),context);
                 self.assertIn('pipes_drained=False', message)
                 self.assertIn('Response initialized', message.split('stages=', 1)[1])
                 self.assertLess(elapsed, 5.0)
-                if os.name != 'nt':
-                    # Detached child belongs to a different process group and must be untouched.
-                    os.kill(detached_pid, 0)
+                # Detached child belongs to a different process group and must be untouched.
+                os.kill(detached_pid, 0)
             finally:
                 for pid in read_pids(detached_marker):
                     kill_and_wait(pid)
