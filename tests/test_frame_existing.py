@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import selectors
 import shutil
 import signal
 import socket
@@ -3181,6 +3182,123 @@ def _free_port():
         return s.getsockname()[1]
 
 
+class _LoopbackTcpListener:
+    """Deterministic loopback TCP accept-and-close listener for mock SSH ports.
+
+    Uses a non-blocking listening socket paired with a socketpair wakeup
+    channel in selectors so close() always unblocks the accept loop, joins the
+    thread with a bounded timeout, and closes every descriptor even on Linux
+    where closing a listening socket from another thread does not wake accept().
+    """
+
+    def __init__(self, *, backlog=16, join_timeout=3.0):
+        self._join_timeout = join_timeout
+        self._stop = threading.Event()
+        self._sock = None
+        self._wake_r = None
+        self._wake_w = None
+        self._thread = None
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("127.0.0.1", 0))
+            sock.listen(backlog)
+            sock.setblocking(False)
+            self._sock = sock
+            self.port = sock.getsockname()[1]
+
+            wake_r, wake_w = socket.socketpair()
+            wake_r.setblocking(False)
+            wake_w.setblocking(False)
+            self._wake_r = wake_r
+            self._wake_w = wake_w
+
+            self._thread = threading.Thread(
+                target=self._accept_loop,
+                name=f"mock-ssh-listener-{self.port}",
+                daemon=True,
+            )
+            self._thread.start()
+        except BaseException:
+            self._close_sockets()
+            raise
+
+    @property
+    def thread(self):
+        return self._thread
+
+    @property
+    def sock(self):
+        return self._sock
+
+    def _accept_loop(self):
+        sel = selectors.DefaultSelector()
+        try:
+            sel.register(self._sock, selectors.EVENT_READ)
+            sel.register(self._wake_r, selectors.EVENT_READ)
+            while not self._stop.is_set():
+                events = sel.select()
+                if self._stop.is_set():
+                    break
+                for key, _ in events:
+                    if key.fileobj is self._wake_r:
+                        try:
+                            self._wake_r.recv(1024)
+                        except OSError:
+                            pass
+                        continue
+                    while not self._stop.is_set():
+                        try:
+                            conn, _ = self._sock.accept()
+                        except BlockingIOError:
+                            break
+                        except ConnectionAbortedError:
+                            continue
+                        except OSError:
+                            return
+                        try:
+                            conn.close()
+                        except OSError:
+                            pass
+        except OSError:
+            pass
+        finally:
+            sel.close()
+
+    def _close_sockets(self):
+        for s in (self._sock, self._wake_r, self._wake_w):
+            if s is not None:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+
+    def close(self, timeout=None):
+        if timeout is None:
+            timeout = self._join_timeout
+        self._stop.set()
+        if self._wake_w is not None:
+            try:
+                self._wake_w.send(b"\x01")
+            except OSError:
+                pass
+        try:
+            if self._thread is not None and self._thread.is_alive():
+                self._thread.join(timeout=timeout)
+        finally:
+            self._close_sockets()
+        if self._thread is not None and self._thread.is_alive():
+            raise RuntimeError(
+                f"Mock TCP listener thread {self._thread.name} did not exit within {timeout}s"
+            )
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
+
+
 def _ws_server_frame(opcode, payload=b"", *, fin=True):
     b0 = (0x80 if fin else 0x00) | (opcode & 0x0F)
     n = len(payload)
@@ -3239,24 +3357,81 @@ class CdpPageTests(unittest.TestCase):
     )
 
     def _start_peer(self, handler, *, rcvbuf=None):
-        srv = socket.socket()
-        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        if rcvbuf is not None:
-            try:
-                srv.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
-            except OSError:
-                pass
-        srv.bind(("127.0.0.1", 0))
-        srv.listen(4)
-        port = srv.getsockname()[1]
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        wake_r = None
+        wake_w = None
+        try:
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if rcvbuf is not None:
+                try:
+                    srv.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+                except OSError:
+                    pass
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(4)
+            srv.setblocking(False)
+            port = srv.getsockname()[1]
+            wake_r, wake_w = socket.socketpair()
+            wake_r.setblocking(False)
+            wake_w.setblocking(False)
+        except BaseException:
+            for s in (srv, wake_r, wake_w):
+                if s is not None:
+                    try:
+                        s.close()
+                    except OSError:
+                        pass
+            raise
+
         stop = threading.Event()
         peer_errors = []
+        conn_lock = threading.Lock()
+        active_conn = [None]
 
         def _serve():
-            srv.settimeout(12.0)
+            conn = None
+            sel = selectors.DefaultSelector()
             try:
-                conn, _ = srv.accept()
+                sel.register(srv, selectors.EVENT_READ)
+                sel.register(wake_r, selectors.EVENT_READ)
+                deadline = time.monotonic() + 12.0
+                while not stop.is_set() and conn is None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return
+                    events = sel.select(timeout=remaining)
+                    if not events or stop.is_set():
+                        return
+                    for key, _ in events:
+                        if key.fileobj is wake_r:
+                            try:
+                                wake_r.recv(1024)
+                            except OSError:
+                                pass
+                            return
+                        try:
+                            accepted, _ = srv.accept()
+                        except (BlockingIOError, ConnectionAbortedError):
+                            continue
+                        except OSError:
+                            return
+                        accepted.setblocking(True)
+                        with conn_lock:
+                            if stop.is_set():
+                                try:
+                                    accepted.close()
+                                except OSError:
+                                    pass
+                                return
+                            active_conn[0] = accepted
+                        conn = accepted
+                        break
             except OSError:
+                return
+            finally:
+                sel.close()
+
+            if conn is None:
                 return
             try:
                 if rcvbuf is not None:
@@ -3270,21 +3445,46 @@ class CdpPageTests(unittest.TestCase):
             except BaseException as exc:
                 peer_errors.append(exc)
             finally:
+                with conn_lock:
+                    active_conn[0] = None
                 try:
                     conn.close()
                 except OSError:
                     pass
 
-        thread = threading.Thread(target=_serve, daemon=True)
+        thread = threading.Thread(target=_serve, name=f"cdp-peer-{port}", daemon=True)
         thread.start()
 
         def _cleanup():
             stop.set()
             try:
-                srv.close()
+                wake_w.send(b"\x01")
             except OSError:
                 pass
-            thread.join(timeout=3.0)
+            with conn_lock:
+                c = active_conn[0]
+            if c is not None:
+                try:
+                    c.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            try:
+                thread.join(timeout=3.0)
+            finally:
+                for s in (srv, wake_r, wake_w):
+                    try:
+                        s.close()
+                    except OSError:
+                        pass
+                with conn_lock:
+                    c = active_conn[0]
+                    active_conn[0] = None
+                if c is not None:
+                    try:
+                        c.close()
+                    except OSError:
+                        pass
+            self.assertFalse(thread.is_alive(), f"CDP peer thread {thread.name} did not exit")
 
         self.addCleanup(_cleanup)
         return f"ws://127.0.0.1:{port}/devtools/page/test", stop, peer_errors, thread
@@ -3629,10 +3829,69 @@ print(json.dumps(out))
         self.assertEqual([r[2]["method"] for r in received], ["Page.enable", "Runtime.evaluate", "Page.reload"])
         self.assertTrue(all(r[0] == 0x1 and r[1] for r in received))
 
+    def test_peer_cleanup_exits_promptly_on_early_failure_without_client(self):
+        t0 = time.monotonic()
+        _, _, _, peer_thread = self._start_peer(lambda conn, stop: stop.wait(10.0))
+        self.assertTrue(peer_thread.is_alive())
+        self.doCleanups()
+        self.assertFalse(peer_thread.is_alive())
+        self.assertLess(time.monotonic() - t0, 1.0)
+
+
+class LoopbackTcpListenerTests(unittest.TestCase):
+    """Deterministic lifecycle regressions for _LoopbackTcpListener."""
+
+    def test_normal_accept_and_close_leaves_no_thread_or_open_socket(self):
+        before = {t.ident for t in threading.enumerate()}
+        with _LoopbackTcpListener() as listener:
+            self.assertTrue(listener.thread.is_alive())
+            port = listener.port
+            for _ in range(2):
+                with socket.create_connection(("127.0.0.1", port), timeout=2.0) as client:
+                    client.settimeout(2.0)
+                    self.assertEqual(client.recv(16), b"")
+        self.assertFalse(listener.thread.is_alive())
+        self.assertEqual(listener.sock.fileno(), -1)
+        # Idempotent second close must be a safe no-op.
+        listener.close()
+        with self.assertRaises(OSError):
+            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                pass
+        after = {t.ident for t in threading.enumerate()}
+        self.assertEqual(after - before, set())
+
+    def test_early_failure_before_any_connection_stops_and_joins_listeners(self):
+        before = {t.ident for t in threading.enumerate()}
+        t0 = time.monotonic()
+        listeners = []
+        with self.assertRaisesRegex(RuntimeError, "early boom"):
+            with _LoopbackTcpListener() as first, _LoopbackTcpListener() as second:
+                listeners.extend((first, second))
+                raise RuntimeError("early boom")
+        elapsed = time.monotonic() - t0
+        self.assertEqual(len(listeners), 2)
+        for listener in listeners:
+            self.assertFalse(listener.thread.is_alive())
+            self.assertEqual(listener.sock.fileno(), -1)
+        self.assertLess(elapsed, 1.0)
+        after = {t.ident for t in threading.enumerate()}
+        self.assertEqual(after - before, set())
+
 
 @unittest.skipUnless(sys.platform.startswith("linux") and BROWSER, "Needs Linux Chrome or Chromium")
 class RealServerAndBrowserE2ETest(unittest.TestCase):
     """Real ui/server.py + real headless Chrome + synthetic offline Frame (over fake local ssh shim)."""
+
+    def _start_mock_ssh_listener(self):
+        listener = _LoopbackTcpListener()
+
+        def _cleanup():
+            listener.close()
+            self.assertFalse(listener.thread.is_alive())
+            self.assertEqual(listener.sock.fileno(), -1)
+
+        self.addCleanup(_cleanup)
+        return listener
 
     def test_full_ui_import_cancel_reload_open_stale_and_remove_flow(self):
         proof_dir = os.environ.get("FRAME_PROOF_DIR")
@@ -3650,23 +3909,7 @@ class RealServerAndBrowserE2ETest(unittest.TestCase):
 
             # Write a managed ~/.ssh/config entry + loopback TCP listener so frame_link connects
             # cleanly in full desktop mode with X-Frame-Device active.
-            tcp_sock = socket.socket()
-            tcp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            tcp_sock.bind(("127.0.0.1", 0))
-            tcp_sock.listen(16)
-            dummy_ssh_port = tcp_sock.getsockname()[1]
-
-            def _accept_loop():
-                while True:
-                    try:
-                        conn, _ = tcp_sock.accept()
-                        conn.close()
-                    except OSError:
-                        return
-
-            import threading
-            threading.Thread(target=_accept_loop, daemon=True).start()
-            self.addCleanup(tcp_sock.close)
+            dummy_ssh_port = self._start_mock_ssh_listener().port
 
             (ssh_dir / "config").write_text(
                 "# >>> steam-frame (frame) >>>\n"
@@ -3956,29 +4199,7 @@ sys.exit(p.returncode)
             for d in (data_dir, ssh_dir, shim_dir, profile_dir):
                 d.mkdir()
 
-            import threading
-            sockets = []
-            ports = []
-            for _ in range(2):
-                sock = socket.socket()
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                sock.bind(("127.0.0.1", 0))
-                sock.listen(16)
-                sockets.append(sock)
-                ports.append(sock.getsockname()[1])
-                self.addCleanup(sock.close)
-
-                def _accept(s=sock):
-                    while True:
-                        try:
-                            conn, _ = s.accept()
-                            conn.close()
-                        except OSError:
-                            return
-
-                threading.Thread(target=_accept, daemon=True).start()
-
-            port_a, port_b = ports
+            port_a, port_b = (self._start_mock_ssh_listener().port for _ in range(2))
             (ssh_dir / "config").write_text(
                 "# >>> steam-frame (frame) >>>\n"
                 "Host frame\n"
