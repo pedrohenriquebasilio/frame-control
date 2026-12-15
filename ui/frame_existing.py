@@ -2815,6 +2815,16 @@ def analyze_probe(probe, saved_items=(), device_id=None):
     }
 
 
+_SHORTCUT_TARGET_CHANGED_DETAIL = (
+    "Steam shortcut target changed on the Frame. Restore the original target and click "
+    "Refresh status, or choose Remove reference… and run Import existing… to track the new target."
+)
+_SHORTCUT_TARGET_UNVERIFIED_DETAIL = (
+    "Steam shortcut launcher target could not be verified. Restore the original target and click "
+    "Refresh status, or choose Remove reference… and run Import existing… to replace this reference."
+)
+
+
 def _revalidate_steam_shortcut_identity(
     item, sc, check, *,
     probe_home=None,
@@ -2892,7 +2902,7 @@ def _revalidate_steam_shortcut_identity(
             return (
                 "stale",
                 "Shortcut changed",
-                "Steam shortcut target changed on the Frame; refresh or re-import before opening.",
+                _SHORTCUT_TARGET_CHANGED_DETAIL,
             )
         if len(active_flatpak_shortcuts.get(expected_fp, [])) > 1:
             return (
@@ -2949,7 +2959,7 @@ def _revalidate_steam_shortcut_identity(
                     return (
                         "stale",
                         "Shortcut changed",
-                        "Steam shortcut target changed on the Frame; refresh or re-import before opening.",
+                        _SHORTCUT_TARGET_CHANGED_DETAIL,
                     )
             else:
                 # Fail-safe legacy behavior: older records lacked launcher.target and only saved the folder.
@@ -2958,7 +2968,7 @@ def _revalidate_steam_shortcut_identity(
                     return (
                         "stale",
                         "Shortcut changed",
-                        "Steam shortcut launcher target could not be verified; refresh or re-import before opening.",
+                        _SHORTCUT_TARGET_UNVERIFIED_DETAIL,
                     )
             if script_hint and script_hint.get("apk_count", 0) > 1:
                 return (
@@ -2998,7 +3008,7 @@ def _revalidate_steam_shortcut_identity(
             return (
                 "stale",
                 "Shortcut changed",
-                "Steam shortcut target changed on the Frame; refresh or re-import before opening.",
+                _SHORTCUT_TARGET_CHANGED_DETAIL,
             )
         if script_hint:
             apk_count = script_hint.get("apk_count", 0)
@@ -3077,7 +3087,7 @@ def _revalidate_steam_shortcut_identity(
             return (
                 "stale",
                 "Shortcut changed",
-                "Steam shortcut target changed on the Frame; refresh or re-import before opening.",
+                _SHORTCUT_TARGET_CHANGED_DETAIL,
             )
         return None
 
@@ -3321,7 +3331,7 @@ def reconcile_items(saved_items, probe):
                 elif sc_check is not None and has_saved_target and not _same_probe_target(launcher.get("target"), sc_check, home=probe_home, home_aliases=home_aliases):
                     status = "stale"
                     status_label = "Shortcut changed"
-                    status_detail = "Steam shortcut target changed on the Frame; refresh or re-import before opening."
+                    status_detail = _SHORTCUT_TARGET_CHANGED_DETAIL
                 else:
                     matched_appid = active_matches[0][0]["appid"] if active_matches else saved_appid
                     if matched_appid in running_appids or saved_appid in running_appids:

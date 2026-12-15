@@ -11,24 +11,30 @@ Lepton containers stay untouched.
 
 ## Steps
 
-1. Open **Apps → Installed** and choose **Import existing…** (also available
-   from **＋ Add / Install → Import existing apps** and **Games → Installed →
-   Sideloaded → Import existing…**).
-2. Frame Control scans the connected Frame read-only and groups what it finds:
-   - **Ready to import**: selectable entries, with external Android/Lepton apps
-     and active-account Steam shortcuts pre-selected as recommended.
-   - **Already in Frame Control & skipped**: apps already managed by Frame
-     Control, already imported references, shortcuts belonging to a different
-     Steam account, entries with missing targets, and ambiguous or unsupported
-     entries, each with its reason.
+1. Open **Apps → Installed** and choose **Import existing…** (or **Import
+   existing apps** when the list is empty). It is also available from
+   **＋ Add / Install → Import existing apps** and **Games → Installed →
+   Sideloaded → Import existing…**.
+2. Frame Control scans the connected Frame read-only and shows:
+   - **Ready to import**: selectable entries, with external Android/Lepton apps,
+     active-account Steam shortcuts, and Flatpaks linked to an active-account
+     Steam shortcut pre-selected as recommended. Use **Select recommended**,
+     **Clear**, or **Rescan** as needed.
+   - **Already in Frame Control & skipped**: collapsible list of apps already
+     managed by Frame Control, already imported references, shortcuts belonging
+     to a different Steam account, entries with missing targets, and ambiguous
+     or unsupported entries, each with its reason.
 3. Choose the apps you want and click **Import selected** (or **Cancel** to
    make no changes).
 4. Imported apps appear in **Apps → Installed** with an **Imported** label and
-   persist across reloads. Filter by **Imported** or search by name/package.
-   Imported non-Steam shortcuts also appear in **Games → Installed →
-   Sideloaded**.
-5. Open an imported app's **⋯** details view to check its live status, run
-   **Refresh status**, or choose **Remove reference…**.
+   persist across reloads. Use **Filters → Imported** or search in **Filter your
+   apps** (by name, package, source, Flatpak/Devkit ID, Steam account, or
+   location). Imported non-Steam shortcuts, native desktop entries, and imported
+   Devkit references not already listed under **Sideloaded titles** also appear
+   under **Games → Installed → Sideloaded** in **Imported shortcuts & external
+   apps**.
+5. Open an imported app's details view (**Details** or **⋯**) to check its live
+   status, run **Refresh status**, or choose **Remove reference…**.
 
 ## What is discovered
 
@@ -58,18 +64,37 @@ Lepton containers stay untouched.
   Steam shortcut (`steam://rungameid/<game_id>`) or a valid Devkit game ID —
   and its target executable is present.
 - **Headset and Steam account scoping**: references are isolated per headset
-  target (`/etc/machine-id` one-way hash / device ID). Steam shortcuts record
-  their numeric Steam account scope (`userdata/<id>`). If you switch Steam
-  accounts on the Frame, imported references stay preserved with status
-  **Different Steam account** and **Open** is disabled until that account is
-  active again. If multiple Steam accounts exist while Steam is closed, status
-  is **Steam account unconfirmed** and **Open** is disabled.
+  target (`/etc/machine-id` one-way hash / device ID). Steam-backed shortcuts,
+  Flatpak shortcuts, and Devkit references record their numeric Steam account
+  scope (`userdata/<id>`). Separate Steam accounts on the same Frame can each
+  import their own references independently without suppressing each other;
+  when multiple accounts save references to the same app, cards show
+  `Account #<id>` and removing one account's reference leaves the others
+  intact. If you switch Steam accounts on the Frame, inactive-account
+  references stay preserved with status **Different Steam account** and **Open**
+  is disabled until that account is active again. If multiple Steam accounts
+  exist while Steam is closed or does not report the active account, status is
+  **Steam account unconfirmed** and **Open** is disabled.
 - **Stale, missing, duplicate, ambiguous, and unsupported entries**: missing
-  executables are flagged **Target missing**, removed shortcuts/folders are
-  flagged **Missing on Frame** (without deleting the reference automatically),
-  duplicate shortcut IDs or package/folder mismatches are flagged
-  **Ambiguous**, and symlinks escaping `$HOME`, reserved Devkit names, or
-  malformed entries are flagged **Unsupported**.
+  executables are flagged **Target missing**, changed shortcut targets are
+  flagged **Shortcut changed**, removed shortcuts/folders are flagged
+  **Missing on Frame** (without deleting the reference automatically),
+  duplicate shortcut IDs, multiple shortcuts pointing to the same target,
+  unmanaged Android or launcher folders containing multiple `.apk` files (or an
+  unreadable APK / package-folder mismatch) are flagged **Ambiguous**, and
+  symlinks escaping `$HOME`, reserved Devkit names, or malformed entries are
+  flagged **Unsupported**.
+- **Replacing a stale shortcut reference**: when a saved Steam shortcut's
+  target changes on the Frame, Frame Control marks it **Shortcut changed** and
+  disables **Open** rather than silently following the new target. Because the
+  saved reference for that Steam account and shortcut ID is kept, **Refresh
+  status** alone will not accept a new target and **Import existing…** will
+  skip the entry as **Already imported**:
+  - If the change was unintended, restore the original target on the Frame and
+    click **Refresh status** to return it to **Ready to open**.
+  - If you intentionally changed the launcher target, open the entry's details
+    (**Details** or **⋯**), choose **Remove reference…**, and then run
+    **Import existing…** again to track the updated shortcut.
 - **Reference-only removal**: **Remove reference…** deletes only the entry from
   Frame Control's local `imported-apps.json`. The app, its original launcher,
   Steam shortcut, and saves remain untouched on the Frame.

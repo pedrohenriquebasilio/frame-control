@@ -2423,6 +2423,190 @@ class SyntheticHeadsetDiscoveryAndLifecycleTests(unittest.TestCase):
                     shutil.rmtree(spaced_dir)
             self.assertEqual(snapshot_tree(home), initial_tree)
 
+    def test_stale_shortcut_recovery_requires_remove_then_reimport_or_restore_refresh(self):
+        """Regression: intentional shortcut target change blocks rescan reimport until Remove reference…, while restoring target + Refresh status also recovers."""
+        home = self.hs["home"]
+        orig_vdf = self.hs["acct1_vdf"].read_bytes()
+        alt_heroic = home / "Apps/Heroic/heroic-v2.AppImage"
+        vr_dir = home / "Applications/Android/org.external.vrgame"
+        alt_vr_launch = vr_dir / "launch-v2.sh"
+        non_lepton = vr_dir / "non-lepton.bin"
+        initial_tree = snapshot_tree(home)
+        dispatches = []
+        state = {"active": "111111", "cef_shortcuts": []}
+
+        def fake_ssh(cmd, input=None, timeout=45):
+            if cmd == "python3 -":
+                script = input.replace('"/etc/machine-id"', repr(str(self.hs["etc"] / "machine-id")))
+                cef_val = {
+                    "running": True,
+                    "active_account": state["active"],
+                    "shortcuts": state["cef_shortcuts"],
+                    "running_appids": [],
+                }
+                script = script.replace("cef = _cef_probe()", f"cef = {cef_val!r}")
+                env = dict(os.environ, HOME=str(home), PATH=str(self.hs["bin"]) + os.pathsep + os.environ["PATH"])
+                return subprocess.run(
+                    [sys.executable, "-"], input=script, env=env, cwd=home,
+                    capture_output=True, text=True, check=True, timeout=timeout,
+                ).stdout
+            if cmd.startswith("steam steam://rungameid/"):
+                uri = cmd.split()[1]
+                subprocess.run([str(self.hs["bin"] / "steam"), uri], check=True)
+                dispatches.append(uri)
+                return ""
+            raise AssertionError(f"Unexpected SSH command: {cmd}")
+
+        def read_vdf_rows():
+            return json.loads(fake_ssh("python3 -", input=frame_existing._build_probe_script()))["vdf_shortcuts"]["111111"]
+
+        def write_rows(rows):
+            self.hs["acct1_vdf"].write_bytes(build_shortcuts_vdf(rows))
+            state["cef_shortcuts"] = [dict(r) for r in rows]
+
+        state["cef_shortcuts"] = read_vdf_rows()
+
+        with mock.patch.object(frame_android, "ssh", side_effect=fake_ssh), \
+             mock.patch.object(server, "ensure_master"), \
+             mock.patch.object(server, "_active_device_id", return_value="dev-a"):
+            try:
+                # 1. Import Heroic Games and External VR Game
+                scan1 = server.imported_action({"action": "scan"})
+                heroic = next(c for c in scan1["candidates"] if c["name"] == "Heroic Games")
+                vr = next(c for c in scan1["candidates"] if c["name"] == "External VR Game")
+                imp1 = server.imported_action({
+                    "action": "import",
+                    "scan_token": scan1["scan_token"],
+                    "ids": [heroic["id"], vr["id"]],
+                })
+                self.assertEqual(len(imp1["imported"]), 2)
+
+                # 2. Intentional launcher change on Frame (same account & shortcut appid)
+                alt_heroic.write_bytes(b"\x7fELF" + b"\x01" * 60)
+                alt_heroic.chmod(0o755)
+                alt_vr_launch.write_text("#!/bin/bash\nexec lepton waitforexitandrun -- app.apk\n", encoding="utf-8")
+                alt_vr_launch.chmod(0o755)
+                changed_rows = [dict(r) for r in read_vdf_rows()]
+                for r in changed_rows:
+                    if r["appid"] == heroic["launcher"]["appid"]:
+                        r["exe"] = f'"{alt_heroic}"'
+                    elif r["appid"] == vr["launcher"]["appid"]:
+                        r["exe"] = f'"{alt_vr_launch}"'
+                write_rows(changed_rows)
+
+                # Refresh marks both stale with actionable recovery guidance (not "refresh or re-import")
+                ref_stale = server.imported_action({"action": "refresh"})["items"]
+                for cid in (heroic["id"], vr["id"]):
+                    item = next(x for x in ref_stale if x["id"] == cid)
+                    self.assertEqual(item["status"], "stale")
+                    self.assertEqual(item["status_label"], "Shortcut changed")
+                    self.assertFalse(item["launch_supported"])
+                    self.assertNotIn("refresh or re-import", item["status_detail"].lower())
+                    self.assertIn("Refresh status", item["status_detail"])
+                    self.assertIn("Remove reference…", item["status_detail"])
+                    self.assertIn("Import existing…", item["status_detail"])
+
+                # Launch fails closed with 409 and the same guidance
+                dispatches.clear()
+                with self.assertRaises(server.Failure) as ctx_launch:
+                    server.imported_action({"action": "launch", "id": heroic["id"]})
+                self.assertEqual(ctx_launch.exception.status, 409)
+                self.assertIn("Remove reference…", str(ctx_launch.exception))
+                self.assertEqual(dispatches, [])
+
+                # 3. Attempting rescan/re-import while stale reference exists stays blocked by _already_imported_match
+                scan_blocked = server.imported_action({"action": "scan"})
+                self.assertFalse(any(c["id"] == heroic["id"] for c in scan_blocked["candidates"]))
+                self.assertTrue(any(
+                    s.get("id") == heroic["id"] and s["status"] == "already_imported"
+                    for s in scan_blocked["skipped"]
+                ))
+                reimp_blocked = server.imported_action({
+                    "action": "import",
+                    "scan_token": scan1["scan_token"],
+                    "ids": [heroic["id"]],
+                })
+                self.assertEqual(reimp_blocked["imported"], [])
+                self.assertEqual(reimp_blocked["skipped"][0]["reason"], "Already imported.")
+
+                # 4. Path A: restoring original target + Refresh status recovers without removing the reference
+                self.hs["acct1_vdf"].write_bytes(orig_vdf)
+                state["cef_shortcuts"] = read_vdf_rows()
+                ref_restored = next(
+                    x for x in server.imported_action({"action": "refresh"})["items"]
+                    if x["id"] == heroic["id"]
+                )
+                self.assertEqual(ref_restored["status"], "ready")
+                self.assertTrue(ref_restored["launch_supported"])
+                server.imported_action({"action": "launch", "id": heroic["id"]})
+                self.assertEqual(len(dispatches), 1)
+                dispatches.clear()
+
+                # 5. Path B: intentional target change -> deliberate Remove reference… -> fresh Import existing… -> Open
+                write_rows(changed_rows)
+                snap_with_new_target = snapshot_tree(home)
+                ref_stale2 = next(
+                    x for x in server.imported_action({"action": "refresh"})["items"]
+                    if x["id"] == heroic["id"]
+                )
+                self.assertEqual(ref_stale2["status"], "stale")
+
+                rem = server.imported_action({"action": "remove", "id": heroic["id"]})
+                self.assertIn("remain on the Frame", rem["message"])
+
+                scan_fresh = server.imported_action({"action": "scan"})
+                heroic_v2 = next(c for c in scan_fresh["candidates"] if c["name"] == "Heroic Games")
+                self.assertEqual(heroic_v2["launcher"]["target"], "~/Apps/Heroic/heroic-v2.AppImage")
+                imp_v2 = server.imported_action({
+                    "action": "import",
+                    "scan_token": scan_fresh["scan_token"],
+                    "ids": [heroic_v2["id"]],
+                })
+                self.assertEqual(len(imp_v2["imported"]), 1)
+                item_v2 = next(x for x in imp_v2["items"] if x["id"] == heroic_v2["id"])
+                self.assertEqual(item_v2["status"], "ready")
+                self.assertTrue(item_v2["launch_supported"])
+                self.assertEqual(item_v2["launcher"]["target"], "~/Apps/Heroic/heroic-v2.AppImage")
+                server.imported_action({"action": "launch", "id": item_v2["id"]})
+                self.assertEqual(len(dispatches), 1)
+
+                # Original app files and saves stay untouched across Remove reference… + fresh Import existing… + Open
+                self.assertEqual(snapshot_tree(home), snap_with_new_target)
+                self.assertEqual((home / "Apps/Heroic/saves.txt").read_text(encoding="utf-8"), "my-heroic-saves\n")
+
+                # 6. Legacy unverified-target copy also guides Remove reference… + Import existing…
+                non_lepton.write_bytes(self.hs["heroic"].read_bytes())
+                non_lepton.chmod(0o755)
+                store = frame_existing._load_store()
+                bucket = next(iter(store["targets"].values()))
+                for saved_item in bucket["items"]:
+                    if saved_item["id"] == vr["id"]:
+                        saved_item["launcher"].pop("target", None)
+                        saved_item["location"] = "~/Applications/Android/org.external.vrgame"
+                frame_existing._save_store(store)
+                elf_rows = [dict(r) for r in read_vdf_rows()]
+                next(r for r in elf_rows if r["appid"] == vr["launcher"]["appid"])["exe"] = f'"{non_lepton}"'
+                write_rows(elf_rows)
+                vr_unverified = next(
+                    x for x in server.imported_action({"action": "refresh"})["items"]
+                    if x["id"] == vr["id"]
+                )
+                self.assertEqual(vr_unverified["status"], "stale")
+                self.assertNotIn("refresh or re-import", vr_unverified["status_detail"].lower())
+                self.assertIn("Refresh status", vr_unverified["status_detail"])
+                self.assertIn("Remove reference…", vr_unverified["status_detail"])
+                self.assertIn("Import existing…", vr_unverified["status_detail"])
+
+                # Clean up references
+                for iid in (heroic_v2["id"], vr["id"]):
+                    server.imported_action({"action": "remove", "id": iid})
+            finally:
+                self.hs["acct1_vdf"].write_bytes(orig_vdf)
+                for extra in (alt_heroic, alt_vr_launch, non_lepton):
+                    if extra.exists() or extra.is_symlink():
+                        extra.unlink()
+            self.assertEqual(snapshot_tree(home), initial_tree)
+
 
 class CrossPlatformAccountTargetAndPackagingTests(unittest.TestCase):
     """Cross-platform safety, account/target isolation, and multi-platform packaging checks."""
