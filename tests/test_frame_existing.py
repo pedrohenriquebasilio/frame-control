@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -3002,61 +3003,133 @@ class _CdpPage:
     def __init__(self, ws_url, timeout=20):
         host_port, path = ws_url[len("ws://"):].split("/", 1)
         host, port = host_port.split(":", 1)
-        self.sock = socket.create_connection((host, int(port)), timeout=timeout)
-        key = base64.b64encode(os.urandom(16)).decode("ascii")
-        self.sock.sendall((
-            f"GET /{path} HTTP/1.1\r\nHost: {host_port}\r\nUpgrade: websocket\r\n"
-            f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
-        ).encode("ascii"))
-        buf = b""
-        while b"\r\n\r\n" not in buf:
-            buf += self.sock.recv(4096)
-        self.rest = buf.split(b"\r\n\r\n", 1)[1]
+        self.timeout = timeout
+        self.sock = None
+        self.rest = b""
         self.seq = 0
+        deadline = time.monotonic() + timeout
+        try:
+            try:
+                self.sock = socket.create_connection(
+                    (host, int(port)),
+                    timeout=self._remaining(deadline, "handshake"),
+                )
+            except (socket.timeout, TimeoutError) as exc:
+                raise TimeoutError("CDP handshake timed out") from exc
+            key = base64.b64encode(os.urandom(16)).decode("ascii")
+            self._sendall((
+                f"GET /{path} HTTP/1.1\r\nHost: {host_port}\r\nUpgrade: websocket\r\n"
+                f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            ).encode("ascii"), deadline, "handshake")
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                if len(buf) > 65536:
+                    raise RuntimeError("CDP handshake response too large")
+                self.sock.settimeout(self._remaining(deadline, "handshake"))
+                try:
+                    chunk = self.sock.recv(4096)
+                except (socket.timeout, TimeoutError) as exc:
+                    raise TimeoutError("CDP handshake timed out") from exc
+                if not chunk:
+                    raise EOFError("CDP closed during handshake")
+                buf += chunk
+            head, self.rest = buf.split(b"\r\n\r\n", 1)
+            status_line = head.split(b"\r\n", 1)[0]
+            status = status_line.split(None, 2)
+            if len(status) < 2 or status[1] != b"101":
+                raise RuntimeError(f"CDP handshake failed: {status_line.decode('latin1', 'replace')}")
+        except BaseException:
+            self.close()
+            raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
 
     def close(self):
-        try:
-            self.sock.close()
-        except OSError:
-            pass
+        sock = getattr(self, "sock", None)
+        self.sock = None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
 
-    def _read(self, n):
+    def _remaining(self, deadline, context):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"CDP {context} timed out")
+        return remaining
+
+    def _sendall(self, data, deadline, context):
+        view = memoryview(data)
+        sent = 0
+        while sent < len(view):
+            self.sock.settimeout(self._remaining(deadline, context))
+            try:
+                n = self.sock.send(view[sent:])
+            except (socket.timeout, TimeoutError) as exc:
+                raise TimeoutError(f"CDP {context} timed out") from exc
+            if n == 0:
+                raise EOFError(f"CDP closed during {context}")
+            sent += n
+
+    def _read(self, n, deadline=None, context="read"):
+        if deadline is None:
+            deadline = time.monotonic() + self.timeout
+        self._remaining(deadline, context)
         while len(self.rest) < n:
-            chunk = self.sock.recv(65536)
+            self.sock.settimeout(self._remaining(deadline, context))
+            try:
+                chunk = self.sock.recv(65536)
+            except (socket.timeout, TimeoutError) as exc:
+                raise TimeoutError(f"CDP {context} timed out") from exc
             if not chunk:
                 raise EOFError("CDP closed")
             self.rest += chunk
         out, self.rest = self.rest[:n], self.rest[n:]
         return out
 
-    def _send(self, payload):
-        data = payload.encode("utf-8")
+    def _send_frame(self, opcode, data, deadline=None, context="send"):
+        if deadline is None:
+            deadline = time.monotonic() + self.timeout
         mask = os.urandom(4)
         n = len(data)
-        head = bytes([0x81]) + (
+        head = bytes([0x80 | (opcode & 0x0F)]) + (
             bytes([0x80 | n]) if n < 126 else
             bytes([0x80 | 126]) + struct.pack(">H", n) if n < 65536 else
             bytes([0x80 | 127]) + struct.pack(">Q", n)
         )
-        self.sock.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+        self._sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)), deadline, context)
 
-    def _recv(self):
+    def _send(self, payload, deadline=None, context="send"):
+        self._send_frame(0x1, payload.encode("utf-8"), deadline=deadline, context=context)
+
+    def _recv(self, deadline=None, context="recv"):
+        if deadline is None:
+            deadline = time.monotonic() + self.timeout
         msg = b""
         while True:
-            b0, b1 = self._read(2)
+            self._remaining(deadline, context)
+            b0, b1 = self._read(2, deadline=deadline, context=context)
             op = b0 & 0x0F
             n = b1 & 0x7F
             if n == 126:
-                n = struct.unpack(">H", self._read(2))[0]
+                n = struct.unpack(">H", self._read(2, deadline=deadline, context=context))[0]
             elif n == 127:
-                n = struct.unpack(">Q", self._read(8))[0]
-            mask = self._read(4) if b1 & 0x80 else None
-            pl = self._read(n)
+                n = struct.unpack(">Q", self._read(8, deadline=deadline, context=context))[0]
+            mask = self._read(4, deadline=deadline, context=context) if b1 & 0x80 else None
+            pl = self._read(n, deadline=deadline, context=context)
             if mask:
                 pl = bytes(b ^ mask[i % 4] for i, b in enumerate(pl))
             if op == 0x8:
                 raise EOFError("CDP closed")
             if op == 0x9:
+                self._send_frame(0xA, pl, deadline=deadline, context=context)
+                continue
+            if op == 0xA:
                 continue
             msg += pl
             if b0 & 0x80:
@@ -3065,9 +3138,15 @@ class _CdpPage:
     def call(self, method, params=None):
         self.seq += 1
         cid = self.seq
-        self._send(json.dumps({"id": cid, "method": method, "params": params or {}}))
+        deadline = time.monotonic() + self.timeout
+        self._send(
+            json.dumps({"id": cid, "method": method, "params": params or {}}),
+            deadline=deadline,
+            context=method,
+        )
         while True:
-            msg = self._recv()
+            self._remaining(deadline, method)
+            msg = self._recv(deadline=deadline, context=method)
             if msg.get("id") == cid:
                 if "error" in msg:
                     raise RuntimeError(f"CDP {method}: {msg['error']}")
@@ -3086,7 +3165,9 @@ class _CdpPage:
             last = self.eval(expr)
             if last:
                 return last
-            time.sleep(0.1)
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(0.1, remaining))
         raise AssertionError(f"Timed out waiting for JS condition: {expr} (last={last!r})")
 
     def screenshot(self, path):
@@ -3098,6 +3179,455 @@ def _free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+def _ws_server_frame(opcode, payload=b"", *, fin=True):
+    b0 = (0x80 if fin else 0x00) | (opcode & 0x0F)
+    n = len(payload)
+    if n < 126:
+        head = bytes([b0, n])
+    elif n < 65536:
+        head = bytes([b0, 126]) + struct.pack(">H", n)
+    else:
+        head = bytes([b0, 127]) + struct.pack(">Q", n)
+    return head + payload
+
+
+def _ws_read_http_request(conn, timeout=3.0):
+    conn.settimeout(timeout)
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        chunk = conn.recv(4096)
+        if not chunk:
+            break
+        buf += chunk
+    return buf
+
+
+def _ws_read_client_frame(conn, timeout=3.0):
+    conn.settimeout(timeout)
+
+    def _read_exact(n):
+        buf = b""
+        while len(buf) < n:
+            chunk = conn.recv(n - len(buf))
+            if not chunk:
+                raise EOFError("client closed")
+            buf += chunk
+        return buf
+
+    b0, b1 = _read_exact(2)
+    n = b1 & 0x7F
+    if n == 126:
+        n = struct.unpack(">H", _read_exact(2))[0]
+    elif n == 127:
+        n = struct.unpack(">Q", _read_exact(8))[0]
+    mask = _read_exact(4) if (b1 & 0x80) else None
+    payload = _read_exact(n)
+    if mask:
+        payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+    return b0 & 0x0F, bool(b1 & 0x80), payload
+
+
+class CdpPageTests(unittest.TestCase):
+    """Deterministic loopback regressions for the stdlib _CdpPage test client."""
+
+    _WS_101 = (
+        b"HTTP/1.1 101 Switching Protocols\r\n"
+        b"Upgrade: websocket\r\n"
+        b"Connection: Upgrade\r\n\r\n"
+    )
+
+    def _start_peer(self, handler, *, rcvbuf=None):
+        srv = socket.socket()
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if rcvbuf is not None:
+            try:
+                srv.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+            except OSError:
+                pass
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(4)
+        port = srv.getsockname()[1]
+        stop = threading.Event()
+        peer_errors = []
+
+        def _serve():
+            srv.settimeout(12.0)
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            try:
+                if rcvbuf is not None:
+                    try:
+                        conn.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+                    except OSError:
+                        pass
+                handler(conn, stop)
+            except OSError:
+                pass
+            except BaseException as exc:
+                peer_errors.append(exc)
+            finally:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+
+        thread = threading.Thread(target=_serve, daemon=True)
+        thread.start()
+
+        def _cleanup():
+            stop.set()
+            try:
+                srv.close()
+            except OSError:
+                pass
+            thread.join(timeout=3.0)
+
+        self.addCleanup(_cleanup)
+        return f"ws://127.0.0.1:{port}/devtools/page/test", stop, peer_errors, thread
+
+    def _run_cdp_probe(self, ws_url, body, *, watchdog=10.0):
+        """Run a _CdpPage probe in a bounded child process so pre-fix hangs fail instead of blocking."""
+        script = f"""
+import gc, json, socket, sys, time, warnings
+sys.path.insert(0, {str(ROOT / "tests")!r})
+import test_frame_existing as mod
+
+ws_url = {ws_url!r}
+created = []
+orig_create = socket.create_connection
+def tracked_create(*args, **kwargs):
+    s = orig_create(*args, **kwargs)
+    created.append(s)
+    return s
+socket.create_connection = tracked_create
+
+warnings.simplefilter("error", ResourceWarning)
+t0 = time.monotonic()
+out = {{"ok": False, "exc_type": None, "exc_msg": None, "result": None}}
+try:
+{body}
+    out["ok"] = True
+except BaseException as exc:
+    out["exc_type"] = type(exc).__name__
+    out["exc_msg"] = str(exc)
+finally:
+    out["elapsed"] = time.monotonic() - t0
+    gc.collect()
+    out["sockets_closed"] = all(s.fileno() == -1 for s in created)
+    out["socket_count"] = len(created)
+print(json.dumps(out))
+"""
+        proc = subprocess.Popen(
+            [sys.executable, "-c", script],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            stdout, stderr = proc.communicate(timeout=watchdog)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            self.fail(f"_CdpPage probe hung past {watchdog}s watchdog")
+        self.assertEqual(proc.returncode, 0, f"probe crashed (rc={proc.returncode}): {stderr}")
+        lines = [line for line in stdout.splitlines() if line.strip()]
+        self.assertTrue(lines, f"probe produced no output; stderr={stderr}")
+        return json.loads(lines[-1])
+
+    def test_handshake_eof_fails_fast_and_closes_socket(self):
+        for label, partial in (
+            ("immediate-eof", b""),
+            ("truncated-headers", b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"),
+        ):
+            with self.subTest(case=label):
+                def _handler(conn, _stop, data=partial):
+                    _ws_read_http_request(conn)
+                    if data:
+                        conn.sendall(data)
+                    conn.close()
+
+                ws_url, _stop, _errs, _t = self._start_peer(_handler)
+                res = self._run_cdp_probe(ws_url, "    mod._CdpPage(ws_url, timeout=0.35)")
+                self.assertEqual(res["exc_type"], "EOFError", res)
+                self.assertIn("handshake", res["exc_msg"])
+                self.assertLess(res["elapsed"], 1.5)
+                self.assertGreaterEqual(res["socket_count"], 1)
+                self.assertTrue(res["sockets_closed"], res)
+
+    def test_handshake_non_101_fails_fast_and_closes_socket(self):
+        def _handler(conn, _stop):
+            _ws_read_http_request(conn)
+            conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+
+        ws_url, _stop, _errs, _t = self._start_peer(_handler)
+        res = self._run_cdp_probe(ws_url, "    mod._CdpPage(ws_url, timeout=0.35)")
+        self.assertEqual(res["exc_type"], "RuntimeError", res)
+        self.assertIn("404", res["exc_msg"])
+        self.assertTrue(res["sockets_closed"], res)
+
+    def test_handshake_trickling_headers_bounded_by_single_deadline(self):
+        def _handler(conn, stop):
+            _ws_read_http_request(conn)
+            conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\n")
+            while not stop.is_set():
+                conn.sendall(b"X-Trickle: 1\r\n")
+                stop.wait(0.08)
+
+        ws_url, _stop, _errs, _t = self._start_peer(_handler)
+        res = self._run_cdp_probe(ws_url, "    mod._CdpPage(ws_url, timeout=0.3)")
+        self.assertEqual(res["exc_type"], "TimeoutError", res)
+        self.assertLess(res["elapsed"], 1.5, res)
+        self.assertTrue(res["sockets_closed"], res)
+
+    def test_read_trickling_payload_bounded_by_single_deadline(self):
+        def _handler(conn, stop):
+            _ws_read_http_request(conn)
+            conn.sendall(self._WS_101)
+            _ws_read_client_frame(conn)
+            body = b'{"id":1,"result":{"ok":true}}' + (b" " * 64)
+            conn.sendall(bytes([0x81, len(body)]))
+            for b in body:
+                if stop.is_set():
+                    return
+                conn.sendall(bytes([b]))
+                stop.wait(0.08)
+
+        ws_url, _stop, _errs, _t = self._start_peer(_handler)
+        res = self._run_cdp_probe(
+            ws_url,
+            "    page = mod._CdpPage(ws_url, timeout=0.3)\n"
+            "    try:\n"
+            "        page.call('Page.enable')\n"
+            "    finally:\n"
+            "        page.close()",
+        )
+        self.assertEqual(res["exc_type"], "TimeoutError", res)
+        self.assertLess(res["elapsed"], 1.5, res)
+        self.assertTrue(res["sockets_closed"], res)
+
+    def test_recv_ping_flood_bounded_by_single_deadline(self):
+        def _handler(conn, stop):
+            _ws_read_http_request(conn)
+            conn.sendall(self._WS_101)
+            _ws_read_client_frame(conn)
+            while not stop.is_set():
+                conn.sendall(_ws_server_frame(0x9, b"ping"))
+                stop.wait(0.08)
+
+        ws_url, _stop, _errs, _t = self._start_peer(_handler)
+        res = self._run_cdp_probe(
+            ws_url,
+            "    page = mod._CdpPage(ws_url, timeout=0.3)\n"
+            "    try:\n"
+            "        page.call('Page.enable')\n"
+            "    finally:\n"
+            "        page.close()",
+        )
+        self.assertEqual(res["exc_type"], "TimeoutError", res)
+        self.assertLess(res["elapsed"], 1.5, res)
+        self.assertTrue(res["sockets_closed"], res)
+
+    def test_recv_fragmented_frames_bounded_by_single_deadline(self):
+        def _handler(conn, stop):
+            _ws_read_http_request(conn)
+            conn.sendall(self._WS_101)
+            _ws_read_client_frame(conn)
+            conn.sendall(_ws_server_frame(0x1, b'{"id":1,', fin=False))
+            while not stop.is_set():
+                stop.wait(0.08)
+                conn.sendall(_ws_server_frame(0x0, b" ", fin=False))
+
+        ws_url, _stop, _errs, _t = self._start_peer(_handler)
+        res = self._run_cdp_probe(
+            ws_url,
+            "    page = mod._CdpPage(ws_url, timeout=0.3)\n"
+            "    try:\n"
+            "        page.call('Page.enable')\n"
+            "    finally:\n"
+            "        page.close()",
+        )
+        self.assertEqual(res["exc_type"], "TimeoutError", res)
+        self.assertLess(res["elapsed"], 1.5, res)
+        self.assertTrue(res["sockets_closed"], res)
+
+    def test_call_event_stream_flood_bounded_by_single_deadline(self):
+        def _handler(conn, stop):
+            _ws_read_http_request(conn)
+            conn.sendall(self._WS_101)
+            _ws_read_client_frame(conn)
+            ev = _ws_server_frame(0x1, b'{"method":"Page.frameNavigated","params":{}}')
+            while not stop.is_set():
+                conn.sendall(ev)
+                stop.wait(0.08)
+
+        ws_url, _stop, _errs, _t = self._start_peer(_handler)
+        res = self._run_cdp_probe(
+            ws_url,
+            "    page = mod._CdpPage(ws_url, timeout=0.3)\n"
+            "    try:\n"
+            "        page.call('Page.enable')\n"
+            "    finally:\n"
+            "        page.close()",
+        )
+        self.assertEqual(res["exc_type"], "TimeoutError", res)
+        self.assertLess(res["elapsed"], 1.5, res)
+        self.assertTrue(res["sockets_closed"], res)
+
+    def test_send_stalled_peer_bounded_by_single_deadline(self):
+        def _handler(conn, stop):
+            _ws_read_http_request(conn)
+            conn.sendall(self._WS_101)
+            stop.wait(12.0)
+
+        ws_url, _stop, _errs, _t = self._start_peer(_handler, rcvbuf=4096)
+        res = self._run_cdp_probe(
+            ws_url,
+            "    page = mod._CdpPage(ws_url, timeout=0.35)\n"
+            "    try:\n"
+            "        try:\n"
+            "            page.sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)\n"
+            "        except OSError:\n"
+            "            pass\n"
+            "        page.call('Runtime.evaluate', {'expression': 'x' * (256 * 1024)})\n"
+            "    finally:\n"
+            "        page.close()",
+        )
+        self.assertEqual(res["exc_type"], "TimeoutError", res)
+        self.assertLess(res["elapsed"], 1.5, res)
+        self.assertTrue(res["sockets_closed"], res)
+
+    def test_send_trickling_partial_writes_enforces_single_deadline(self):
+        """Partial send() progress must not reset the overall deadline."""
+        res = self._run_cdp_probe(
+            "ws://127.0.0.1:1/unused",
+            "    class TrickleSock:\n"
+            "        def __init__(self):\n"
+            "            self.timeouts = []\n"
+            "            self.calls = 0\n"
+            "        def settimeout(self, t):\n"
+            "            self.timeouts.append(t)\n"
+            "        def send(self, data):\n"
+            "            self.calls += 1\n"
+            "            time.sleep(0.07)\n"
+            "            return 1\n"
+            "        def sendall(self, data):\n"
+            "            view = memoryview(data)\n"
+            "            sent = 0\n"
+            "            while sent < len(view):\n"
+            "                sent += self.send(view[sent:])\n"
+            "        def close(self):\n"
+            "            pass\n"
+            "    page = mod._CdpPage.__new__(mod._CdpPage)\n"
+            "    page.timeout = 0.25\n"
+            "    page.sock = TrickleSock()\n"
+            "    page.rest = b''\n"
+            "    page.seq = 0\n"
+            "    try:\n"
+            "        page._send('a' * 64)\n"
+            "    finally:\n"
+            "        out['result'] = {'calls': page.sock.calls, 'timeouts': page.sock.timeouts}",
+        )
+        self.assertEqual(res["exc_type"], "TimeoutError", res)
+        self.assertLess(res["elapsed"], 1.0, res)
+        timeouts = res["result"]["timeouts"]
+        self.assertGreaterEqual(res["result"]["calls"], 2, res)
+        self.assertGreaterEqual(len(timeouts), 2, res)
+        self.assertGreater(timeouts[0], timeouts[-1], res)
+
+    def test_mid_frame_eof_and_close_frame_raise_eof_error(self):
+        for label in ("mid-frame-eof", "close-frame"):
+            with self.subTest(case=label):
+                def _handler(conn, _stop, mode=label):
+                    _ws_read_http_request(conn)
+                    conn.sendall(self._WS_101)
+                    _ws_read_client_frame(conn)
+                    if mode == "mid-frame-eof":
+                        conn.sendall(bytes([0x81, 32]) + b'{"id":')
+                    else:
+                        conn.sendall(_ws_server_frame(0x8, struct.pack(">H", 1000)))
+                    conn.close()
+
+                ws_url, _stop, _errs, _t = self._start_peer(_handler)
+                res = self._run_cdp_probe(
+                    ws_url,
+                    "    page = mod._CdpPage(ws_url, timeout=0.5)\n"
+                    "    try:\n"
+                    "        page.call('Page.enable')\n"
+                    "    finally:\n"
+                    "        page.close()",
+                )
+                self.assertEqual(res["exc_type"], "EOFError", res)
+                self.assertLess(res["elapsed"], 1.5, res)
+                self.assertTrue(res["sockets_closed"], res)
+
+    def test_positive_normal_reply_events_control_frames_and_errors(self):
+        received = []
+        pongs = []
+        padded_val = "ok-" + ("z" * 280)
+
+        def _handler(conn, _stop):
+            _ws_read_http_request(conn)
+            # Split handshake response + piggyback an unrelated event after CRLFCRLF.
+            piggyback = _ws_server_frame(0x1, b'{"method":"Page.domContentEventFired","params":{}}')
+            conn.sendall(b"HTTP/1.1 101 ")
+            time.sleep(0.02)
+            conn.sendall(b"Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n" + piggyback)
+
+            # Call 1: send event, ping (expect pong), unsolicited pong, and fragmented >125-byte reply with interleaved ping.
+            op1, masked1, raw1 = _ws_read_client_frame(conn)
+            received.append((op1, masked1, json.loads(raw1.decode("utf-8"))))
+            conn.sendall(_ws_server_frame(0x1, b'{"method":"Network.requestWillBeSent","params":{}}'))
+            conn.sendall(_ws_server_frame(0x9, b"hb-1"))
+            p_op, p_masked, p_pl = _ws_read_client_frame(conn)
+            pongs.append((p_op, p_masked, p_pl))
+            conn.sendall(_ws_server_frame(0xA, b"unsolicited-pong"))
+
+            reply1 = json.dumps({"id": 1, "result": {"value": padded_val}}).encode("utf-8")
+            mid = len(reply1) // 2
+            conn.sendall(_ws_server_frame(0x1, reply1[:mid], fin=False))
+            conn.sendall(_ws_server_frame(0x9, b"hb-mid"))
+            p_op2, p_masked2, p_pl2 = _ws_read_client_frame(conn)
+            pongs.append((p_op2, p_masked2, p_pl2))
+            conn.sendall(_ws_server_frame(0x0, reply1[mid:], fin=True))
+
+            # Call 2: Runtime.evaluate positive return
+            op2, masked2, raw2 = _ws_read_client_frame(conn)
+            received.append((op2, masked2, json.loads(raw2.decode("utf-8"))))
+            conn.sendall(_ws_server_frame(0x1, json.dumps({
+                "id": 2,
+                "result": {"result": {"type": "string", "value": "ready"}},
+            }).encode("utf-8")))
+
+            # Call 3: CDP error response
+            op3, masked3, raw3 = _ws_read_client_frame(conn)
+            received.append((op3, masked3, json.loads(raw3.decode("utf-8"))))
+            conn.sendall(_ws_server_frame(0x1, json.dumps({
+                "id": 3,
+                "error": {"code": -32000, "message": "boom"},
+            }).encode("utf-8")))
+
+        ws_url, _stop, peer_errors, peer_thread = self._start_peer(_handler)
+        page = _CdpPage(ws_url, timeout=3.0)
+        sock = page.sock
+        try:
+            self.assertEqual(page.call("Page.enable"), {"value": padded_val})
+            self.assertEqual(page.wait_for("document.readyState", timeout=2.0), "ready")
+            with self.assertRaisesRegex(RuntimeError, r"CDP Page\.reload:.*boom"):
+                page.call("Page.reload")
+        finally:
+            page.close()
+        peer_thread.join(timeout=3.0)
+        self.assertFalse(peer_thread.is_alive())
+        self.assertIsNone(page.sock)
+        self.assertEqual(sock.fileno(), -1)
+        self.assertEqual(peer_errors, [])
+        self.assertEqual(pongs, [(0xA, True, b"hb-1"), (0xA, True, b"hb-mid")])
+        self.assertEqual([r[2]["method"] for r in received], ["Page.enable", "Runtime.evaluate", "Page.reload"])
+        self.assertTrue(all(r[0] == 0x1 and r[1] for r in received))
 
 
 @unittest.skipUnless(sys.platform.startswith("linux") and BROWSER, "Needs Linux Chrome or Chromium")
