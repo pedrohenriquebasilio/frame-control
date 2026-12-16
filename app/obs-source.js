@@ -1,5 +1,6 @@
 // Own one Python relay. Async preparation can be cancelled before a process exists.
 const net = require('net');
+const { createObsVideo } = require('./obs-video');
 
 const ALIAS = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const KEY_ALIAS = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -112,9 +113,52 @@ function buildSshRouteArgs(sshOptions = []) {
 
 function createObsSource({ prepare, spawn, onState = () => {}, supported = true }) {
   let child = null, attempt = 0;
+  let preview = null, sequence = 0;
   let state = { state: 'idle', alias: '', port: 15099, error: '', supported };
   const status = () => ({ ...state });
+
+  // One renderer pulls complete frames over IPC. A slow or reloaded page
+  // cannot build up a backlog of messages or block the UDP relay.
+  function closePreview(id) {
+    if (!preview || id !== preview.id) return;
+    const old = preview;
+    preview = null;
+    clearTimeout(old.timer);
+    old.resolve?.(null);
+    if (!old.proc.stdin.destroyed && !old.proc.stdin.writableEnded) old.proc.stdin.write('0');
+  }
+  function openPreview() {
+    if (state.state !== 'running' || !child?.stdout) return null;
+    if (preview) closePreview(preview.id);
+    const id = ++sequence;
+    const frames = [];
+    let needKey = true;
+    const video = createObsVideo((data, key) => {
+      if (frames.length >= 3) {
+        frames.length = 0;
+        needKey = true;
+      }
+      if (needKey && !key) return;
+      needKey = false;
+      if (preview.resolve) {
+        preview.resolve(data);
+        preview.resolve = null;
+      } else frames.push(data);
+    });
+    const timer = setTimeout(() => closePreview(id), 5000);
+    timer.unref();
+    preview = { id, proc: child, frames, video, timer, resolve: null };
+    child.stdin.write('1');
+    return id;
+  }
+  function nextFrame(id) {
+    if (!preview || id !== preview.id || preview.resolve) return null;
+    preview.timer.refresh();
+    if (preview.frames.length) return preview.frames.shift();
+    return new Promise(resolve => { preview.resolve = resolve; });
+  }
   function set(next, alias = state.alias, port = state.port, error = '') {
+    if (next !== 'running' && preview) closePreview(preview.id);
     state = { state: next, alias, port, error, supported };
     onState(status()); return status();
   }
@@ -136,9 +180,15 @@ function createObsSource({ prepare, spawn, onState = () => {}, supported = true 
       const { executable, args = [], env, sshOptions = [] } = await prepare(alias);
       if (id !== attempt) return status();
       const routeArgs = buildSshRouteArgs(sshOptions);
-      const proc = spawn(executable, [...args, ...routeArgs, '--frame', alias, '--port', String(port), '--control-stdin'],
-                         { env, stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true });
+      const proc = spawn(executable, [...args, ...routeArgs, '--preview-stdout', '--frame', alias, '--port', String(port), '--control-stdin'],
+                         { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
       child = proc;
+      proc.stdout.on('data', chunk => {
+        if (preview?.proc === proc) preview.video.push(chunk);
+      });
+      proc.stdout.on('error', () => {
+        if (preview?.proc === proc) closePreview(preview.id);
+      });
       // The helper may exit between a click and closing its control pipe.
       proc.stdin.on('error', () => {});
       let output = '';
@@ -165,6 +215,6 @@ function createObsSource({ prepare, spawn, onState = () => {}, supported = true 
       return set('failed', alias, port, error.message);
     }
   }
-  return { start, stop, status, get child() { return child; } };
+  return { start, stop, status, openPreview, nextFrame, closePreview, get child() { return child; } };
 }
 module.exports = { createObsSource, buildSshRouteArgs };

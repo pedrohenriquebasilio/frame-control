@@ -1,7 +1,7 @@
 {
   "name": "frame-control",
   "productName": "Frame Control",
-  "version": "0.4.70",
+  "version": "0.4.71",
   "description": "Desktop app for managing a Valve Steam Frame over SSH",
   "private": true,
   "main": "main.js",
@@ -38,6 +38,7 @@
     "files": [
       "main.js",
       "obs-source.js",
+      "obs-video.js",
       "clipboard-image.js",
       "preload.js",
       "install-link.js",

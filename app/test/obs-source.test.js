@@ -11,7 +11,9 @@ function fixture(prepare) {
     prepare: prepare || (async () => ({ executable: 'python', args: ['helper.py'], env: {} })),
     spawn(executable, args, options) {
       const child = new EventEmitter();
-      child.stderr = new EventEmitter(); child.stdin = new EventEmitter();
+      child.stderr = new EventEmitter(); child.stdin = new EventEmitter(); child.stdout = new EventEmitter();
+      child.commands = [];
+      child.stdin.write = value => child.commands.push(value);
       child.stdin.end = () => { child.stdin.writableEnded = true; };
       children.push({ child, executable, args, options }); return child;
     },
@@ -89,6 +91,38 @@ test('an unverified host hides the controls and cannot spawn a relay', async () 
   assert.equal(spawned, false);
 });
 
+test('only the current preview can pull frames and a stalled viewer recovers at a keyframe', async () => {
+  const { source, children } = fixture();
+  await source.start('frame');
+  const { child } = children[0];
+  assert.equal(source.openPreview(), null);
+  child.stderr.emit('data', Buffer.from('Frame Control OBS stream is ready'));
+  const first = source.openPreview();
+  const pending = source.nextFrame(first);
+  const id = source.openPreview();
+  assert.equal(await pending, null);
+  source.closePreview(first);
+  assert.equal(await source.nextFrame(first), null);
+  assert.deepEqual(child.commands, ['1', '0', '1']);
+
+  function send(counter, type) {
+    const data = Buffer.from([0, 0, 1, 0xe0, 0, 12, 0x80, 0, 0, 0, 0, 1, 9, 0, 0, 1, type, counter]);
+    const packet = Buffer.alloc(188);
+    packet.set([0x47, 0x41, 0, 0x30 | counter, 183 - data.length]);
+    data.copy(packet, 188 - data.length);
+    child.stdout.emit('data', packet);
+  }
+  send(0, 0x65);
+  for (let i = 1; i < 6; ++i) send(i, 0x41);
+  send(6, 0x65);
+  assert.equal((await source.nextFrame(id)).at(-1), 6);
+  const last = source.nextFrame(id);
+  source.stop();
+  assert.equal(await last, null);
+  assert.equal(child.stdin.writableEnded, true);
+  assert.deepEqual(child.commands, ['1', '0', '1', '0']);
+});
+
 test('desktop main enables OBS source on Windows and fetches active SSH route', () => {
   const mainSource = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   assert.match(mainSource, /createObsSource\(\{[\s\S]*supported:\s*true/);
@@ -116,7 +150,7 @@ test('verified SSH route options are forwarded to the helper with Windows-safe s
   assert.equal(f.children.length, 1);
   const { child, executable, args, options } = f.children[0];
   assert.match(executable, /python\.exe$/);
-  assert.deepEqual(options.stdio, ['pipe', 'ignore', 'pipe']);
+  assert.deepEqual(options.stdio, ['pipe', 'pipe', 'pipe']);
   assert.equal(options.windowsHide, true);
   assert.deepEqual(args, [
     '-I', '-u', '-B', '-X', 'utf8', 'scripts/obs-headset-source.py',
@@ -127,6 +161,7 @@ test('verified SSH route options are forwarded to the helper with Windows-safe s
     '--ssh-option', 'HashKnownHosts=no',
     '--ssh-option', 'User=steamos',
     '--ssh-port', '2222',
+    '--preview-stdout',
     '--frame', 'frame',
     '--port', '15099',
     '--control-stdin',

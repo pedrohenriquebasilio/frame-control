@@ -20,6 +20,15 @@ local MPEG-TS stream; no port is opened to the LAN or internet.
    carries video and AAC audio. Use OBS's audio mixer to choose monitoring and
    recording levels.
 
+You can turn **Live** off while the OBS Media Source keeps streaming. If you
+leave **Live** on, the desktop app reuses the OBS video for **Headset view**.
+The preview can take up to one keyframe interval (about two seconds) to join.
+Stopping OBS restores the separate Live stream. **Desktop** panel previews
+use a different image and stay separate.
+
+If you use OBS **Window Capture** of Frame Control, keep **Live** on so the
+window keeps updating.
+
 **Windows needs Frame Control 0.4.67 or later.** Earlier Windows versions do
 not show **Start OBS source**, so nothing is sent and an OBS Media Source stays
 blank. Check your version in **Privacy & updates** and update there.

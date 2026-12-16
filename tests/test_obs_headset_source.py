@@ -49,13 +49,75 @@ class ObsSourceTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'incomplete'):
             obs.relay(io.BytesIO(b'x' * 189), Receiver())
 
+    def test_live_pipe_forwards_a_single_packet_before_the_next_frame(self):
+        read_fd, write_fd = os.pipe()
+        packet = b'G' + bytes(187)
+        receiver = Receiver()
+        sent = threading.Event()
+        with os.fdopen(read_fd, 'rb') as source:
+            reader = threading.Thread(target=obs.relay, args=(source, receiver, sent.set))
+            reader.start()
+            try:
+                os.write(write_fd, packet)
+                self.assertTrue(sent.wait(2), 'a complete packet was held for a full datagram')
+                self.assertEqual(receiver.chunks, [packet])
+            finally:
+                os.close(write_fd)
+                reader.join(timeout=3)
+            self.assertFalse(reader.is_alive())
+
+    def test_relay_reassembles_packets_split_across_pipe_reads(self):
+        payload = bytes(range(188)) * 18
+        source = mock.Mock()
+        source.read1.side_effect = [payload[:17], payload[17:345], payload[345:], b'']
+        receiver = Receiver()
+        self.assertEqual(obs.relay(source, receiver), len(payload))
+        self.assertEqual(b''.join(receiver.chunks), payload)
+        self.assertTrue(all(len(chunk) % 188 == 0 and len(chunk) <= 1316
+                            for chunk in receiver.chunks))
+
     def test_remote_command_uses_recording_sources(self):
         with_audio = obs.remote_command()
         self.assertIn('/dev/video99', with_audio)
         self.assertIn('@DEFAULT_MONITOR@', with_audio)
         self.assertIn('-map 1:a:0', with_audio)
+        self.assertIn('-filter_threads 2', with_audio)
+        self.assertIn('-c:v libx264 -threads:v 2', with_audio)
         self.assertIn('-f mpegts', with_audio)
-        self.assertNotIn('@DEFAULT_MONITOR@', obs.remote_command(audio=False))
+        self.assertIn('-omit_video_pes_length 0', with_audio)
+        without_audio = obs.remote_command(audio=False)
+        self.assertNotIn('@DEFAULT_MONITOR@', without_audio)
+        self.assertIn('-filter_threads 2', without_audio)
+        self.assertIn('-c:v libx264 -threads:v 2', without_audio)
+
+    def test_stalled_desktop_preview_cannot_block_obs(self):
+        with mock.patch.object(obs.threading.Thread, 'start'):
+            preview = obs.Preview(1)
+        preview.offer(b'ignored')
+        self.assertTrue(preview.chunks.empty())
+        preview.enabled = True
+        payload = b'G' * (188 * 6000)
+        receiver = Receiver()
+        self.assertEqual(obs.relay(io.BytesIO(payload), receiver, preview=preview), len(payload))
+        self.assertEqual(b''.join(receiver.chunks), payload)
+        self.assertTrue(preview.chunks.full())
+        self.assertFalse(preview.enabled)
+
+    def test_preview_commands_do_not_end_ssh_but_eof_still_does(self):
+        stopped, proc, preview = threading.Event(), mock.Mock(), mock.Mock()
+        proc.poll.return_value = None
+        def commands():
+            yield b'1'
+            self.assertTrue(preview.enabled)
+            self.assertFalse(stopped.is_set())
+            yield b'0'
+            self.assertFalse(preview.enabled)
+            self.assertFalse(stopped.is_set())
+            yield b''
+        with mock.patch.object(obs.os, 'read', side_effect=commands()):
+            obs.watch_control(0, proc, stopped, preview)
+        self.assertTrue(stopped.is_set())
+        proc.terminate.assert_called_once()
 
     def test_watchdog_ends_a_stalled_child_on_every_host_platform(self):
         class Child:

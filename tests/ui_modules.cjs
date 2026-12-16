@@ -175,6 +175,96 @@ test('CaptureUI exports pure helpers and mounts cleanly in Node', () => {
   ui.destroy();
 });
 
+function obsFixture() {
+  const { doc, win, el } = mockDom();
+  const streams = [], chunks = [], closed = [], readers = new Map();
+  let update, sequence = 0;
+  const obs = {
+    status: async () => ({ state: 'idle', supported: true }),
+    onState(fn) { update = fn; },
+    async openPreview() { return ++sequence; },
+    nextFrame(id) { return new Promise(resolve => readers.set(id, resolve)); },
+    async closePreview(id) { closed.push(id); readers.get(id)?.(null); },
+  };
+  win.frameApp = { obs };
+  win.VideoDecoder = class {
+    constructor() { this.reset(); }
+    reset() { this.state = 'unconfigured'; }
+    configure() { this.state = 'configured'; }
+    decode(chunk) { chunks.push(chunk); }
+    close() { this.state = 'closed'; }
+  };
+  win.EncodedVideoChunk = class { constructor(init) { Object.assign(this, init); } };
+  el('canvas').getContext = () => ({});
+  const ui = CaptureUI.mount({ document: doc, window: win, $: el, startPolling: false,
+    fetch(url, { signal }) {
+      streams.push({ url, signal });
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+    },
+  });
+  const state = value => update({ state: value, supported: true, port: 15099, alias: 'frame' });
+  return { ui, obs, state, streams, chunks, closed, readers };
+}
+
+test('Live joins a running OBS source without opening SSH and detaches independently', async () => {
+  const f = obsFixture();
+  f.state('running');
+  f.ui.toggleLive(true);
+  await Promise.resolve();
+  f.readers.get(1)(new Uint8Array([0, 0, 1, 9, 0xf0, 0, 0, 1, 0x67, 66, 0, 31, 0, 0, 1, 0x65]));
+  await Promise.resolve();
+  assert.equal(f.chunks[0].type, 'key');
+  f.ui.toggleLive(false);
+  assert.deepEqual(f.closed, [1]);
+  assert.equal(f.streams.length, 0);
+  f.ui.destroy();
+});
+
+test('starting OBS replaces the Live stream, stopping OBS restores it, and panels stay separate', async () => {
+  const f = obsFixture();
+  f.ui.toggleLive(true);
+  f.state('starting');
+  assert.equal(f.streams[0].signal.aborted, false);
+  f.state('running');
+  await Promise.resolve();
+  assert.equal(f.streams[0].signal.aborted, true);
+  assert.equal(f.readers.size, 1);
+  f.state('stopping');
+  f.state('idle');
+  await Promise.resolve();
+  assert.deepEqual(f.closed, [1]);
+  assert.equal(f.streams.length, 2);
+  assert.equal(f.ui.live, true);
+  f.ui.toggleLive(false);
+  f.ui.view = 'flat';
+  f.ui.desk.panels = [{ display: ':0', window: '0x123' }];
+  f.ui.toggleLive(true);
+  f.state('running');
+  assert.match(f.streams[2].url, /src=panel/);
+  assert.equal(f.streams[2].signal.aborted, false);
+  f.ui.destroy();
+});
+
+test('a lost OBS preview falls back to Live while a cancelled late preview stays off', async () => {
+  const f = obsFixture();
+  f.state('running');
+  f.ui.toggleLive(true);
+  await Promise.resolve();
+  f.readers.get(1)(null);
+  await new Promise(setImmediate);
+  f.state('failed');
+  assert.equal(f.streams.length, 1);
+  assert.equal(f.streams[0].signal.aborted, false);
+  f.ui.toggleLive(false);
+  f.state('running');
+  f.ui.toggleLive(true);
+  f.ui.toggleLive(false);
+  await Promise.resolve();
+  assert.deepEqual(f.closed, [1, 2]);
+  assert.equal(f.streams.length, 1);
+  f.ui.destroy();
+});
+
 test('StoreUI exports Flatpak quick picks, First-Day Essentials, Steam & source helpers, and mounts cleanly', () => {
   assert.ok(Array.isArray(StoreUI.QUICK) && StoreUI.QUICK.length >= 6);
   assert.ok(Array.isArray(StoreUI.FIRST_DAY_ITEMS) && StoreUI.FIRST_DAY_ITEMS.length >= 3);

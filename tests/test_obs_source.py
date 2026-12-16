@@ -348,6 +348,8 @@ class BlankSourceGuidanceTests(unittest.TestCase):
 
     def test_app_obs_setup_says_blank_until_sending(self):
         html = (ROOT / 'ui' / 'index.html').read_text(encoding='utf-8')
+        controls = html[html.index('id="obsControl"'):html.index('<summary>OBS setup</summary>')]
+        self.assertIn('turn Live off without interrupting the OBS Media Source', controls)
         setup = html[html.index('<summary>OBS setup</summary>'):html.index('</details>', html.index('<summary>OBS setup</summary>'))]
         self.assertIn('OBS stays blank until the status above says <strong>Sending</strong>', setup)
         self.assertIn('Use a Media Source, not a Browser Source.', setup)
