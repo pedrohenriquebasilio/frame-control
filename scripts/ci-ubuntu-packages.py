@@ -52,6 +52,11 @@ def install(packages, codename, architecture, run=subprocess.run):
                 '-o', 'Dir::State::lists=' + str(lists),
                 '-o', 'Dir::Cache::archives=' + str(archives),
                 '-o', 'APT::Update::Error-Mode=any',
+                # Skip optional description translations and command-not-found metadata;
+                # required signed Release and Packages indexes stay enabled and verified.
+                '-o', 'Acquire::Languages=none',
+                '-o', 'Acquire::IndexTargets::deb::Translations::DefaultEnabled=false',
+                '-o', 'Acquire::IndexTargets::deb::CNF::DefaultEnabled=false',
                 '-o', 'Acquire::Retries=1',
                 '-o', 'Acquire::http::Timeout=15',
                 '-o', 'Acquire::https::Timeout=15',

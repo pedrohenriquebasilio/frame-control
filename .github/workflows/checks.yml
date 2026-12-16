@@ -47,7 +47,13 @@ jobs:
           # Valve's devkit-utils (vendored; run by the Frame's python3). Most have no .py suffix.
           python -m py_compile $(find frame/devkit-utils -type f ! -name '*.*' ! -name LICENSE) frame/devkit-utils/devkit_utils/*.py
       - name: Server tests
-        run: python -m unittest discover -s tests -v
+        timeout-minutes: 45
+        run: >-
+          python -X faulthandler -c "import faulthandler, os, runpy, sys;
+          sys.path[0] = os.getcwd();
+          faulthandler.dump_traceback_later(2400, exit=True);
+          sys.argv = ['unittest', 'discover', '-s', 'tests', '-v'];
+          runpy.run_module('unittest', run_name='__main__')"
       - name: Linux Wireless Adapter doctor (read-only PC smoke)
         run: |
           python ui/frame_wireless_doctor.py --json > "$RUNNER_TEMP/linux-wireless-doctor.json"
@@ -87,9 +93,15 @@ jobs:
         # The dedicated wireless-windows job runs the live inventory on a fresh
         # Windows runner; do not repeat it after the full server suite has
         # consumed this runner's probe budget.
+        timeout-minutes: 45
         env:
           FRAME_SKIP_WINDOWS_WIRELESS_LIVE: "1"
-        run: python -m unittest discover -s tests -v
+        run: >-
+          python -X faulthandler -c "import faulthandler, os, runpy, sys;
+          sys.path[0] = os.getcwd();
+          faulthandler.dump_traceback_later(2400, exit=True);
+          sys.argv = ['unittest', 'discover', '-s', 'tests', '-v'];
+          runpy.run_module('unittest', run_name='__main__')"
 
   # Fast, PC-only Windows query validation, without capture libraries or a headset.
   wireless-windows:
