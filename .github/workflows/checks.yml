@@ -182,7 +182,10 @@ jobs:
         env:
           FRAMEY_AUDIT_CACHE: ${{ runner.temp }}/framey-catalog
           FRAMEY_AUDIT_OUTPUT: ${{ runner.temp }}/framey-e2e/catalog-result.json
-        run: scripts/e2e.sh
+        # Fake Frame uses public base images and runs outside framey-runtime-inputs.
+        run: |
+          config=$(mktemp -d "$RUNNER_TEMP/fakeframe-docker.XXXXXXXX")
+          DOCKER_CONFIG="$config" scripts/e2e.sh
       - name: Retain catalog verification and installer outcomes
         if: always()
         uses: actions/upload-artifact@v4
