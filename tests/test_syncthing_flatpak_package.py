@@ -122,6 +122,39 @@ class PreparedPackage(unittest.TestCase):
             self.module.COMMITS["x86_64"], self.module.COMMITS["aarch64"]
         )
 
+    def test_pinned_commits_stay_aligned_across_verifier_preparer_and_guest(self):
+        root = Path(__file__).resolve().parents[1]
+
+        def literal_assign(relative, name):
+            tree = ast.parse((root / relative).read_text())
+            node = next(
+                item.value for item in tree.body
+                if isinstance(item, ast.Assign) and any(
+                    isinstance(target, ast.Name) and target.id == name
+                    for target in item.targets
+                )
+            )
+            return ast.literal_eval(node)
+
+        verifier_commits = literal_assign("scripts/framey-verify-syncthing-flatpak.py", "COMMITS")
+        preparer_runtimes = literal_assign("scripts/framey-prepare-syncthing-flatpak.py", "RUNTIMES")
+        runtime_branch = literal_assign("scripts/framey-prepare-syncthing-flatpak.py", "RUNTIME_BRANCH")
+        guest_tree = ast.parse((root / "tests/decky-runtime/syncthing_flatpak_package.py").read_text())
+        guest_expected = next(
+            item.value.value for item in guest_tree.body
+            if isinstance(item, ast.Assign) and isinstance(item.value, ast.Subscript)
+            and any(isinstance(target, ast.Name) and target.id == "EXPECTED" for target in item.targets)
+        )
+        guest_commits = ast.literal_eval(guest_expected)
+        self.assertEqual(runtime_branch, "51")
+        for arch in ("x86_64", "aarch64"):
+            expected = {"app": verifier_commits[arch], "runtime": preparer_runtimes[arch]}
+            self.assertEqual(self.module.COMMITS[arch], expected)
+            self.assertEqual(guest_commits[arch], expected)
+        service_source = (root / "tests/decky-runtime/syncthing_service.py").read_text()
+        self.assertIn("launcher + ['paths']", service_source)
+        self.assertNotIn("'--paths'", service_source)
+
     def test_other_architecture_or_unsigned_or_unverified_closure_is_refused(self):
         report = self.prepared("aarch64")
         mutations = [
@@ -503,15 +536,29 @@ class RunArtifactCleanup(unittest.TestCase):
         for kind in ('runtime', 'app'):
             data = kind.encode() * 8
             (bundles / (kind + '.flatpak')).write_bytes(data)
-            expected[kind] = {'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data)}
+            expected[kind] = {
+                'sha256': hashlib.sha256(data).hexdigest(),
+                'bytes': len(data),
+                'commit': self.module.COMMITS['x86_64'][kind],
+            }
         key = self.folder / 'key.gpg'
         key.write_bytes(b'fixture key')
+        key_sha = hashlib.sha256(b'fixture key').hexdigest()
+        preparation = self.folder / 'preparation.json'
+        preparation.write_text(json.dumps({
+            'architecture': 'x86_64',
+            'commits': self.module.COMMITS['x86_64'],
+            'keySha256': key_sha,
+            'payloadIntegrityVerified': True,
+            'signatures': {'app': 1, 'runtime': 1},
+            'bundles': expected,
+        }))
         self.output = self.folder / 'run'
         self.argv = ['framey-test-syncthing-flatpak-package.py', '--rootfs-tar', str(rootfs),
-                     '--bundles', str(bundles), '--key', str(key), '--output', str(self.output)]
+                     '--bundles', str(bundles), '--key', str(key),
+                     '--preparation', str(preparation), '--output', str(self.output)]
         stack = [
-            patch.object(self.module, 'KEY_SHA256', hashlib.sha256(b'fixture key').hexdigest()),
-            patch.object(self.module, 'BUNDLES', expected),
+            patch.object(self.module, 'KEY_SHA256', key_sha),
             patch.object(self.module.platform, 'system', return_value='Linux'),
             patch.object(self.module.platform, 'machine', return_value='x86_64'),
             patch.object(self.module.shutil, 'which', return_value='/usr/bin/qemu-system-x86_64'),
@@ -559,6 +606,21 @@ class RunArtifactCleanup(unittest.TestCase):
         inputs = json.loads((self.output / 'inputs.json').read_text())
         self.assertEqual(len(inputs['initrdSha256']), 64)
         self.assertIs(inputs['bootArtifactsRetained'], False)
+
+    def test_missing_preparation_is_refused_on_both_architectures(self):
+        argv = [arg for index, arg in enumerate(self.argv)
+                if arg != '--preparation' and (index == 0 or self.argv[index - 1] != '--preparation')]
+        for arch, emulator in (('x86_64', '/usr/bin/qemu-system-x86_64'),
+                               ('aarch64', '/usr/bin/qemu-system-aarch64')):
+            with self.subTest(arch=arch), \
+                    patch.object(self.module.platform, 'machine', return_value=arch), \
+                    patch.object(self.module.shutil, 'which', return_value=emulator), \
+                    patch.object(sys, 'argv', argv), \
+                    contextlib.redirect_stderr(io.StringIO()) as stderr, \
+                    self.assertRaises(SystemExit) as raised:
+                self.module.main()
+            self.assertEqual(raised.exception.code, 2)
+            self.assertIn('--preparation', stderr.getvalue())
 
     def test_successful_run_removes_boot_images_and_keeps_evidence(self):
         package = {key: True for key in self.module.REQUIRED}

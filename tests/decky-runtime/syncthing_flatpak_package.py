@@ -22,12 +22,12 @@ PROGRESS = {}
 ARCH = os.uname().machine
 EXPECTED = {
     "x86_64": {
-        "app": "2be395a769ce7f1d8332892c1777d9f1f147ce7f66647864d87d5550e7061034",
-        "runtime": "2bb946ea4ebb050f6a32f90e979feb975b08280d1ff1aac881dec3d1361ad84d",
+        "app": "feb34cc64e3a89cae9372ffa5d96a21dc93d5b7ca4455dd8320c9b0e59baefcc",
+        "runtime": "18d6cb3c63a9e3578f1ae8607f67c8889bce00df7d7b57b60b282a9947a3bc1a",
     },
     "aarch64": {
-        "app": "b5116b67092a6d3bdeb202a0308c2d2ec8f53b980e75e88992781a01aa8937c0",
-        "runtime": "c3daeced6f88f9c4ffc4f88c798c48fffd395d873fc0d36b7fc73b753d7f59c9",
+        "app": "5c7563a19c5fab31c54df0b723b3228b8efd2e9e30ab3563ba3755663fabaf24",
+        "runtime": "84e184cec0a7d6fcb48298ab5e8621d11e15a94d14596438c2ffcaeeb97da911",
     },
 }[ARCH]
 
@@ -180,7 +180,7 @@ def main():
         report[kind + 'InstallElapsedSeconds'] = round(time.monotonic() - began, 3)
         report[kind + "InstallLog"] = log[-1000:]
         bundle.unlink()  # Only the assembled input created by this fixture.
-        target = APP if kind == "app" else "runtime/org.gnome.Platform/" + ARCH + "/49"
+        target = APP if kind == "app" else "runtime/org.gnome.Platform/" + ARCH + "/51"
         actual = flat("info", "--user", "--show-commit", target)
         assert actual == EXPECTED[kind], (kind, actual)
         report[kind + "InstalledCommit"] = actual
@@ -206,7 +206,7 @@ def main():
     assert not report["userOverrides"]
     report["signedBundlesInstalled"] = True
     report["reportedVersion"] = execute("--version")
-    assert "v1.27.3" in report["reportedVersion"]
+    assert "v2.2.0" in report["reportedVersion"]
     info = flat("run", "--command=cat", APP, "/.flatpak-info")
     config = configparser.ConfigParser()
     config.read_string(info)

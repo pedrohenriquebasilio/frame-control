@@ -74,6 +74,35 @@ class PreparationInput(unittest.TestCase):
                 (directory / "fetch-report.json").read_text(),
             )
 
+    def test_obsolete_runtime_branch_binding_is_refused_before_child_fetch(self):
+        metadata = {
+            "ostree.ref-binding": GLib.Variant("as", ["runtime/org.gnome.Platform/x86_64/49"]),
+            "ostree.collection-binding": GLib.Variant("s", "org.flathub.Stable"),
+        }
+        commit = GLib.Variant(
+            "(a{sv}aya(say)sstayay)",
+            (metadata, b"", [], "subject", "body", 0, bytes(32), bytes(32)),
+        )
+        data = commit.get_data_as_bytes().get_data()
+        checksum = hashlib.sha256(data).hexdigest()
+        visited = []
+
+        def download(url, _limit):
+            visited.append(url)
+            return data if url.endswith(".commit") else b"detached signature"
+
+        with tempfile.TemporaryDirectory() as temporary, patch.object(
+            self.module, "pins", return_value={"runtime": checksum}
+        ), patch.object(
+            self.module, "public_key", return_value=b"pinned key"
+        ), patch.object(
+            self.module.fetcher, "download", side_effect=download
+        ):
+            directory = Path(temporary) / "stale-runtime"
+            with self.assertRaisesRegex(ValueError, "binding"):
+                self.module.fetch(directory, "x86_64", [])
+            self.assertEqual(len(visited), 3)
+
     def test_seed_symlink_cannot_be_used_as_a_payload_object(self):
         checksum = "a" * 64
         with tempfile.TemporaryDirectory() as temporary:
