@@ -20,13 +20,13 @@ from gi.repository import Gio, GLib
 
 APP = 'me.kozec.syncthingtk'
 COMMITS = {
-    'x86_64': '2be395a769ce7f1d8332892c1777d9f1f147ce7f66647864d87d5550e7061034',
-    'aarch64': 'b5116b67092a6d3bdeb202a0308c2d2ec8f53b980e75e88992781a01aa8937c0',
+    'x86_64': 'feb34cc64e3a89cae9372ffa5d96a21dc93d5b7ca4455dd8320c9b0e59baefcc',
+    'aarch64': '5c7563a19c5fab31c54df0b723b3228b8efd2e9e30ab3563ba3755663fabaf24',
 }
 DESCRIPTOR_SHA256 = '3371dd250e61d9e1633630073fefda153cd4426f72f4afa0c3373ae2e8fea03a'
 KEY_SHA256 = '8bdc20abc4e19c0796460beb5bfe0e7aa4138716999e19c6f2dbdd78cc41aeaa'
 # Signed x86_64 tree's /files/bin/syncthing content object, used for refusal.
-BINARY_OBJECT = 'd32257b286fe812ac1b68c812d2fb233fe35f56e66c0a52703186ec8f551e6dc'
+BINARY_OBJECT = 'b79ca15bb1779fda3255b5bf6f1921221187d40397e28224cf817ea11a4d713c'
 
 
 def sha(data):

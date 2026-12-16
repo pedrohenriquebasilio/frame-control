@@ -212,7 +212,7 @@ def main(signed_flatpak=False):
     )
     home = Path.home()
     app = 'me.kozec.syncthingtk' if signed_flatpak else 'org.framey.Syncthing'
-    version = 'v1.27.3' if signed_flatpak else 'v2.1.7'
+    version = 'v2.2.0' if signed_flatpak else 'v2.1.7'
     launcher = (
         ['/usr/bin/flatpak', 'run', '--die-with-parent', '--env=STNOUPGRADE=1',
          '--command=syncthing', app]
@@ -243,7 +243,7 @@ def main(signed_flatpak=False):
     original_legacy = legacy.read_bytes()
     if signed_flatpak:
         # Use the package's actual default; the candidate unit adds no --home.
-        paths = subprocess.check_output(launcher + ['--paths'], text=True, timeout=40)
+        paths = subprocess.check_output(launcher + ['paths'], text=True, timeout=40)
         lines = paths.splitlines()
         config_path = Path(lines[lines.index('Configuration file:') + 1].strip())
         runtime = config_path.parent
@@ -497,7 +497,7 @@ def main(signed_flatpak=False):
             except FileNotFoundError as error:
                 diagnostic.append({'pid': int(process.name), 'missing': str(error)})
                 continue
-        # v1.27.3 may retain a launcher/monitor as well as its server process.
+        # Syncthing may retain a launcher/monitor as well as its server process.
         # Every matching process must satisfy the same executable/namespace,
         # signed commit and ancestry proof; all are checked after stop.
         assert identities, diagnostic
