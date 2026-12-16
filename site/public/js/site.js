@@ -72,16 +72,16 @@ if (versionEls.length) {
   fetch(`https://api.github.com/repos/${SITE.repo}/releases/latest`, { headers: { accept: "application/vnd.github+json" } })
     .then((r) => (r.ok ? r.json() : Promise.reject()))
     .then((release) => {
-      if (typeof release?.tag_name !== "string" || !release.tag_name) return;
+      const tag = typeof release?.tag_name === "string" ? release.tag_name.trim() : "";
+      const releaseUrl = typeof release?.html_url === "string" ? release.html_url.trim() : "";
+      const expectedUrl = `https://github.com/${SITE.repo}/releases/tag/${encodeURIComponent(tag)}`;
+      if (!tag || /[/?#\\\s]/.test(tag) || tag.includes("..") || releaseUrl !== expectedUrl) return;
       for (const el of versionEls) {
-        el.textContent = release.tag_name;
+        el.textContent = tag;
         el.closest("[hidden]")?.removeAttribute("hidden");
       }
-      const releaseUrl = release?.html_url;
-      if (typeof releaseUrl === "string" && releaseUrl.startsWith(`https://github.com/${SITE.repo}/releases/`)) {
-        for (const link of document.querySelectorAll("[data-release-link]")) {
-          link.href = releaseUrl;
-        }
+      for (const link of document.querySelectorAll("[data-release-link]")) {
+        link.href = releaseUrl;
       }
     })
     .catch(() => {});

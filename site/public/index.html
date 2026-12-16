@@ -4,19 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Frame Control: manage your Steam Frame from your computer</title>
-<meta name="description" content="Free, open-source desktop app for the Valve Steam Frame on Windows, Linux and macOS, plus iOS and Android companion betas. Import previously sideloaded apps, verify and restore backups offline, mirror the headset to OBS, install VR APKs and ARM64 Flatpaks, and run SSH tools.">
+<meta name="description" content="Free, open-source desktop app for the Valve Steam Frame on Windows, Linux and macOS, plus iOS and Android companion betas. Import previously sideloaded apps, verify backups offline, restore selected saves, mirror the headset to OBS, install VR APKs and ARM64 Flatpaks, and run SSH tools.">
 <meta name="theme-color" content="#0e141b">
 <link rel="icon" href="/favicon.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Frame Control">
-<meta property="og:description" content="Manage your Valve Steam Frame from Windows, Linux or macOS. Import existing sideloaded apps, verify and restore backups, capture to OBS, install VR APKs and run SSH tools. Free and open source.">
+<meta property="og:description" content="Manage your Valve Steam Frame from Windows, Linux or macOS. Import existing sideloaded apps, verify backups offline, restore selected saves, capture to OBS, install VR APKs and run SSH tools. Free and open source.">
 <meta property="og:image" content="https://framecontrol.fun/img/og.jpg">
 <link rel="canonical" href="https://framecontrol.fun/">
 <meta property="og:url" content="https://framecontrol.fun/">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="/css/site.css?v=20261216-v0470">
-<script src="/js/site.js?v=20261216-v0470" defer></script>
+<link rel="stylesheet" href="/css/site.css?v=20261216-v0470-2">
+<script src="/js/site.js?v=20261216-v0470-2" defer></script>
 </head>
 <body>
 
@@ -49,9 +49,9 @@
 <main>
 <section class="hero">
   <div class="wrap">
-    <a class="eyebrow release-pill" href="#whats-new"><b>New in v0.4.70</b><span class="sep"> · </span><span class="plats">Import existing apps &amp; verified backups&nbsp;→</span></a>
-    <h1>Your Steam Frame, <span>managed from your desk.</span></h1>
-    <p class="lede">Manage your Steam library, VR APKs, Quest imports, ARM64 Flatpaks, and already sideloaded apps from one desktop window, alongside live OBS capture, verified backups, and SSH tools. Install Frame Control on Windows, Linux, or macOS and connect to your Frame over SSH. This site provides downloads and guides, not browser control.</p>
+    <a class="eyebrow release-pill" href="#whats-new"><b>New in v0.4.70</b><span class="sep"> · </span><span class="plats">Import existing apps&nbsp;→</span></a>
+    <h1>Your Steam&nbsp;Frame, <span>managed from your desk.</span></h1>
+    <p class="lede">Bring in apps you’ve already sideloaded, back up your saves and stream your view to OBS. Free for Windows, macOS and Linux.</p>
     <div class="cta">
       <a class="btn primary" id="hero-download" href="#download">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 20h16"/></svg>
@@ -74,8 +74,8 @@
   <div class="wrap">
     <div class="head">
       <span class="kicker">New in v0.4.70</span>
-      <h2>Bring your existing sideloaded apps into Frame Control</h2>
-      <p>Version 0.4.70 adds read-only import for apps already on your headset, offline backup verification and selected restore, safer file sends, and faster connection retries.</p>
+      <h2>Import apps without reinstalling them</h2>
+      <p>Bring apps you’ve already sideloaded into Frame Control while keeping your original launchers, saves and files untouched.</p>
       <div class="release-actions">
         <a class="btn small ghost" href="https://github.com/saphid/frame-control/releases/tag/v0.4.70">Read v0.4.70 release notes →</a>
         <a class="btn small primary" href="#download">Download Frame Control</a>
@@ -84,39 +84,39 @@
 
     <div class="release-spotlight">
       <div class="release-copy">
-        <span class="release-tag">Read-only reference import</span>
-        <h3>Find apps you already installed, without touching their files</h3>
-        <div class="path-bar" aria-label="Import existing apps path">
-          <span class="path-step">Apps</span><span class="path-sep" aria-hidden="true">→</span>
-          <span class="path-step">Installed</span><span class="path-sep" aria-hidden="true">→</span>
-          <span class="path-step">Import existing…</span><span class="path-sep" aria-hidden="true">→</span>
-          <span class="path-step">Import selected</span>
-        </div>
         <ol class="release-steps">
           <li>Open <strong>Apps → Installed</strong> and choose <strong>Import existing…</strong> (also in <strong>＋ Add / Install</strong> or <strong>Games → Installed → Sideloaded</strong>).</li>
-          <li>Frame Control scans your Frame read-only for Android and Lepton apps, non-Steam shortcuts, external Devkit games, Flatpaks, and desktop entries, then saves local references without altering launchers, saves, shortcuts, or containers.</li>
-          <li>Pick what you want and click <strong>Import selected</strong>. Find imported entries anytime with <strong>Filters → Imported</strong> or <strong>Filter your apps</strong>.</li>
-          <li><strong>Open</strong> works only when the Frame confirms an active-account Steam shortcut or owning Devkit game whose target still exists. Unlinked Android folders, Lepton APKs, unlinked Flatpaks, and desktop entries stay reference-only, and raw commands never run. Open <strong>Details</strong> (<strong>⋯</strong>) and choose <strong>Remove reference…</strong> to clear only Frame Control’s entry while leaving the app, launcher, and saves intact.</li>
+          <li>Review what Frame Control finds, check the apps you want, and click <strong>Import selected</strong>. Nothing is imported until you select it.</li>
+          <li>Find imported apps anytime under <strong>Filters → Imported</strong> or with <strong>Filter your apps</strong>.</li>
         </ol>
+        <div class="release-details">
+          <p><strong>Safe open</strong> launches confirmed Steam shortcuts and Devkit games on your active account. <strong>Reference only</strong> lists unlinked Android folders, Lepton APKs, unlinked Flatpaks and desktop entries without running raw commands.</p>
+          <p>Steam accounts on the same headset share unlinked references. Open <strong>Details</strong> (<strong>⋯</strong>) and choose <strong>Remove reference…</strong> to clear Frame Control’s entry while leaving your app, launcher and saves intact.</p>
+        </div>
       </div>
       <figure class="release-shot">
-        <img src="/img/import-existing.jpg" width="1320" height="1080" loading="lazy" alt="Frame Control Apps Installed view with the Import existing apps dialog open, showing read-only discovery of Android and Lepton shortcuts, external Devkit games, and Flatpaks with Safe open and Reference only badges and an Import selected button.">
-        <figcaption>Shipped v0.4.70 Import existing apps dialog rendered with sample fixture entries. Original launchers, saves, and files stay untouched.</figcaption>
+        <a class="release-shot-link" href="/img/import-existing.jpg">
+          <img src="/img/import-existing.jpg" width="1320" height="1080" loading="lazy" alt="Frame Control Import existing apps dialog showing example Android, Devkit and Flatpak apps with Safe open and Reference only badges and an Import selected button.">
+        </a>
+        <figcaption>
+          <span>Import existing apps in v0.4.70 (example entries)</span>
+          <a href="/img/import-existing.jpg">View full-resolution screenshot →</a>
+        </figcaption>
       </figure>
     </div>
 
     <div class="release-grid">
       <article class="card">
-        <h3>Offline backup verification &amp; selected restore</h3>
-        <p>In <strong>Tools → Backup &amp; recovery</strong>, run <strong>Verify</strong> on any copy offline and review <strong>Saved</strong>, <strong>Skipped</strong>, and <strong>Unknown</strong> before a reset. Use <strong>Review restore…</strong> and <strong>Restore selected</strong> to copy chosen items back to the matched headset, with replaced files kept in <code>restore-previous</code>. <strong>Include private Android app data</strong> is off by default, and backups are unencrypted so keep them private.</p>
+        <h3>Check a backup before a reset</h3>
+        <p>Run <strong>Verify</strong> offline in <strong>Tools → Backup &amp; recovery</strong> to check saved, skipped and unknown items. Restore requires your connected headset via <strong>Review restore…</strong> and <strong>Restore selected</strong>. Most replaced files go to <code>restore-previous</code>, while Android keeps each app’s previous folder separately. Private Android data is opt-in, and unencrypted backups may contain sign-ins.</p>
       </article>
       <article class="card">
-        <h3>Keep both default for Send to Frame</h3>
-        <p><strong>Tools → Send to Frame</strong> defaults to <strong>Keep both (number the new file)</strong> when a filename already exists in Downloads. Switch to <strong>Replace existing files for the next send only</strong> whenever you want to overwrite a single batch.</p>
+        <h3>Keep both files</h3>
+        <p><strong>Tools → Send to Frame</strong> now defaults to <strong>Keep both (number the new file)</strong> when a filename already exists in Downloads. Choose <strong>Replace existing files for the next send only</strong> to overwrite a single batch, and later transfers return to keeping both.</p>
       </article>
       <article class="card">
-        <h3>Connection retry &amp; version rollback</h3>
-        <p>After pairing, <strong>Retry connection</strong> reconnects without pairing again, and <strong>Stop waiting</strong> cancels locally without revoking a late approval. You can also roll back to an earlier build under <strong>Settings → Privacy &amp; updates</strong>.</p>
+        <h3>Reconnect without pairing again</h3>
+        <p>If your first connection drops after pairing, wake the headset and choose <strong>Retry connection</strong> instead of pairing again. Choose <strong>Stop waiting</strong> to cancel locally without revoking a late approval on the Frame.</p>
       </article>
     </div>
   </div>
@@ -176,12 +176,12 @@
       <div class="card">
         <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg></div>
         <h3>Backup &amp; recovery</h3>
-        <p>Back up supported saves and settings, verify files offline, review what was skipped, and restore selected items after a reset. Private Android app data is optional and off by default. Backups are unencrypted and may contain sign-ins.</p>
+        <p>Back up supported saves and settings, verify backups offline, and restore selected items once your headset is connected. Private Android app data is opt-in, and backups are unencrypted and may contain sign-ins.</p>
       </div>
       <div class="card">
         <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></div>
         <h3>Frame Control in VR</h3>
-        <p>Existing optional experimental SteamVR dashboard panel under <strong>Tools → Frame Control in VR</strong>. Runs on loopback inside the headset for live status, Return to Game Mode, force-quitting stuck games, screenshots, recording, Decky plugins through Framey, and isolated local extensions.</p>
+        <p>Opt-in, experimental SteamVR dashboard panel under <strong>Tools → Frame Control in VR</strong>. Runs locally inside the headset for live status, Return to Game Mode, force-quitting stuck games, screenshots, recording, compatible Decky plugins through Framey, and local extensions.</p>
       </div>
       <div class="card">
         <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg></div>
@@ -229,7 +229,7 @@
         <ul>
           <li>Local loopback <a href="/guides/obs-headset-source/">OBS Headset Source</a> (Windows, macOS, Linux) plus automatic screenshot and Steam clip sync</li>
           <li>ARM64 pre-checked Flathub installs (Moonlight, VLC, Firefox, Chromium, Vesktop) with x86_64 fallback guidance and <a href="/guides/webxr-chromium/">WebXR in Chromium</a></li>
-          <li>Offline backup verification, selected restore, Return to Game Mode, existing optional experimental <strong>Tools → Frame Control in VR</strong>, and <a href="/guides/tailscale/">Tailscale remote access</a></li>
+          <li>Offline backup verification, connected restore of selected saves, Return to Game Mode, opt-in experimental <strong>Tools → Frame Control in VR</strong>, and <a href="/guides/tailscale/">Tailscale remote access</a></li>
         </ul>
       </div>
       <img src="/img/tools.jpg" width="1600" height="600" loading="lazy" alt="The Tools tab: SSH, SFTP, Steam Link, remote desktop, capture, backup and power controls.">
@@ -274,7 +274,7 @@
     <div class="head">
       <span class="kicker">Setup</span>
       <h2>Connect your computer to the Frame</h2>
-      <p>First <a href="#download">install and open the desktop app</a>. Keep the headset awake on the same trusted network as your computer — guest Wi-Fi or client isolation can block discovery and SSH.</p>
+      <p>First <a href="#download">install and open the desktop app</a> on Windows, Linux or macOS and connect to your Frame over SSH — this site provides downloads and guides, not browser control. Keep the headset awake on the same trusted network as your computer, since guest Wi-Fi or client isolation can block discovery and SSH.</p>
     </div>
     <div class="steps">
       <div class="card">
