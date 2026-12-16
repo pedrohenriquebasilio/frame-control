@@ -106,7 +106,21 @@ jobs:
       - name: Build
         working-directory: app
         shell: bash
-        run: npm ci && npm run ${{ matrix.script }}
+        run: |
+          npm ci
+          if [[ "$RUNNER_OS" != macOS ]]; then
+            exec npm run ${{ matrix.script }}
+          fi
+          log="$RUNNER_TEMP/mac-package.log"
+          if npm run ${{ matrix.script }} 2>&1 | tee "$log"; then
+            exit 0
+          fi
+          # hdiutil can still be busy when dmgbuild tries to eject its volume.
+          # Retry once, keeping the failed build out of all upload globs.
+          grep -q "DMGError: Unable to detach device cleanly: hdiutil: .*Resource busy" "$log" || exit 1
+          mv dist "$(mktemp -d "$RUNNER_TEMP/failed-mac.XXXXXXXX")/dist"
+          sleep 10
+          npm run ${{ matrix.script }}
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
       - name: Check installer outputs before upload
