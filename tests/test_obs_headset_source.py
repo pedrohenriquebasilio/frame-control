@@ -82,7 +82,37 @@ class ObsSourceTests(unittest.TestCase):
         self.assertIn('@DEFAULT_MONITOR@', with_audio)
         self.assertIn('-map 1:a:0', with_audio)
         self.assertIn('-f mpegts', with_audio)
+        self.assertIn('-omit_video_pes_length 0', with_audio)
         self.assertNotIn('@DEFAULT_MONITOR@', obs.remote_command(audio=False))
+
+    def test_stalled_desktop_preview_cannot_block_obs(self):
+        with mock.patch.object(obs.threading.Thread, 'start'):
+            preview = obs.Preview(1)
+        preview.offer(b'ignored')
+        self.assertTrue(preview.chunks.empty())
+        preview.enabled = True
+        payload = b'G' * (188 * 6000)
+        receiver = Receiver()
+        self.assertEqual(obs.relay(io.BytesIO(payload), receiver, preview=preview), len(payload))
+        self.assertEqual(b''.join(receiver.chunks), payload)
+        self.assertTrue(preview.chunks.full())
+        self.assertFalse(preview.enabled)
+
+    def test_preview_commands_do_not_end_ssh_but_eof_still_does(self):
+        stopped, proc, preview = threading.Event(), mock.Mock(), mock.Mock()
+        proc.poll.return_value = None
+        def commands():
+            yield b'1'
+            self.assertTrue(preview.enabled)
+            self.assertFalse(stopped.is_set())
+            yield b'0'
+            self.assertFalse(preview.enabled)
+            self.assertFalse(stopped.is_set())
+            yield b''
+        with mock.patch.object(obs.os, 'read', side_effect=commands()):
+            obs.watch_control(0, proc, stopped, preview)
+        self.assertTrue(stopped.is_set())
+        proc.terminate.assert_called_once()
 
     def test_watchdog_ends_a_stalled_child_on_every_host_platform(self):
         class Child:

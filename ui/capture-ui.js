@@ -28,7 +28,15 @@
 
   function nalTypes(au) {
     const types = [];
-    for (let i = 0; i + 3 < au.length; i++) if (startCode(au, i)) { types.push(au[i + 3] & 0x1f); i += 3; }
+    for (let i = 0; i + 3 < au.length; i++) {
+      if (!startCode(au, i)) continue;
+      const type = au[i + 3] & 0x1f;
+      types.push(type);
+      // x264 puts the headers before the first slice. Further slices in
+      // this picture cannot change whether it is a keyframe.
+      if (type === 1 || type === 5) break;
+      i += 3;
+    }
     return types;
   }
 
@@ -98,7 +106,8 @@
     let lastImg = null, lastSource = null, lastShot = null, viewGen = 0;
     let zoom = 1, panX = 0, panY = 0;
     let liveFailures = 0, liveGen = 0;
-    const video = { ctl: null, dec: null, gen: 0 };
+    const video = { ctl: null, dec: null, gen: 0, shared: false };
+    let obsState = { state: "idle" };
     const desk = { panels: [], focus: null, pick: "", timer: null, loaded: false, shown: null, why: "", error: "", request: 0, watch: 0 };
     const shots = { list: [], sig: null, thumbs: new Map(), loading: null, gen: 0, fill: 0 };
     const autoSync = { s: null, copied: null };
@@ -247,6 +256,24 @@
       } else liveLoop();
     }
 
+    async function readObsPreview(obs, signal, onFrame) {
+      const id = await obs.openPreview();
+      if (id == null) return;
+      const close = () => obs.closePreview(id).catch(() => {});
+      if (signal.aborted) return close();
+      signal.addEventListener("abort", close, { once: true });
+      try {
+        while (!signal.aborted) {
+          const data = await obs.nextFrame(id);
+          if (!data || signal.aborted) return;
+          onFrame(data);
+        }
+      } finally {
+        signal.removeEventListener("abort", close);
+        if (!signal.aborted) close();
+      }
+    }
+
     async function startVideo() {
       const gen = ++video.gen, ctl = new AbortCtl();
       video.ctl = ctl;
@@ -256,7 +283,7 @@
       const c = $("canvas"), ctx = c.getContext("2d");
       const VideoDecoderCtor = win.VideoDecoder;
       const EncodedVideoChunkCtor = win.EncodedVideoChunk;
-      const dec = video.dec = new VideoDecoderCtor({
+      const decoderOptions = {
         output: frame => {
           if (gen !== video.gen) return frame.close();
           if (c.width !== frame.displayWidth || c.height !== frame.displayHeight) {
@@ -283,15 +310,11 @@
           }
         },
         error: e => log("Video decoder: " + e.message, "e"),
-      });
+      };
+      let dec = video.dec = new VideoDecoderCtor(decoderOptions);
       const panel = view === "flat" ? deskPanel() : null;
       desk.shown = null;
       video.label = panel ? `Desktop · ${panel.name || "panel"}` : "Headset view";
-      const query = panel ? `src=panel&window=${panel.window}&display=${encodeURIComponent(panel.display)}&${STREAM_QUERY}` : STREAM_QUERY;
-      const r = await fetchFn(`/api/stream?${query}`, { headers: { "X-Frame-UI": getUiKey() }, signal: ctl.signal });
-      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
-      const reader = r.body.getReader();
-      let buf = new Uint8Array(0), scan = 0, auStart = -1;
       const onAU = au => {
         const types = nalTypes(au), key = types.includes(5);
         if (dec.state === "unconfigured") {
@@ -309,6 +332,27 @@
         dec.decode(new EncodedVideoChunkCtor({ type: key ? "key" : "delta", timestamp: ts, data: au }));
         ts += 1e6 / STREAM_FPS;
       };
+      const obs = win.frameApp?.obs;
+      if (view === "headset" && obsState.state === "running" && obs?.openPreview) {
+        // The desktop relay already has this image. Pull one complete video
+        // frame at a time and leave the audio and OBS receiver untouched.
+        video.shared = true;
+        try {
+          await readObsPreview(obs, ctl.signal, onAU);
+        } catch (e) {
+          if (!ctl.signal.aborted) log("OBS preview unavailable: " + e.message, "e");
+        }
+        if (ctl.signal.aborted) return;
+        video.shared = false;
+        needKey = true;
+        if (dec.state !== "closed") dec.close();
+        dec = video.dec = new VideoDecoderCtor(decoderOptions);
+      }
+      const query = panel ? `src=panel&window=${panel.window}&display=${encodeURIComponent(panel.display)}&${STREAM_QUERY}` : STREAM_QUERY;
+      const r = await fetchFn(`/api/stream?${query}`, { headers: { "X-Frame-UI": getUiKey() }, signal: ctl.signal });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
+      const reader = r.body.getReader();
+      let buf = new Uint8Array(0), scan = 0, auStart = -1;
       for (;;) {
         const { value, done } = await reader.read();
         if (done || gen !== video.gen) break;
@@ -332,6 +376,7 @@
       if (video.ctl) video.ctl.abort();
       if (video.dec && video.dec.state !== "closed") video.dec.close();
       video.ctl = video.dec = null;
+      video.shared = false;
       $("viewer")?.classList?.remove("busy");
       if (lastSource === "video") {
         if ($("srcBadge")) $("srcBadge").textContent = `${video.label || "Headset view"} · video (stopped)`;
@@ -905,14 +950,21 @@
       if (win.frameApp?.obs && $("obsControl")) {
         const obs = win.frameApp.obs;
         const wrap = $("obsControl"), button = $("obsBtn"), status = $("obsStatus");
-        let obsState = { state: "idle" };
+        let revision = 0;
         const port = $("obsPort"), input = $("obsUrl");
         port.oninput = () => { input.value = `udp://127.0.0.1:${port.value}`; };
         $("obsCopyUrl").onclick = e => act("Copy OBS URL", () => copyText(input.value), e.currentTarget);
         $("obsCopyFormat").onclick = e => act("Copy OBS format", () => copyText("mpegts"), e.currentTarget);
         const showObs = next => {
           if (!next) return;
+          revision++;
+          const wasRunning = obsState.state === "running";
           obsState = next;
+          const running = next.state === "running";
+          if (live && video.ctl && view === "headset" && obs.openPreview &&
+              wasRunning !== running && video.shared !== running) {
+            toggleLive(true);
+          }
           wrap.hidden = !next.supported;
           const active = next.state === "starting" || next.state === "running";
           button.textContent = active ? "Stop OBS source" : "Start OBS source";
@@ -925,13 +977,14 @@
             : next.state === "failed" ? next.error : "";
         };
         obs.onState(showObs);
-        obs.status().then(showObs).catch(() => {});
+        obs.status().then(next => { if (!revision) showObs(next); }).catch(() => {});
         button.onclick = async e => {
+          const before = revision;
           const stopping = obsState.state === "starting" || obsState.state === "running";
           if (!stopping && !port.reportValidity()) return;
           const result = await act(stopping ? "Stop OBS source" : "Start OBS source",
             () => stopping ? obs.stop() : obs.start(Number(port.value)), e.currentTarget);
-          if (result) showObs(result);
+          if (result && revision === before) showObs(result);
         };
       }
       if ($("clipList")) {

@@ -38,6 +38,7 @@
     "files": [
       "main.js",
       "obs-source.js",
+      "obs-video.js",
       "clipboard-image.js",
       "preload.js",
       "install-link.js",

@@ -2,6 +2,7 @@
 
 const PACKET_SIZE = 188;
 const MAX_PES = 8 * 1024 * 1024;
+const START_CODE = Buffer.from([0, 0, 1]);
 
 function createObsVideo(onFrame) {
   let pending = Buffer.alloc(0);
@@ -9,11 +10,13 @@ function createObsVideo(onFrame) {
   let counter = null;
   let parts = [];
   let size = 0;
+  let expected = 0;
   let recovering = true;
 
   function discard() {
     parts = [];
     size = 0;
+    expected = 0;
     recovering = true;
   }
 
@@ -22,6 +25,7 @@ function createObsVideo(onFrame) {
     const pes = Buffer.concat(parts, size);
     parts = [];
     size = 0;
+    expected = 0;
     if (pes.length < 9 || pes[0] !== 0 || pes[1] !== 0 || pes[2] !== 1 || pes[3] !== 0xe0 || (pes[6] & 0xc0) !== 0x80) {
       discard();
       return;
@@ -34,19 +38,21 @@ function createObsVideo(onFrame) {
       return;
     }
     const frame = pes.subarray(start, end);
-    let idr = false;
+    let slice = 0;
     let aud = false;
-    for (let i = 0; i + 3 < frame.length; i++) {
-      if (frame[i] === 0 && frame[i + 1] === 0 && frame[i + 2] === 1) {
-        const type = frame[i + 3] & 31;
-        if (type === 5) idr = true;
-        if (type === 9) aud = true;
+    for (let i = frame.indexOf(START_CODE); i >= 0; i = frame.indexOf(START_CODE, i + 4)) {
+      const type = frame[i + 3] & 31;
+      if (type === 9) aud = true;
+      if (type === 1 || type === 5) {
+        slice = type;
+        break;
       }
     }
-    if (!aud) { discard(); return; }
+    if (!aud || !slice) { discard(); return; }
+    const idr = slice === 5;
     if (recovering && !idr) return;
     recovering = false;
-    onFrame(frame);
+    onFrame(frame, idr);
   }
 
   function packet(p) {
@@ -58,7 +64,7 @@ function createObsVideo(onFrame) {
     let discontinuity = false;
     if (control & 2) {
       const length = p[4];
-      if (length > 183 || 5 + length > PACKET_SIZE) {
+      if (5 + length > PACKET_SIZE) {
         if (packetPid === pid) { discard(); counter = null; }
         return;
       }
@@ -67,9 +73,8 @@ function createObsVideo(onFrame) {
     }
     const hasPayload = !!(control & 1) && offset < PACKET_SIZE;
     const payload = p.subarray(offset);
-    if (pid === null && !damaged && hasPayload && start && payload.length >= 4 && payload[0] === 0 && payload[1] === 0 && payload[2] === 1 && payload[3] === 0xe0) {
-      pid = packetPid;
-    }
+    const videoStart = start && payload.length >= 4 && payload.readUInt32BE() === 0x000001e0;
+    if (pid === null && !damaged && hasPayload && videoStart) pid = packetPid;
     if (packetPid !== pid) return;
     if (damaged || discontinuity) { discard(); counter = null; }
     if (damaged || !hasPayload) return;
@@ -78,11 +83,16 @@ function createObsVideo(onFrame) {
     counter = cc;
     if (start) {
       finish();
-      if (payload.length < 4 || payload[0] !== 0 || payload[1] !== 0 || payload[2] !== 1 || payload[3] !== 0xe0) { discard(); return; }
+      if (!videoStart) { discard(); return; }
+      // FFmpeg leaves the size at zero for a frame too large for a 16-bit
+      // PES length. Only those frames have to wait for the next start.
+      const declared = payload.length >= 6 ? payload.readUInt16BE(4) : 0;
+      expected = declared ? declared + 6 : 0;
     } else if (!size) return;
     if (size + payload.length > MAX_PES) { discard(); return; }
     parts.push(payload);
     size += payload.length;
+    if (expected && size >= expected) finish();
   }
 
   function reset() {
@@ -95,23 +105,19 @@ function createObsVideo(onFrame) {
   return {
     push(chunk) {
       if (!Buffer.isBuffer(chunk)) throw new TypeError('chunk must be a Buffer');
-      // Limit retained input even when callers supply a large chunk.
+      const data = pending.length ? Buffer.concat([pending, chunk]) : chunk;
       let pos = 0;
-      while (pos < chunk.length) {
-        const take = Math.min(chunk.length - pos, PACKET_SIZE * 2 - pending.length);
-        pending = Buffer.concat([pending, chunk.subarray(pos, pos + take)]);
-        pos += take;
-        while (pending.length >= PACKET_SIZE) {
-          if (pending[0] !== 0x47 || (pending.length >= PACKET_SIZE * 2 && pending[PACKET_SIZE] !== 0x47)) {
-            discard();
-            counter = null;
-            pending = pending.subarray(1);
-            continue;
-          }
-          packet(pending.subarray(0, PACKET_SIZE));
-          pending = pending.subarray(PACKET_SIZE);
+      while (pos + PACKET_SIZE <= data.length) {
+        if (data[pos] !== 0x47 || (pos + PACKET_SIZE * 2 <= data.length && data[pos + PACKET_SIZE] !== 0x47)) {
+          discard();
+          counter = null;
+          pos++;
+          continue;
         }
+        packet(data.subarray(pos, pos + PACKET_SIZE));
+        pos += PACKET_SIZE;
       }
+      pending = data.subarray(pos);
     },
     reset
   };

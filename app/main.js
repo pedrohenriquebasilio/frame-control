@@ -371,6 +371,10 @@ const stopObs = () => obsSource.stop();
 ipcMain.handle("obs:status", e => fromUi(e) ? publicObs() : null);
 ipcMain.handle("obs:start", (e, port) => fromUi(e) ? obsSource.start(activeAlias(), port) : null);
 ipcMain.handle("obs:stop", e => fromUi(e) ? stopObs() : null);
+const canPreviewObs = e => fromUi(e) && publicObs().alias === activeAlias();
+ipcMain.handle("obs:preview-open", e => canPreviewObs(e) ? obsSource.openPreview() : null);
+ipcMain.handle("obs:preview-frame", (e, id) => canPreviewObs(e) ? obsSource.nextFrame(id) : null);
+ipcMain.handle("obs:preview-close", (e, id) => { if (fromUi(e)) obsSource.closePreview(id); });
 
 // The page reports the headsets it knows (the server's Devices tab), so the Frame
 // menu can switch between them. Only plain names and ids go into the menu.

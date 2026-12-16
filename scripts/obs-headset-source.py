@@ -7,6 +7,7 @@ the network: this process sends MPEG-TS packets to the computer's loopback.
 import argparse
 import ipaddress
 import os
+import queue
 import re
 import shlex
 import shutil
@@ -180,13 +181,15 @@ def remote_command(height=720, fps=30, audio=True):
               '-x264-params repeat-headers=1')
     if audio:
         encode += ' -af aresample=async=1 -c:a aac -b:a 160k'
+    # Include the PES length when it fits, so a receiver can finish the
+    # current picture without waiting for the next one to start.
     return ("export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}; "
             "test -e /dev/video99 || { echo 'SteamVR mirror /dev/video99 is missing' >&2; exit 3; }; "
             f'ffmpeg -hide_banner -loglevel warning -nostdin {video}{sound} '
-            f'{maps} {encode} -f mpegts -flush_packets 1 -')
+            f'{maps} {encode} -f mpegts -omit_video_pes_length 0 -flush_packets 1 -')
 
 
-def relay(source, destination, on_packet=None):
+def relay(source, destination, on_packet=None, preview=None):
     """Preserve 188-byte MPEG-TS packet boundaries in loopback datagrams."""
     # BufferedReader.read waits for a full datagram, often until the next
     # frame arrives. Drain the pipe now and carry only an incomplete packet.
@@ -200,6 +203,8 @@ def relay(source, destination, on_packet=None):
             destination.send(data[start:min(start + DATAGRAM, end)])
         if end and on_packet:
             on_packet()
+        if end and preview:
+            preview.offer(data[:end])
         pending = data[end:]
         total += end
     if pending:
@@ -227,7 +232,39 @@ def stop_child(proc):
         pass  # another shutdown path already reaped it or access denied on exit race
 
 
-def watch_control(fd, proc, stopped):
+class Preview:
+    """Copy transport packets to Electron's private pipe only while Live is on."""
+
+    def __init__(self, fd):
+        self.fd = fd
+        self.enabled = False
+        self.chunks = queue.Queue(maxsize=8)
+        threading.Thread(target=self._write, daemon=True).start()
+
+    def offer(self, data):
+        if self.enabled:
+            try:
+                self.chunks.put_nowait(data)
+            except queue.Full:
+                # Never wait for a stalled preview. Electron times out and
+                # can reconnect to Live without interrupting the OBS sender.
+                self.enabled = False
+
+    def _write(self):
+        try:
+            while True:
+                data = memoryview(self.chunks.get())
+                if self.enabled:
+                    while data:
+                        written = os.write(self.fd, data)
+                        if not written:
+                            return
+                        data = data[written:]
+        except OSError:
+            self.enabled = False
+
+
+def watch_control(fd, proc, stopped, preview=None):
     """A desktop app closes its pipe to stop SSH, including on Windows.
 
     Windows TerminateProcess does not run Python's finally block. The pipe also
@@ -236,7 +273,11 @@ def watch_control(fd, proc, stopped):
     buffered-I/O lock when a timeout makes the main thread exit.
     """
     try:
-        os.read(fd, 1)
+        while True:
+            command = os.read(fd, 1)
+            if not preview or command not in (b'0', b'1'):
+                break
+            preview.enabled = command == b'1'
     except OSError:
         pass
     stopped.set()
@@ -367,6 +408,7 @@ def main(argv=None):
                         help='verified SSH route option (allowlisted keys only)')
     parser.add_argument('--ssh-port', type=int, default=None, help='verified SSH port for the Frame connection')
     parser.add_argument('--control-stdin', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--preview-stdout', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if not 1024 <= args.port <= 65535:
         parser.error('port must be between 1024 and 65535')
@@ -390,9 +432,10 @@ def main(argv=None):
             watchdog = None
             try:
                 watchdog = StreamWatchdog(proc, stop_requested=shutdown.requested)
+                preview = Preview(sys.stdout.fileno()) if args.control_stdin and args.preview_stdout else None
                 if args.control_stdin:
-                    threading.Thread(target=watch_control, args=(sys.stdin.fileno(), proc, stopped), daemon=True).start()
-                amount = relay(proc.stdout, _Sender(udp, target), watchdog.packet)
+                    threading.Thread(target=watch_control, args=(sys.stdin.fileno(), proc, stopped, preview), daemon=True).start()
+                amount = relay(proc.stdout, _Sender(udp, target), watchdog.packet, preview)
                 try:
                     code = proc.wait(timeout=10)
                 except subprocess.TimeoutExpired as exc:

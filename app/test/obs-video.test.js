@@ -17,6 +17,17 @@ function pes(type, marker) {
 }
 function frame(type, marker) { return pes(type, marker).subarray(9); }
 
+test('a sized video PES is ready on its last packet without a subsequent frame', () => {
+  const frames = [];
+  const video = createObsVideo((data, key) => frames.push({ data, key }));
+  const first = pes(0x65, 7);
+  first.writeUInt16BE(first.length - 6, 4);
+  video.push(ts(256, 15, true, first.subarray(0, 12)));
+  assert.equal(frames.length, 0);
+  video.push(ts(256, 0, false, first.subarray(12)));
+  assert.deepEqual(frames, [{ data: frame(0x65, 7), key: true }]);
+});
+
 test('fragmented transport emits complete video PES only and ignores other streams', () => {
   const frames = [];
   const video = createObsVideo(f => frames.push(f));

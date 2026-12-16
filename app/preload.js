@@ -25,6 +25,9 @@ contextBridge.exposeInMainWorld("frameApp", {
     status: () => ipcRenderer.invoke("obs:status"),
     start: (port) => ipcRenderer.invoke("obs:start", port),
     stop: () => ipcRenderer.invoke("obs:stop"),
+    openPreview: () => ipcRenderer.invoke("obs:preview-open"),
+    nextFrame: (id) => ipcRenderer.invoke("obs:preview-frame", id),
+    closePreview: (id) => ipcRenderer.invoke("obs:preview-close", id),
     onState: (cb) => {
       ipcRenderer.removeAllListeners("obs:state");
       ipcRenderer.on("obs:state", (_e, state) => cb(state));
