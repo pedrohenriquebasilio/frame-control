@@ -49,6 +49,33 @@ class ObsSourceTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'incomplete'):
             obs.relay(io.BytesIO(b'x' * 189), Receiver())
 
+    def test_live_pipe_forwards_a_single_packet_before_the_next_frame(self):
+        read_fd, write_fd = os.pipe()
+        packet = b'G' + bytes(187)
+        receiver = Receiver()
+        sent = threading.Event()
+        with os.fdopen(read_fd, 'rb') as source:
+            reader = threading.Thread(target=obs.relay, args=(source, receiver, sent.set))
+            reader.start()
+            try:
+                os.write(write_fd, packet)
+                self.assertTrue(sent.wait(2), 'a complete packet was held for a full datagram')
+                self.assertEqual(receiver.chunks, [packet])
+            finally:
+                os.close(write_fd)
+                reader.join(timeout=3)
+            self.assertFalse(reader.is_alive())
+
+    def test_relay_reassembles_packets_split_across_pipe_reads(self):
+        payload = bytes(range(188)) * 18
+        source = mock.Mock()
+        source.read1.side_effect = [payload[:17], payload[17:345], payload[345:], b'']
+        receiver = Receiver()
+        self.assertEqual(obs.relay(source, receiver), len(payload))
+        self.assertEqual(b''.join(receiver.chunks), payload)
+        self.assertTrue(all(len(chunk) % 188 == 0 and len(chunk) <= 1316
+                            for chunk in receiver.chunks))
+
     def test_remote_command_uses_recording_sources(self):
         with_audio = obs.remote_command()
         self.assertIn('/dev/video99', with_audio)

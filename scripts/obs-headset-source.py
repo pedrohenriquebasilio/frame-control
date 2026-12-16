@@ -188,17 +188,20 @@ def remote_command(height=720, fps=30, audio=True):
 
 def relay(source, destination, on_packet=None):
     """Preserve 188-byte MPEG-TS packet boundaries in loopback datagrams."""
-    pending = bytearray()
+    # BufferedReader.read waits for a full datagram, often until the next
+    # frame arrives. Drain the pipe now and carry only an incomplete packet.
+    read = getattr(source, 'read1', source.read)
+    pending = b''
     total = 0
-    while data := source.read(DATAGRAM):
-        pending.extend(data)
-        while len(pending) >= PACKET:
-            size = min(len(pending) // PACKET * PACKET, DATAGRAM)
-            destination.send(bytes(pending[:size]))
-            if on_packet:
-                on_packet()
-            del pending[:size]
-            total += size
+    while data := read(64 * 1024):
+        data = pending + data
+        end = len(data) // PACKET * PACKET
+        for start in range(0, end, DATAGRAM):
+            destination.send(data[start:min(start + DATAGRAM, end)])
+        if end and on_packet:
+            on_packet()
+        pending = data[end:]
+        total += end
     if pending:
         raise RuntimeError('Frame stream ended with an incomplete MPEG-TS packet')
     return total
