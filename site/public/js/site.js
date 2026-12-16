@@ -65,15 +65,23 @@ document.addEventListener("click", (event) => {
 });
 revealInstructions();
 
-// Latest version number, so the page never goes stale. Fails quietly.
+// Latest version number, so the page never goes stale. Static HTML fallback
+// stays visible when JavaScript is off or GitHub cannot be reached.
 const versionEls = document.querySelectorAll("[data-version]");
 if (versionEls.length) {
   fetch(`https://api.github.com/repos/${SITE.repo}/releases/latest`, { headers: { accept: "application/vnd.github+json" } })
     .then((r) => (r.ok ? r.json() : Promise.reject()))
     .then((release) => {
+      if (typeof release?.tag_name !== "string" || !release.tag_name) return;
       for (const el of versionEls) {
         el.textContent = release.tag_name;
         el.closest("[hidden]")?.removeAttribute("hidden");
+      }
+      const releaseUrl = release?.html_url;
+      if (typeof releaseUrl === "string" && releaseUrl.startsWith(`https://github.com/${SITE.repo}/releases/`)) {
+        for (const link of document.querySelectorAll("[data-release-link]")) {
+          link.href = releaseUrl;
+        }
       }
     })
     .catch(() => {});
