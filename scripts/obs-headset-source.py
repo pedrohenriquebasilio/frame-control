@@ -175,8 +175,10 @@ def remote_command(height=720, fps=30, audio=True):
     video = f'{clock} -f v4l2 -video_size 1920x1080 -i /dev/video99'
     sound = f' {clock} -f pulse -i @DEFAULT_MONITOR@' if audio else ''
     maps = '-map 0:v:0 -map 1:a:0' if audio else '-map 0:v:0'
+    # Two filter and x264 slice threads avoid thread oversubscription on the
+    # Frame's 8-core ARM64 CPU while keeping bicubic scaling and zero-latency headroom.
     encode = (f'-vf fps={fps},scale=-2:{height},format=yuv420p '
-              f'-c:v libx264 -preset ultrafast -tune zerolatency -g {fps * 2} -bf 0 '
+              f'-c:v libx264 -threads:v 2 -preset ultrafast -tune zerolatency -g {fps * 2} -bf 0 '
               f'-b:v {rate}M -maxrate {rate}M -bufsize {rate}M '
               '-x264-params repeat-headers=1')
     if audio:
@@ -185,7 +187,7 @@ def remote_command(height=720, fps=30, audio=True):
     # current picture without waiting for the next one to start.
     return ("export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}; "
             "test -e /dev/video99 || { echo 'SteamVR mirror /dev/video99 is missing' >&2; exit 3; }; "
-            f'ffmpeg -hide_banner -loglevel warning -nostdin {video}{sound} '
+            f'ffmpeg -hide_banner -loglevel warning -nostdin -filter_threads 2 {video}{sound} '
             f'{maps} {encode} -f mpegts -omit_video_pes_length 0 -flush_packets 1 -')
 
 

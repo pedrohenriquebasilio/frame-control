@@ -81,9 +81,14 @@ class ObsSourceTests(unittest.TestCase):
         self.assertIn('/dev/video99', with_audio)
         self.assertIn('@DEFAULT_MONITOR@', with_audio)
         self.assertIn('-map 1:a:0', with_audio)
+        self.assertIn('-filter_threads 2', with_audio)
+        self.assertIn('-c:v libx264 -threads:v 2', with_audio)
         self.assertIn('-f mpegts', with_audio)
         self.assertIn('-omit_video_pes_length 0', with_audio)
-        self.assertNotIn('@DEFAULT_MONITOR@', obs.remote_command(audio=False))
+        without_audio = obs.remote_command(audio=False)
+        self.assertNotIn('@DEFAULT_MONITOR@', without_audio)
+        self.assertIn('-filter_threads 2', without_audio)
+        self.assertIn('-c:v libx264 -threads:v 2', without_audio)
 
     def test_stalled_desktop_preview_cannot_block_obs(self):
         with mock.patch.object(obs.threading.Thread, 'start'):
