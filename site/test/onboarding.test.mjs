@@ -106,3 +106,101 @@ test('homepage feature showcase and simplified setup copy reflect shipped capabi
     assert.ok(html.includes(snippet), `homepage missing expected feature copy: ${snippet}`);
   }
 });
+
+test('homepage highlights v0.4.70 walkthrough, accessible screenshot link and release fallbacks without JS', () => {
+  assert.ok(html.includes('id="whats-new"'), 'missing #whats-new section');
+  assert.ok(html.includes('href="#whats-new"'), 'missing #whats-new link');
+  assert.ok(html.includes('href="https://github.com/saphid/frame-control/releases/tag/v0.4.70"'), 'missing exact v0.4.70 release link');
+  assert.ok(html.includes('src="/img/import-existing.jpg"'), 'missing Import existing apps visual');
+  assert.ok(html.includes('href="/img/import-existing.jpg"'), 'missing accessible link to full-resolution screenshot');
+  assert.ok(html.includes('poster="/media/poster.jpg"') && html.includes('src="/media/trailer.mp4"'), 'trailer media must remain intact');
+  assert.ok(!html.includes('<span hidden>Latest:'), 'hero latest version must remain visible without JavaScript');
+  assert.ok(!html.includes('<span hidden>Version <span data-version>'), 'download version must remain visible without JavaScript');
+  assert.ok(html.includes('<span data-version>v0.4.70</span>'), 'static v0.4.70 fallback missing');
+
+  for (const snippet of [
+    'Import apps without reinstalling them',
+    'Apps → Installed',
+    'Import existing…',
+    'Import selected',
+    'Filters → Imported',
+    'Safe open',
+    'Reference only',
+    'Remove reference…',
+    'Tools → Backup &amp; recovery',
+    'Verify',
+    'Review restore…',
+    'Restore selected',
+    'restore-previous',
+    'unencrypted',
+    'Tools → Send to Frame',
+    'Keep both',
+    'Retry connection',
+    'Stop waiting',
+    'Tools → Frame Control in VR',
+    'SHA256SUMS',
+  ]) {
+    assert.ok(html.includes(snippet), `homepage missing expected capability or path: ${snippet}`);
+  }
+
+  for (const unwanted of [
+    'verify and restore backups offline',
+    'faster connection retries',
+    'sample fixture',
+    'existing optional experimental',
+    'read-only reference import',
+  ]) {
+    assert.ok(!html.toLowerCase().includes(unwanted), `homepage should not contain misleading or jargon phrase: ${unwanted}`);
+  }
+});
+
+test('site.js updates Latest version and release link together and keeps fallback consistent on bad responses', async () => {
+  async function runVersionFetch(fetchImpl) {
+    const versionEl = { textContent: 'v0.4.70', closest: () => null };
+    const releaseLink = { href: 'https://github.com/saphid/frame-control/releases/tag/v0.4.70' };
+    const context = {
+      navigator: { userAgent: '' },
+      location: { hash: '' },
+      window: { addEventListener: () => {} },
+      fetch: fetchImpl,
+      document: {
+        getElementById: () => null,
+        querySelector: () => null,
+        querySelectorAll: (sel) => {
+          if (sel === '[data-version]') return [versionEl];
+          if (sel === '[data-release-link]') return [releaseLink];
+          return [];
+        },
+        addEventListener: () => {},
+      },
+    };
+    runInNewContext(script, context);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    return { versionEl, releaseLink };
+  }
+
+  const updated = await runVersionFetch(async () => ({
+    ok: true,
+    json: async () => ({
+      tag_name: 'v0.4.71',
+      html_url: 'https://github.com/saphid/frame-control/releases/tag/v0.4.71',
+    }),
+  }));
+  assert.equal(updated.versionEl.textContent, 'v0.4.71');
+  assert.equal(updated.releaseLink.href, 'https://github.com/saphid/frame-control/releases/tag/v0.4.71');
+
+  for (const [label, impl] of [
+    ['offline', async () => { throw new Error('offline'); }],
+    ['non-ok', async () => ({ ok: false, json: async () => ({}) })],
+    ['missing payload', async () => ({ ok: true, json: async () => null })],
+    ['missing url', async () => ({ ok: true, json: async () => ({ tag_name: 'v0.4.72' }) })],
+    ['malformed tag', async () => ({ ok: true, json: async () => ({ tag_name: '', html_url: 'https://github.com/saphid/frame-control/releases/tag/v0.4.72' }) })],
+    ['wrong host url', async () => ({ ok: true, json: async () => ({ tag_name: 'v0.4.72', html_url: 'https://evil.example/phish' }) })],
+    ['mismatched tag url', async () => ({ ok: true, json: async () => ({ tag_name: 'v0.4.72', html_url: 'https://github.com/saphid/frame-control/releases/tag/v0.4.71' }) })],
+  ]) {
+    const result = await runVersionFetch(impl);
+    assert.equal(result.versionEl.textContent, 'v0.4.70', `${label}: version text should keep fallback`);
+    assert.equal(result.releaseLink.href, 'https://github.com/saphid/frame-control/releases/tag/v0.4.70', `${label}: release link should keep fallback`);
+  }
+});
