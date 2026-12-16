@@ -20,6 +20,11 @@ local MPEG-TS stream; no port is opened to the LAN or internet.
    carries video and AAC audio. Use OBS's audio mixer to choose monitoring and
    recording levels.
 
+The app's **Live** view is optional for the built-in OBS Media Source. You can
+turn **Live** off while the OBS source keeps streaming. If you use OBS **Window
+Capture** of the Frame Control window instead, keep **Live** on to update the
+view in that window.
+
 **Windows needs Frame Control 0.4.67 or later.** Earlier Windows versions do
 not show **Start OBS source**, so nothing is sent and an OBS Media Source stays
 blank. Check your version in **Privacy & updates** and update there.
