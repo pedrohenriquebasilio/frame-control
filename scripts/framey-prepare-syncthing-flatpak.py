@@ -29,9 +29,10 @@ spec = importlib.util.spec_from_file_location(
 fetcher = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fetcher)
 RUNTIMES = {
-    "x86_64": "2bb946ea4ebb050f6a32f90e979feb975b08280d1ff1aac881dec3d1361ad84d",
-    "aarch64": "c3daeced6f88f9c4ffc4f88c798c48fffd395d873fc0d36b7fc73b753d7f59c9",
+    "x86_64": "18d6cb3c63a9e3578f1ae8607f67c8889bce00df7d7b57b60b282a9947a3bc1a",
+    "aarch64": "84e184cec0a7d6fcb48298ab5e8621d11e15a94d14596438c2ffcaeeb97da911",
 }
+RUNTIME_BRANCH = "51"
 MAX_OBJECT = 64 * 1024**2
 MAX_TOTAL = 640 * 1024**2
 MAX_ENTRIES = 50000
@@ -163,7 +164,7 @@ def fetch(directory, arch, seeds):
                 + "/"
                 + arch
                 + "/"
-                + ("stable" if kind == "app" else "49")
+                + ("stable" if kind == "app" else RUNTIME_BRANCH)
             )
             if (
                 value[0]["ostree.ref-binding"] != [ref]
@@ -305,7 +306,7 @@ def bundle(directory, output, arch):
                 + "/"
                 + arch
                 + "/"
-                + ("stable" if kind == "app" else "49")
+                + ("stable" if kind == "app" else RUNTIME_BRANCH)
             )
             if (
                 value[0]["ostree.ref-binding"] != [ref]
@@ -331,7 +332,7 @@ def bundle(directory, output, arch):
                 args.append("--runtime")
             checked(
                 args
-                + [str(repo), str(target), name, "stable" if kind == "app" else "49"]
+                + [str(repo), str(target), name, "stable" if kind == "app" else RUNTIME_BRANCH]
             )
             with target.open("rb") as source:
                 digest = hashlib.file_digest(source, "sha256").hexdigest()

@@ -44,26 +44,16 @@ def probe_budgets(arch, browser=False):
 
 COMMITS = {
     "x86_64": {
-        "app": "2be395a769ce7f1d8332892c1777d9f1f147ce7f66647864d87d5550e7061034",
-        "runtime": "2bb946ea4ebb050f6a32f90e979feb975b08280d1ff1aac881dec3d1361ad84d",
+        "app": "feb34cc64e3a89cae9372ffa5d96a21dc93d5b7ca4455dd8320c9b0e59baefcc",
+        "runtime": "18d6cb3c63a9e3578f1ae8607f67c8889bce00df7d7b57b60b282a9947a3bc1a",
     },
     "aarch64": {
-        "app": "b5116b67092a6d3bdeb202a0308c2d2ec8f53b980e75e88992781a01aa8937c0",
-        "runtime": "c3daeced6f88f9c4ffc4f88c798c48fffd395d873fc0d36b7fc73b753d7f59c9",
+        "app": "5c7563a19c5fab31c54df0b723b3228b8efd2e9e30ab3563ba3755663fabaf24",
+        "runtime": "84e184cec0a7d6fcb48298ab5e8621d11e15a94d14596438c2ffcaeeb97da911",
     },
 }
 MARKER = b"Frame Control Flatpak VM v1\n"
 KEY_SHA256 = "8bdc20abc4e19c0796460beb5bfe0e7aa4138716999e19c6f2dbdd78cc41aeaa"
-BUNDLES = {
-    "runtime": {
-        "sha256": "9e2a88bf95d9a6bdcf15335d967ef2d311946875d241b24f998631bdb1899069",
-        "bytes": 292381320,
-    },
-    "app": {
-        "sha256": "25c3368e362634e6cf239bc58663bb8b7ca69b6f5fbfa90ab3b86956c1884a04",
-        "bytes": 9872520,
-    },
-}
 REQUIRED = (
     "signedBundlesInstalled",
     "packageLaunched",
@@ -601,18 +591,15 @@ def main():
     if args.key.stat().st_size > 64 * 1024 or sha(args.key) != KEY_SHA256:
         parser.error("Unexpected Flathub public key")
     payloads = {"flathub-key.gpg": args.key.read_bytes()}
-    bundles = BUNDLES
-    preparation = None
-    if args.preparation:
-        if args.preparation.stat().st_size > 256 * 1024:
-            parser.error("Oversized preparation report")
-        preparation = json.loads(args.preparation.read_text())
-        try:
-            bundles = prepared_bundles(preparation, arch)
-        except ValueError as error:
-            parser.error(str(error))
-    elif arch != "x86_64":
-        parser.error("ARM64 requires an exact signed offline --preparation report")
+    if not args.preparation:
+        parser.error("An exact signed offline --preparation report is required")
+    if args.preparation.stat().st_size > 256 * 1024:
+        parser.error("Oversized preparation report")
+    preparation = json.loads(args.preparation.read_text())
+    try:
+        bundles = prepared_bundles(preparation, arch)
+    except ValueError as error:
+        parser.error(str(error))
     candidate = None
     if args.candidate_helper or args.candidate_build_report:
         if not (args.candidate_helper and args.candidate_build_report and args.preparation):

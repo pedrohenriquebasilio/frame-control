@@ -143,7 +143,7 @@ def main():
         ctl('daemon-reload')
         ctl('enable', unit.name)
         ctl('start', unit.name)
-        assert wait(lambda: legacy_rest('system/version'), 'legacy signed package')['version'] == 'v1.27.3'
+        assert wait(lambda: legacy_rest('system/version'), 'legacy signed package')['version'] == 'v2.2.0'
         assert legacy_rest('system/status')['myID'] == device_id
         legacy_pid = int(prop(unit.name, 'MainPID'))
         before_identity = identity(legacy_pid)
