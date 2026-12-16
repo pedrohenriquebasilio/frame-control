@@ -47,6 +47,43 @@ def release(rid, tag_name, name="Frame Control 9.8.7", draft=True):
     return {"id": rid, "tag_name": tag_name, "name": name, "draft": draft, "assets": []}
 
 
+@unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "needs POSIX bash")
+class PackageStep(unittest.TestCase):
+    def test_only_a_busy_mac_eject_retries_once_with_fresh_outputs(self):
+        script = step_script("- name: Build").replace("${{ matrix.script }}", "dist")
+        busy = 'dmgbuild.core.DMGError: Unable to detach device cleanly: hdiutil: couldn\'t eject "disk2" - Resource busy'
+        for runner, error, fail_again, runs, success in [
+            ("macOS", busy, False, 2, True),
+            ("macOS", busy, True, 2, False),
+            ("macOS", "bundle verification failed", False, 1, False),
+            ("Linux", busy, False, 1, False),
+            ("macOS", "", False, 1, True),
+        ]:
+            with self.subTest(runner=runner, error=error, fail_again=fail_again), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                npm = root / "npm"
+                npm.write_text("""#!/bin/bash
+echo "$*" >> calls
+if [[ "$1" == ci ]]; then exit 0; fi
+mkdir dist || exit 2
+if [[ -n "$ERROR" && ( ! -e attempted || "$AGAIN" == yes ) ]]; then
+    touch attempted dist/stale.dmg
+    echo "$ERROR" >&2
+    exit 1
+fi
+touch dist/final.dmg
+""")
+                npm.chmod(0o755)
+                env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], RUNNER_TEMP=tmp,
+                           RUNNER_OS=runner, ERROR=error, AGAIN="yes" if fail_again else "no")
+                p = subprocess.run(["bash", "-eo", "pipefail", "-c", "sleep() { :; }\n" + script],
+                                   cwd=root, env=env, capture_output=True, text=True, timeout=10)
+                self.assertEqual(p.returncode == 0, success, p.stderr)
+                self.assertEqual((root / "calls").read_text().splitlines(), ["ci"] + ["run dist"] * runs)
+                if success:
+                    self.assertEqual(list((root / "dist").iterdir()), [root / "dist/final.dmg"])
+
+
 # The step only runs on ubuntu-latest. On Windows `bash` is often the WSL launcher
 # (with no distribution on GitHub's runners), not a bash that can run tests/fakegh.
 @unittest.skipUnless(os.name != "nt" and shutil.which("bash") and shutil.which("jq"),

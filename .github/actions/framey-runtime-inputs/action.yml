@@ -7,6 +7,13 @@ inputs:
 runs:
   using: composite
   steps:
+    # These jobs pull only public images. A stale Docker Hub login on a
+    # hosted runner can reject both docker pull and BuildKit's FROM steps.
+    - name: Isolate public image pulls from the runner's Docker login
+      shell: bash
+      run: |
+        config=$(mktemp -d "$RUNNER_TEMP/framey-docker.XXXXXXXX")
+        echo "DOCKER_CONFIG=$config" >> "$GITHUB_ENV"
     - id: pins
       shell: bash
       run: python3 scripts/framey-cache-runtime-inputs.py --keys >> "$GITHUB_OUTPUT"
