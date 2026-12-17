@@ -1138,13 +1138,9 @@ def _push_file_rsync(path, name, dest_dir, total_bytes, timeout, emit, cancel, r
             try:
                 chunk = chunks.get(timeout=0.25)
             except queue.Empty:
-                if proc.poll() is not None:
-                    try:
-                        chunk = chunks.get_nowait()
-                    except queue.Empty:
-                        break
-                else:
-                    continue
+                # rsync can exit before the reader queues its last progress
+                # update. Only the reader's EOF means we've drained the pipe.
+                continue
             if not chunk:
                 break
             buf += chunk.decode("utf-8", errors="replace")
