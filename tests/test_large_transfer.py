@@ -4,6 +4,7 @@ import http.client
 import io
 import json
 import os
+import queue
 import stat
 import subprocess
 import sys
@@ -410,6 +411,37 @@ class LargeTransfer(unittest.TestCase):
             self.assertIn('|| { echo "Incomplete copy: size mismatch" >&2; exit 1; }', rename_cmd)
             self.assertTrue(any(p[1] == 50.0 and p[2]["bytes_sent"] == 1024 for p in progress), progress)
             self.assertEqual(progress[-1][1], 100.0)
+
+    def test_rsync_drains_late_progress_before_publishing(self):
+        # The process has exited, but the reader hasn't queued its last line yet.
+        chunks = mock.Mock()
+        chunks.get.side_effect = [queue.Empty, b"\r1024 100% 1.00MB/s\n", b""]
+        chunks.get_nowait.side_effect = queue.Empty
+        proc = mock.Mock(returncode=0)
+        proc.poll.return_value = 0
+        cancel = server._CancelHandle(threading.Event(), threading.Lock())
+        progress = []
+
+        def report(stage, pct, **extra):
+            progress.append(pct)
+            if 0 < pct < 100:
+                cancel.trigger()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "data.bin"
+            source.write_bytes(b"x" * 1024)
+            with mock.patch.object(server.frame_host, "WINDOWS", False), \
+                 mock.patch.object(server.shutil, "which", return_value="/usr/bin/rsync"), \
+                 mock.patch.object(server, "_rsync_supports_progress2", return_value=True), \
+                 mock.patch.object(server, "ssh", return_value="yes") as ssh, \
+                 mock.patch.object(server.subprocess, "Popen", return_value=proc), \
+                 mock.patch("server_ssh._pipe_reader", return_value=chunks):
+                with self.assertRaises(server.JobCancelled):
+                    server.push_file(source, report=report, cancel=cancel)
+        self.assertEqual(progress, [0, 99.9])
+        commands = [call.args[0] for call in ssh.call_args_list]
+        self.assertTrue(any(cmd.startswith("rm -f -- ") and ".part" in cmd for cmd in commands))
+        self.assertFalse(any("size mismatch" in cmd for cmd in commands))
 
     @unittest.skipIf(os.name == "nt", "POSIX /bin/sh")
     def test_rsync_rename_gate_rejects_symlink_and_size_mismatch_in_sh(self):
