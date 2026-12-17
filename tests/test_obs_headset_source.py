@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import signal
 import socket
 import subprocess
@@ -76,11 +77,21 @@ class ObsSourceTests(unittest.TestCase):
         self.assertTrue(all(len(chunk) % 188 == 0 and len(chunk) <= 1316
                             for chunk in receiver.chunks))
 
-    def test_remote_command_uses_recording_sources(self):
+    def test_monitor_opens_before_mirror_but_obs_still_gets_video_first(self):
+        for audio in (True, False):
+            with self.subTest(audio=audio):
+                args = shlex.split(obs.remote_command(audio=audio))
+                inputs = [args[i + 1] for i, flag in enumerate(args) if flag == '-i']
+                maps = [args[i + 1] for i, flag in enumerate(args) if flag == '-map']
+                if audio:
+                    self.assertEqual(inputs, ['@DEFAULT_MONITOR@', '/dev/video99'])
+                    self.assertEqual(maps, ['1:v:0', '0:a:0'])
+                else:
+                    self.assertEqual(inputs, ['/dev/video99'])
+                    self.assertEqual(maps, ['0:v:0'])
+
+    def test_remote_command_encoding_and_transport_settings(self):
         with_audio = obs.remote_command()
-        self.assertIn('/dev/video99', with_audio)
-        self.assertIn('@DEFAULT_MONITOR@', with_audio)
-        self.assertIn('-map 1:a:0', with_audio)
         self.assertIn('-filter_threads 2', with_audio)
         self.assertIn('-c:v libx264 -threads:v 2', with_audio)
         self.assertIn('-f mpegts', with_audio)
