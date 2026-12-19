@@ -222,6 +222,66 @@ class ObsSourceTests(unittest.TestCase):
             self.assertTrue(sender.ready)
         self.assertEqual(udp.sendto.call_count, 2)
 
+    def test_receiver_accepts_only_canonical_private_ipv4(self):
+        for value in ('127.0.0.1', '127.8.9.10', '10.0.0.1', '172.16.0.1', '172.31.255.254',
+                      '192.168.1.221', '169.254.10.20', '100.64.0.1', '100.127.255.254'):
+            with self.subTest(value=value):
+                self.assertEqual(obs.validate_receiver(value), value)
+        for value in ('8.8.8.8', '1.1.1.1', '172.15.0.1', '172.32.0.1', '100.63.255.255',
+                      '100.128.0.1', '0.0.0.0', '224.0.0.1', '239.255.255.250', '255.255.255.255',
+                      '192.168.001.5', '010.0.0.1', '10.1', '192.168.1.5 ', ' 192.168.1.5',
+                      '192.168.1.5/24', 'localhost', 'obs-pc.local', '::1', 'fe80::1',
+                      '::ffff:192.168.1.5', '', None, 3232235781):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, 'private IPv4 address, e.g. 192.168.1.20'):
+                    obs.validate_receiver(value)
+
+    def _run_main(self, argv):
+        proc = mock.Mock()
+        proc.stdout = io.BytesIO(bytes(range(188)) * 7)
+        proc.poll.return_value = proc.wait.return_value = 0
+        err = io.StringIO()
+        with mock.patch.object(obs.socket, 'socket') as socket_factory, \
+             mock.patch.object(obs.subprocess, 'Popen', return_value=proc) as popen, \
+             mock.patch('sys.stderr', err):
+            code = obs.main(argv)
+        udp = socket_factory.return_value.__enter__.return_value
+        return code, udp, popen, err.getvalue()
+
+    def test_default_receiver_stays_on_loopback(self):
+        code, udp, _popen, err = self._run_main(['--frame', 'fake-frame', '--port', '15120'])
+        self.assertEqual(code, 0)
+        self.assertEqual(udp.sendto.call_args.args[1], ('127.0.0.1', 15120))
+        self.assertIn('udp://127.0.0.1:15120', err)
+        self.assertNotIn('not encrypted', err)
+        self.assertIn('Frame Control OBS stream is ready', err)
+
+    def test_lan_receiver_gets_the_stream_with_an_unencrypted_warning(self):
+        code, udp, _popen, err = self._run_main(['--frame', 'fake-frame', '--receiver', '192.168.1.20'])
+        self.assertEqual(code, 0)
+        self.assertEqual(udp.sendto.call_args.args[1], ('192.168.1.20', 15099))
+        self.assertIn('udp://192.168.1.20:15099', err)
+        self.assertIn('not encrypted', err)
+        self.assertIn('Frame Control OBS stream is ready', err)
+
+    def test_public_or_named_receiver_is_refused_before_ssh_starts(self):
+        for value in ('8.8.8.8', 'obs-pc.local', '192.168.001.20'):
+            with self.subTest(value=value), \
+                 mock.patch.object(obs.subprocess, 'Popen') as popen, \
+                 mock.patch('sys.stderr', io.StringIO()) as err:
+                with self.assertRaises(SystemExit) as cm:
+                    obs.main(['--frame', 'fake-frame', '--receiver', value])
+                self.assertEqual(cm.exception.code, 2)
+                self.assertIn('192.168.1.20', err.getvalue())
+                popen.assert_not_called()
+
+    def test_refused_broadcast_send_is_a_clear_error(self):
+        udp = mock.Mock()
+        udp.sendto.side_effect = PermissionError(13, 'Permission denied')
+        sender = obs._Sender(udp, ('192.168.1.255', 15099))
+        with self.assertRaisesRegex(RuntimeError, r'udp://192\.168\.1\.255:15099: Permission denied\. .*broadcast'):
+            sender.send(b'G' * 188)
+
     @unittest.skipIf(sys.platform == 'win32', 'the fake SSH executable uses a POSIX shebang')
     def test_stall_exits_cleanly_even_while_app_control_pipe_stays_open(self):
         with tempfile.TemporaryDirectory() as folder:
