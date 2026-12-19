@@ -572,7 +572,7 @@ test('mounted filters show empty state, counts, reset and host-dependent feature
 test('every Control Center workflow reaches its intentional workspace', () => {
   const {workspaceFixture}=require('./workspace_fixture.cjs');
   const f=workspaceFixture();
-  const expected={view:'capture',shots:'capture',vrTools:'tools',comfort:'tools',pad:'tools',library:'games',getgames:'games',sideloaded:'games',android:'apps',display:'settings',androidLibrary:'apps',appStore:'apps',power:'settings',transfer:'tools',media:'tools',linuxApps:'apps',artworkSettings:'settings',privacy:'settings',panels:'tools',macview:'tools',devices:'devices'};
+  const expected={view:'capture',shots:'capture',vrTools:'tools',travel:'tools',comfort:'tools',pad:'tools',library:'games',getgames:'games',sideloaded:'games',android:'apps',display:'settings',androidLibrary:'apps',appStore:'apps',power:'settings',transfer:'tools',media:'tools',linuxApps:'apps',artworkSettings:'settings',privacy:'settings',panels:'tools',macview:'tools',devices:'devices'};
   for(const item of cc.catalog) for(const [href] of item.links||[]) {
     if(!href.startsWith('#')||href==='#connection')continue;
     f.navigate(href);assert.equal(f.activePage,expected[href.slice(1)],href);
