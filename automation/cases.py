@@ -20,7 +20,7 @@ REPO = 'saphid/frame-control'
 OWNER = 'saphid'
 STATE_DIR = Path.home() / '.local/state/frame-control-cases'
 
-SOURCES = ('posthog', 'app-feedback', 'feedback-form', 'discord', 'github-issue', 'github-pr', 'x')
+SOURCES = ('posthog', 'app-feedback', 'feedback-form', 'discord', 'discord-bot', 'github-issue', 'github-pr', 'x')
 KINDS = ('bug', 'idea', 'question', 'security', 'noise')
 SEVERITIES = ('low', 'medium', 'high', 'critical')
 # public: the text is already public on GitHub. private: it came from a private channel and

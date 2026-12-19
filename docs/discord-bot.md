@@ -1,0 +1,80 @@
+# Discord bot
+
+The Frame Control Discord server has a bot. It answers questions from the public docs, takes bug reports and ideas into intake triage, posts releases, and lets maintainers hand a message to the PM thread.
+
+Code: `automation/discord_bot_core.py` (all logic, no Discord import), `automation/frame_discord_bot.py` (Discord glue), `automation/systemd/frame-discord-bot.service`. Tests: `tests/test_discord_bot.py`, plus the `discord-bot` source tests in `tests/test_intake_triage.py`.
+
+## Why a dedicated bot and not Hermes
+
+[Hermes Agent](https://github.com/NousResearch/hermes-agent) (Nous Research) is a self-hosted, general-purpose agent with a messaging gateway for Telegram, Discord, Slack, WhatsApp and Signal. Alex already runs it as `hermes-gateway` on lxso1 and lxso2. It's built for one trusted owner. It gates access with an allowlist (`DISCORD_ALLOWED_USERS`), runs a full tool loop (terminal, browser, files, kanban; up to 90 turns), and shares memory and skills across platforms. In a public server, that would let any member's text reach an agent that has shell access on the fleet. Scoping it down far enough to be safe would remove almost everything that makes it Hermes.
+
+What the server needs is narrow: answer from the docs, record reports, announce releases. So this is a small `discord.py` bot (slash commands, its own application and token). Its only model call has no tools.
+
+The code lives in this repo, not a new one, because it reuses `cases.pii_problems` (the privacy guard), the triage model client (`intake_triage.Judge`) and PM notifier, and the triage case queue. It reads the docs and the support matrix from the same checkout. It deploys next to intake triage on lxso2.
+
+## What it does
+
+| Command | Who | What happens |
+|---|---|---|
+| `/ask question` | anyone, allowed channels | Finds the closest passages (BM25 over README, public `docs/*.md`, the support matrix and a compat-db summary) and asks the model to answer **only** from them. The public reply quotes the question, gives the answer and lists numbered source links. With no match, no model is called. If the model is down, over the daily cap or can't answer from the passages, the bot replies with links to the closest docs. |
+| `/report kind` | anyone, allowed channels | Opens a form (title, details). The report goes into the bot's private outbox, and the member gets a private reply with a reference and up to 3 open GitHub issues that look similar. Intake triage picks it up as the `discord-bot` source. |
+| **Report as bug** (message menu) | maintainers | Files someone else's message the same way. The form is prefilled and the maintainer edits it first. |
+| **Send to PM thread** (message menu) | maintainers | Sends the message link, a maintainer note and the member's text, fenced and labelled untrusted, to the PM thread via `t3 thread send`. This is the only T3 handoff. Nothing starts a thread or a worker on its own. |
+| `/framebot-status` | maintainers | Passage count, model calls today against the cap, stored reports, release posting state. |
+| release posts | automatic | Every 10 minutes the bot checks GitHub's public releases API. Each new published release (not draft or prerelease) is posted once to `#releases`. On the first run it records existing releases without posting them. |
+
+Maintainers are the server owner, members with **Manage Server**, and any ids in `maintainer_ids`. Maintainer commands are also hidden from other members by Discord (`default_member_permissions`), and the code checks again.
+
+## Safety
+
+- **Channels.** `/ask` and `/report` work only in the listed channels and their threads. A thread is checked by its parent channel, because any member can name a thread.
+- **No privileged intents.** The bot never reads channel messages. It sees only what members send it through a command, or a message a maintainer picks from the menu.
+- **The model has no tools.** The question goes in as JSON data and the instructions call it untrusted. The answer has to cite the passages it was given. Code drops answers without valid citations, strips links, bare domains, invites and mentions (`@everyone`, user, role and channel mentions) and caps the length. Every post uses `AllowedMentions.none()`, so even a missed mention pings nobody. Links come only from the corpus.
+- **No GitHub, Frame or fleet access.** The bot holds no GitHub token. It reads public issues and releases unauthenticated. It never calls `frame_mcp`, SSH to the headset, or a shell. It runs two subprocesses, both with fixed arguments: the `op-agent` token read at startup and `t3 thread send` (input on stdin) for a maintainer's handoff. A test checks that nothing else is reachable.
+- **Reports reach GitHub only through triage.** Triage dedupes and judges each report. Its privacy guard blocks emails, handles, ids, links and copied private text, and it also blocks the reporter's Discord names, which the bot records for that purpose. The issue cap and the PM approval rules apply unchanged. Lone ideas wait in the PM digest. Reporters are stored as a salted hash, never as a Discord id. Names made only of ordinary words (docs vocabulary, or shorter than 4 characters) aren't recorded for the guard. Otherwise a member named "crash" could hold back every crash issue.
+- **Rate limits.** `/ask`: 4 per member per 10 minutes, 60 per hour overall. `/report`: 3 per member per hour, 30 per hour overall. Handoff: 10 per hour. On top of that, `daily_model_cap` (300) limits model calls per UTC day.
+- **Private state.** `~/.local/state/frame-discord-bot/` is 0700 and `bot.sqlite3` is 0600. It holds reports, names for the guard, posted releases and daily model-call counts.
+- **Public corpus only.** Pipeline docs (intake, bug intake, PR shepherd, releasing, `docs/ops/`, `docs/evidence/`) are left out. From the compat-db, only package, label, result counts, the latest result and date, and a guard-checked short note are used. Reporter and source fields are never used.
+
+## Model and cost
+
+`claude-sonnet-5-5` at low effort, through the fleet Model Hub Responses API (the same route and key file as intake triage and the Discord and X monitors). It adds no API account and no new spend. The response must come from the pinned model. Switching to a paid API key is new spend and needs Alex's yes first.
+
+## Deployment (lxso2)
+
+```sh
+git clone https://github.com/saphid/frame-control ~/services/frame-discord-bot
+cd ~/services/frame-discord-bot
+python3 -m venv .venv && .venv/bin/pip install 'discord.py==2.7.1'
+mkdir -p ~/.config/frame-discord-bot
+cat > ~/.config/frame-discord-bot/config.json <<'EOF'
+{"token_op_ref": "op://Agents/<item-id>/credential", "channels": ["bot-test"], "post_releases": false}
+EOF
+cp automation/systemd/frame-discord-bot.service ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now frame-discord-bot
+journalctl --user -u frame-discord-bot -f
+```
+
+The token is in 1Password (Agents vault, "Discord bot token - Frame Control"). At startup the bot reads it into memory with `ssh -n lxso1 op-agent read`, once per start. It is never written to disk, an environment file or the repo. `FRAME_DISCORD_BOT_TOKEN` overrides this for local testing only.
+
+To try answers without Discord: `.venv/bin/python3 automation/frame_discord_bot.py --ask "does antennapod work?"` (`--no-model` for links only).
+
+The service fast-forwards its checkout on start and restarts daily, which reloads docs and the compat summary. Intake triage reads the outbox at `discord_bot_db` (default `~/.local/state/frame-discord-bot/bot.sqlite3`). Triage's checkout needs this repo's `discord-bot` source to pick reports up.
+
+## Config (`~/.config/frame-discord-bot/config.json`)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `token_op_ref` | (required) | `op://` reference of the bot token |
+| `channels` | `["bot-test"]` | channel names (and their threads) where `/ask` and `/report` work |
+| `post_releases` | `false` | post new releases to `releases_channel` |
+| `releases_channel` | `releases` | channel name |
+| `maintainer_ids` | `[]` | extra maintainers besides the owner and Manage Server holders |
+| `model`, `effort`, `daily_model_cap` | `claude-sonnet-5-5`, `low`, `300` | answering model and its daily ceiling |
+| `pm_thread` | triage's | PM thread for handoffs; read from `~/.config/frame-control-cases/config.json` when empty |
+
+## Going live
+
+1. Test in `#bot-test`: `/ask` with a docs question, a compat question, an off-topic question and a prompt-injection attempt. Then `/report` for a bug, the same report again (should come back as already sent), the **Report as bug** menu, **Send to PM thread** and `/framebot-status`.
+2. Add the public channels (for example `help`) to `channels` and set `post_releases` to `true`. Then `systemctl --user restart frame-discord-bot`.
+3. Let the Discord monitor keep doing what it does. It reads the server through Beeper and drafts replies for the PM. The bot doesn't replace it.

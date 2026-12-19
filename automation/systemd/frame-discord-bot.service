@@ -1,0 +1,25 @@
+[Unit]
+Description=Frame Control Discord bot: /ask, /report, release posts (saphid/frame-control)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/services/frame-discord-bot
+# Fast-forward the checkout on every start; a failed pull keeps the current code.
+ExecStartPre=-/usr/bin/git -C %h/services/frame-discord-bot pull --ff-only --quiet
+ExecStart=%h/services/frame-discord-bot/.venv/bin/python3 automation/frame_discord_bot.py
+Restart=always
+RestartSec=30
+# Restart daily so docs, the compat summary and code changes are picked up.
+RuntimeMaxSec=1d
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+# Not strict: the maintainer handoff runs the T3 CLI, which writes under ~/.t3.
+ProtectSystem=full
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=384M
+TasksMax=32
+
+[Install]
+WantedBy=default.target

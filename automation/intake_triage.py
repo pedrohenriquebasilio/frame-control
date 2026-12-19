@@ -37,6 +37,7 @@ DEFAULTS = {
     'repo_dir': str(Path.home() / 'Services/frame-intake-triage'),
     'intake_db': str(src.INTAKE_DB),
     'discord_db': str(src.DISCORD_DB),
+    'discord_bot_db': str(src.DISCORD_BOT_DB),
     'x_host': src.X_HOST,
     'posthog_key_file': '~/.config/frame-control-cases/posthog-personal.key',
     # The PostHog personal API key, read in memory at run time from 1Password via op-agent on lxso1.
@@ -59,7 +60,8 @@ MAINTAINER_HOLDS = {'needs-info', 'wontfix', 'invalid', 'duplicate', 'waiting-on
 SECURITY = re.compile(r'\b(vulnerab\w*|exploit\w*|CVE-\d|remote code|RCE|privilege escalation|leak(?:s|ed)? '
                       r'(?:token|key|password|secret)|credential leak|malware|backdoor)\b', re.I)
 SOURCE_NAMES = {'posthog': 'in-app error reports', 'app-feedback': 'in-app Report a problem',
-                'feedback-form': 'website feedback form', 'discord': 'Discord', 'github-issue': 'GitHub issues',
+                'feedback-form': 'website feedback form', 'discord': 'Discord', 'discord-bot': 'Discord bot reports',
+                'github-issue': 'GitHub issues',
                 'github-pr': 'outside PRs', 'x': 'X'}
 
 
@@ -320,7 +322,7 @@ class Triage:
             return {'kind': 'security', 'status': 'pm-review', 'severity': 'critical',
                     'note': 'possible security report: PM only, never public'}
         total = self.store.total_reporters(case['id'])
-        if case['source'] in ('discord', 'x') and case['kind'] == 'idea' and \
+        if case['source'] in ('discord', 'discord-bot', 'x') and case['kind'] == 'idea' and \
                 total < int(self.cfg['idea_min_reporters']):
             return {'status': 'pm-review', 'severity': 'low', 'summary': case['title'],
                     'note': f"idea with {total} reporter(s); below the issue bar"}
@@ -737,6 +739,7 @@ def collect_all(cfg, github, run=subprocess.run):
         ('app-feedback', lambda: src.collect_app_feedback(src.posthog_query_with_key(
             cfg['posthog_key_file'], key_source=cfg.get('posthog_op'), run=run))),
         ('discord', lambda: src.collect_discord(cfg['discord_db'])),
+        ('discord-bot', lambda: src.collect_discord_bot(cfg['discord_bot_db'])),
         ('x', lambda: src.collect_x(cfg['x_host'], run=run)),
         ('github-issue', lambda: src.collect_issues(issues) if 'github-issue' not in errors else ([], [])),
         ('github-pr', lambda: src.collect_prs(github.prs('open'))),

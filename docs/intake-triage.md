@@ -15,6 +15,7 @@ Code: `automation/cases.py` (schema, store, route map, privacy guard), `automati
 | GitHub issues (`github-issue`) | open issues by anyone but the maintainer, including the gate's `untriaged` ones | public | The maintainer's own planning issues are not triaged. |
 | Outside PRs (`github-pr`) | open PRs by anyone but the maintainer, or from a fork | public | Classified and summarised by code (kind from the title, routes from changed paths, checks, mergeable). Never labelled, fixed or merged. |
 | Discord (`discord`) | the Discord monitor's `~/.local/state/frame-discord-monitor/monitor.sqlite3`, read-only | private | Items the monitor already classified. Its own reply drafts already reach the PM, so triage adds no Discord drafts. |
+| Discord bot reports (`discord-bot`) | the Discord bot's outbox `~/.local/state/frame-discord-bot/bot.sqlite3`, read-only | private | `/report` and maintainers' **Report as bug**, one case each. Reporters are salted hashes; member names come back only for the privacy guard. Ideas follow the same 2-reporter bar as Discord and X. See [discord-bot.md](discord-bot.md). |
 | X (`x`) | `frame_wants` state on lxso1 through one fixed read-only query over SSH | private | One case per want cluster, with its count of distinct posters. |
 
 A source that fails is reported in the PM message; the other sources still run. If the open-issue list can't be read, triage judges nothing and writes nothing that run, because the duplicate check would be blind. The cases wait for the next run.

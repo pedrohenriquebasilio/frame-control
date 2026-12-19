@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / 'automation'))
 try:
     import bug_intake
     import cases
+    import discord_bot_core as bot
     import intake_triage as tri
     import triage_sources as src
 finally:
@@ -169,7 +170,8 @@ class Base(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
         self.cfg = {**tri.DEFAULTS, 'state_dir': str(self.dir / 'state'), 'intake_db': str(self.dir / 'intake.db'),
-                    'discord_db': str(self.dir / 'discord.db'), 'posthog_key_file': str(self.dir / 'none.key'),
+                    'discord_db': str(self.dir / 'discord.db'), 'discord_bot_db': str(self.dir / 'bot/bot.sqlite3'),
+                    'posthog_key_file': str(self.dir / 'none.key'),
                     'posthog_op': None,
                     'pm_thread': 'pm'}
         self.store = cases.Store(self.dir / 'state/cases.sqlite')
@@ -252,6 +254,43 @@ class Adapters(Base):
         self.assertEqual((obs[2]['dedupe_key'], obs[2]['reporters']), ('idea:battery_alerts', 1),
                          'two messages from one member are one reporter')
         self.assertEqual(set(names), set(NAMES))
+
+    def test_discord_bot_reports_are_pseudonymous_cases_and_names_reach_the_guard(self):
+        store = bot.Store(self.dir / 'bot')
+        store.add_report('bug', 'Mirror freezes on Windows', 'Frame Control 0.5.0 on Windows: mirror freezes',
+                         1234567890123456789, 1234567890123456789, names={'zephyrcat'})
+        store.add_report('idea', 'Battery alerts', 'alert me when the battery is low', 42, 42)
+        store.db.close()
+        before = hashlib.sha256(Path(self.cfg['discord_bot_db']).read_bytes()).hexdigest()
+        obs, names = src.collect_discord_bot(self.cfg['discord_bot_db'])
+        self.assertEqual(hashlib.sha256(Path(self.cfg['discord_bot_db']).read_bytes()).hexdigest(), before)
+        self.assertEqual([(o['source'], o['kind'], o['privacy']) for o in obs],
+                         [('discord-bot', 'bug', 'private'), ('discord-bot', 'idea', 'private')])
+        self.assertEqual((obs[0]['app_version'], obs[0]['platform']), ('0.5.0', 'Windows'))
+        self.assertNotIn('1234567890123456789', json.dumps(obs), 'the Discord account id never leaves the bot')
+        self.assertEqual(names, ['zephyrcat'])
+
+    def test_discord_bot_bug_becomes_a_guarded_issue_and_a_lone_idea_waits(self):
+        store = bot.Store(self.dir / 'bot')
+        store.add_report('bug', 'Mirror freezes', 'Frame Control 0.5.0 on Windows: the mirror freezes after a minute',
+                         7, 7, names={'zephyrcat'})
+        store.add_report('idea', 'Battery alerts', 'alert me when the battery is low', 8, 8)
+        store.db.close()
+        gh = FakeGitHub()
+        self.run_triage(gh, ScriptedJudge({'mirror': {'title': 'Mirror freezes after a minute on Windows'}}))
+        created = [w for w in gh.writes if w[0] == 'create']
+        self.assertEqual(len(created), 1)
+        self.assertIn('agent:fix', created[0][4])
+        self.assertEqual(self.by_title('Battery')['status'], 'pm-review', 'one reporter is below the idea bar')
+        gh2 = FakeGitHub()
+        store = bot.Store(self.dir / 'bot')
+        store.add_report('bug', 'Recorder stops', 'Frame Control 0.5.0 on Windows: recorder stops', 9, 9,
+                         names={'bluefin_rider'})
+        store.db.close()
+        self.run_triage(gh2, ScriptedJudge({'recorder': {'summary': 'bluefin_rider says the recorder stops.'},
+                                            'mirror': {}}))
+        self.assertEqual([w for w in gh2.writes if w[0] == 'create'], [])
+        self.assertIn('known name or handle', self.by_title('Recorder')['note'])
 
     def test_x_reads_a_fixed_query_and_counts_distinct_posters(self):
         seen = {}
