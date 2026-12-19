@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Travel mode** for planes, trains and cars (Tools → Travel mode, or search
+  "plane" in Control Center; desktop, iPhone and Android). One button turns on
+  SteamVR's own vehicle tracking, so screens drift less while the vehicle moves.
+  It stays on when the headset sleeps (SteamVR would otherwise switch it off on
+  every wake), until you turn it off or restart the headset. Tested on a real
+  Frame sitting still, not yet in a moving vehicle. The
+  `internal.enableTravelMode` command shared online doesn't switch the live
+  tracking on current SteamVR; see [Travel mode](docs/travel-mode.md).
+
 - After your headset first connects, the desktop app suggests what to do next:
   install a game or app, send a file, or get help on Discord (or Report a
   problem). It shows once, never on top of Set Up Connection, and not at all

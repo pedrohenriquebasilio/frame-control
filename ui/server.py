@@ -60,6 +60,7 @@ import frame_devices  # noqa: E402
 import frame_artwork  # noqa: E402
 import frame_steamgriddb
 import frame_comfort  # noqa: E402
+import frame_travel  # noqa: E402
 import frame_contact  # noqa: E402
 import frame_host  # noqa: E402
 import frame_link  # noqa: E402
@@ -519,28 +520,44 @@ def headset_action(body):
 
 
 COMFORT_FILES = ("frame_comfort.py", "frame_status.py", "frame_steam.py")
-COMFORT_MISSING = {"comfort": "missing"}  # what COMFORT_RUN prints when the cached copy isn't complete
-# Runs frame_comfort.py from ~/.cache/frame-control/comfort/<version>, first writing any of
-# `files` that aren't there (none: just check they all are). Private, and each file written
+TRAVEL_FILES = ("frame_travel.py", "frame_steam.py")
+HELPER_MISSING = {"helper": "missing"}  # what HELPER_RUN prints when the cached copy isn't complete
+# Runs files[0] from ~/.cache/frame-control/<kind>/<version>, first writing any of
+# `sources` that aren't there (none: just check they all are). Private, and each file written
 # whole or not at all, so a copy cut short is finished by the next call.
-COMFORT_RUN = """import json, os, pathlib, subprocess, sys
+HELPER_RUN = """import json, os, pathlib, subprocess, sys
 os.umask(0o077)
-files = %r
-root = pathlib.Path.home() / '.cache/frame-control/comfort' / %r
-if files:
+sources = %r
+names = %r
+root = pathlib.Path.home() / '.cache/frame-control' / %r / %r
+if sources:
     root.mkdir(parents=True, exist_ok=True)
-for name, source in files.items():
+for name, source in sources.items():
     path = root / name
     if not path.exists():
         tmp = root / (name + '.' + str(os.getpid()))
         tmp.write_text(source)
         tmp.replace(path)
-if not all((root / name).is_file() for name in %r):
-    print('{"comfort": "missing"}')
+if not all((root / name).is_file() for name in names):
+    print('{"helper": "missing"}')
     sys.exit()
-r = subprocess.run([sys.executable, str(root / 'frame_comfort.py'), %r], capture_output=True, text=True)
+r = subprocess.run([sys.executable, str(root / names[0]), %r], capture_output=True, text=True)
 print(r.stdout, end='')
 """
+
+
+def run_cached_helper(kind, names, body, retry):
+    """Content-addressed, user-only helper bundle on the headset. The page polls these
+    every few seconds, so run the copy already there and send the sources only when
+    that version isn't there yet. No listener, service registration or third-party app."""
+    files = {name: (HERE / name).read_text(encoding="utf-8") for name in names}
+    version = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()[:16]
+    out = _parse_remote_dict(ssh("python3 -", stdin=HELPER_RUN % ({}, names, kind, version, json.dumps(body)),
+                                 timeout=65, retry=retry))
+    if out == HELPER_MISSING:
+        out = _parse_remote_dict(ssh("python3 -", stdin=HELPER_RUN % (files, names, kind, version, json.dumps(body)),
+                                     timeout=65, retry=retry))
+    return out
 
 
 def comfort(body):
@@ -548,19 +565,21 @@ def comfort(body):
         frame_comfort.validate(body)
     except ValueError as e:
         raise Failure(str(e), 400)
-    # Content-addressed, user-only helper bundle. Desktop and phone use the same
-    # on-headset state/lock; no listener, service registration or third-party app.
-    # The page polls this every few seconds, so run the copy already on the headset and
-    # send the sources only when that version isn't there yet.
-    files = {name: (HERE / name).read_text(encoding="utf-8") for name in COMFORT_FILES}
-    version = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()[:16]
-    safe_retry = body.get("action") == "status"
-    out = _parse_remote_dict(ssh("python3 -", stdin=COMFORT_RUN % ({}, version, COMFORT_FILES, json.dumps(body)),
-                                 timeout=65, retry=safe_retry))
-    if out == COMFORT_MISSING:
-        out = _parse_remote_dict(ssh("python3 -", stdin=COMFORT_RUN % (files, version, COMFORT_FILES, json.dumps(body)),
-                                     timeout=65, retry=safe_retry))
+    # Desktop and phone use the same on-headset state/lock.
+    out = run_cached_helper("comfort", COMFORT_FILES, body, retry=body.get("action") == "status")
     if out.get("error") and "active" not in out:
+        raise Failure(out["error"], 409)
+    return out
+
+
+def travel(body):
+    """SteamVR's own travel-mode tracking, kept on by one opt-in worker (docs/travel-mode.md)."""
+    try:
+        frame_travel.validate(body)
+    except ValueError as e:
+        raise Failure(str(e), 400)
+    out = run_cached_helper("travel", TRAVEL_FILES, body, retry=body.get("action") == "status")
+    if out.get("error") and "on" not in out:
         raise Failure(out["error"], 409)
     return out
 
@@ -2839,7 +2858,7 @@ POST = {
     "/api/headset": headset_action,
     "/api/headset/quick": headset_quick,
     "/api/vr": vr,
-    "/api/comfort": comfort, "/api/media": media, "/api/agent/call": agent_call,
+    "/api/comfort": comfort, "/api/travel": travel, "/api/media": media, "/api/agent/call": agent_call,
     "/api/agent/approval": agent_approval, "/api/assistant/chat": assistant_chat,
     "/api/input": remote_input, "/api/touch": remote_touch,
     "/api/settings/artwork": frame_steamgriddb.save_settings,
@@ -2925,7 +2944,7 @@ def setup_pair_devkit(body):
 # ---- HTTP ------------------------------------------------------------------
 
 # POST reads the page repeats on a timer, as (path, action).
-POLLS = {("/api/comfort", "status")}
+POLLS = {("/api/comfort", "status"), ("/api/travel", "status")}
 
 
 def action_of(body):
@@ -3101,7 +3120,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_bytes((HERE / 'setup-wizard.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/community-card.js":
                 self.send_bytes((HERE / 'community-card.js').read_bytes(), 'text/javascript; charset=utf-8')
-            elif path in ("/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/voice-worker.js"):
+            elif path in ("/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/voice-worker.js", "/travel-ui.js"):
                 self.send_bytes((HERE / path[1:]).read_bytes(), 'text/javascript; charset=utf-8')
             elif path in VOICE_VENDOR:
                 name, ctype = VOICE_VENDOR[path]
