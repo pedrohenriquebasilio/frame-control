@@ -224,7 +224,8 @@ proof, not wearer-visible, Unicode or packaged Electron GUI verification.
   `dx`/`dy`, `singleclick`, `rightclick`, `singlehold`/`singlerelease`,
   `scroll`, `key` (any text) or `specialKey` (1 Backspace … 14 Escape,
   21–32 F1–F12) and modifier flags.
-- **KDE Connect runs only while something uses the keyboard and trackpad.**
+- **KDE Connect runs only while something uses the keyboard and trackpad,
+  or [phone notifications](phone-notifications.md) are on.**
   Each device gets its own KDE Connect identity (KDE Connect keeps one
   connection per device, so a shared one would make a phone and a computer
   knock each other off). The last one to disconnect stops KDE Connect, so it

@@ -343,6 +343,14 @@ when the app doesn't know which version you had before.
 Those requests carry no id. To stop it, set
 `FRAME_CONTROL_NO_UPDATE_CHECK=1`. See [releasing.md](releasing.md).
 
+## Phone notifications
+
+With [phone notifications](phone-notifications.md) on, your phone's
+notification content, phone numbers and contact names are shown in the
+headset, not stored or sent anywhere else: not to Frame Control's analytics,
+reports or your computer. On the Frame, the worker keeps only how many it showed
+or skipped and its last error.
+
 ## Screenshots and clips
 
 Copying screenshots and Steam clips to your computer, by hand or with
