@@ -518,15 +518,14 @@ def headset_action(body):
     return start_job("Headset panel " + action, lambda: frame_headset.change(ssh, action))
 
 
-COMFORT_FILES = ("frame_comfort.py", "frame_status.py", "frame_steam.py")
-COMFORT_MISSING = {"comfort": "missing"}  # what COMFORT_RUN prints when the cached copy isn't complete
-# Runs frame_comfort.py from ~/.cache/frame-control/comfort/<version>, first writing any of
-# `files` that aren't there (none: just check they all are). Private, and each file written
-# whole or not at all, so a copy cut short is finished by the next call.
-COMFORT_RUN = """import json, os, pathlib, subprocess, sys
+HELPER_MISSING = {"helper": "missing"}  # what HELPER_RUN prints when the cached copy isn't complete
+# Runs the first of `files` from ~/.cache/frame-control/<name>/<version> with the request,
+# first writing any of `files` that aren't there (none: just check they all are). Private,
+# and each file written whole or not at all, so a copy cut short is finished by the next call.
+HELPER_RUN = """import json, os, pathlib, subprocess, sys
 os.umask(0o077)
 files = %r
-root = pathlib.Path.home() / '.cache/frame-control/comfort' / %r
+root = pathlib.Path.home() / '.cache/frame-control' / %r / %r
 if files:
     root.mkdir(parents=True, exist_ok=True)
 for name, source in files.items():
@@ -536,11 +535,32 @@ for name, source in files.items():
         tmp.write_text(source)
         tmp.replace(path)
 if not all((root / name).is_file() for name in %r):
-    print('{"comfort": "missing"}')
+    print('{"helper": "missing"}')
     sys.exit()
-r = subprocess.run([sys.executable, str(root / 'frame_comfort.py'), %r], capture_output=True, text=True)
+r = subprocess.run([sys.executable, str(root / %r), %r], capture_output=True, text=True)
 print(r.stdout, end='')
 """
+
+
+def run_helper(name, files, body, timeout=65):
+    """Run files[0] from a content-addressed, user-only helper bundle on the headset.
+
+    Pages poll some helpers every few seconds, so this runs the copy already on the
+    headset and sends the sources only when that version isn't there yet. Only a
+    status read is retried after a dropped connection.
+    """
+    sources = {f: (HERE / f).read_text(encoding="utf-8") for f in files}
+    version = hashlib.sha256(json.dumps(sources, sort_keys=True).encode()).hexdigest()[:16]
+    retry = body.get("action") == "status"
+    for send in ({}, sources):
+        out = _parse_remote_dict(ssh("python3 -", stdin=HELPER_RUN % (send, name, version, files, files[0], json.dumps(body)),
+                                     timeout=timeout, retry=retry))
+        if out != HELPER_MISSING:
+            return out
+    raise Failure(f"Couldn't copy Frame Control's {name} helper to the headset")
+
+
+COMFORT_FILES = ("frame_comfort.py", "frame_status.py", "frame_steam.py")
 
 
 def comfort(body):
@@ -548,18 +568,9 @@ def comfort(body):
         frame_comfort.validate(body)
     except ValueError as e:
         raise Failure(str(e), 400)
-    # Content-addressed, user-only helper bundle. Desktop and phone use the same
-    # on-headset state/lock; no listener, service registration or third-party app.
-    # The page polls this every few seconds, so run the copy already on the headset and
-    # send the sources only when that version isn't there yet.
-    files = {name: (HERE / name).read_text(encoding="utf-8") for name in COMFORT_FILES}
-    version = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()[:16]
-    safe_retry = body.get("action") == "status"
-    out = _parse_remote_dict(ssh("python3 -", stdin=COMFORT_RUN % ({}, version, COMFORT_FILES, json.dumps(body)),
-                                 timeout=65, retry=safe_retry))
-    if out == COMFORT_MISSING:
-        out = _parse_remote_dict(ssh("python3 -", stdin=COMFORT_RUN % (files, version, COMFORT_FILES, json.dumps(body)),
-                                     timeout=65, retry=safe_retry))
+    # Desktop and phone use the same on-headset state/lock; no listener, service
+    # registration or third-party app.
+    out = run_helper("comfort", COMFORT_FILES, body)
     if out.get("error") and "active" not in out:
         raise Failure(out["error"], 409)
     return out
