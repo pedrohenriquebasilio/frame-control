@@ -3132,7 +3132,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_bytes((HERE / 'setup-wizard.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/community-card.js":
                 self.send_bytes((HERE / 'community-card.js').read_bytes(), 'text/javascript; charset=utf-8')
-            elif path in ("/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/voice-worker.js"):
+            elif path in ("/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/voice-worker.js", "/phone-ui.js"):
                 self.send_bytes((HERE / path[1:]).read_bytes(), 'text/javascript; charset=utf-8')
             elif path in VOICE_VENDOR:
                 name, ctype = VOICE_VENDOR[path]
