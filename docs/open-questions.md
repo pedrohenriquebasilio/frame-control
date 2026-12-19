@@ -173,6 +173,19 @@ no backend in the Frame's device config, and the battery node is a
 on the real Frame confirmed this on 0.5.6 beta; no charge setting was written.
 See [charge-limit.md](charge-limit.md).
 
+## Miracast receiver (2026-12-19)
+
+- The Frame can't be a Miracast receiver for Samsung DeX, Smart View or
+  Windows **Connect** without root. Its Wi-Fi (WCN785x, `ath12k`) supports
+  Wi-Fi Direct, and NetworkManager lets the user's session drive it. A
+  NetworkManager-started link to a test peer worked on build
+  `20261103.6153824`. NetworkManager offers the Frame as a screen only while
+  it connects to a peer that it chose, and it ignores requests that a phone
+  or PC starts. Hardware H.264 decode through `iris_decoder` works. Still
+  open: whether a real phone accepts a link that the Frame starts, and
+  whether a root helper reaches DeX. See
+  [miracast-receiver.md](miracast-receiver.md).
+
 ## Unconfirmed claims made in these docs
 
 - `/home` and `/etc` persist across Frame OS updates. This is inferred from
