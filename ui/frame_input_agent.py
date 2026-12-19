@@ -15,11 +15,16 @@ updates leave it alone.
 argv: client id, client name, the folder holding the packages, and a JSON list
 of [file, sha256] naming them (see frame/kdeconnect/packages.json).
 
+frame_phone.py (phone notifications in the headset) uses the same copy of KDE
+Connect: it starts it with start_daemon() and holds it in use with
+holding_daemon(), as each agent does.
+
 Status goes to stdout, one JSON object per line:
 {"state": "installing" | "starting" | "pairing" | "ready" | "error" | "need-packages", ...}.
 
 Standard library only: this runs on the Frame's own Python.
 """
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -31,6 +36,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -166,15 +172,21 @@ def ensure_daemon(folder, packages):
     now is left running and used as it is (they speak the same protocol); it's
     replaced the next time nobody is using it.
     """
-    system = SYSTEM_DAEMON.exists()
-    if not system and not installed(packages) and not (listening() and our_daemons()):
+    if not SYSTEM_DAEMON.exists() and not installed(packages) and not (listening() and our_daemons()):
         if not folder or not Path(folder).is_dir():
             raise NeedPackages()
         install(folder, packages)
+    start_daemon()
+
+
+def start_daemon():
+    """Start whichever KDE Connect the Frame has (its own, else ours) unless one is already listening."""
     if listening():
         return
     BASE.mkdir(parents=True, exist_ok=True)
-    daemon = SYSTEM_DAEMON if system else ROOT / "usr/lib/kdeconnectd"
+    daemon = SYSTEM_DAEMON if SYSTEM_DAEMON.exists() else ROOT / "usr/lib/kdeconnectd"
+    if not daemon.exists():
+        raise RuntimeError("KDE Connect isn't unpacked on the Frame")
     say("starting", message="Starting KDE Connect on the Frame")
     with open(BASE / "kdeconnectd.log", "ab") as log:
         # Its own session, so it outlives this connection and serves the next one.
@@ -187,15 +199,25 @@ def ensure_daemon(folder, packages):
     raise RuntimeError(f"KDE Connect didn't start; see {BASE / 'kdeconnectd.log'} on the Frame")
 
 
-def qdbus(device, method):
-    """Call a method on KDE Connect's D-Bus object for our device; its output, or None."""
-    env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=f"unix:path=/run/user/{UID}/bus")
+def bus_env():
+    return dict(os.environ, DBUS_SESSION_BUS_ADDRESS=f"unix:path=/run/user/{UID}/bus")
+
+
+def dbus(path, member, *args):
+    """Call `member` (interface.name: a method or a property) on KDE Connect's D-Bus object
+    at `path`; its output, or None. Bools go as qdbus6 spells them."""
+    argv = ["true" if a is True else "false" if a is False else str(a) for a in args]
     try:
-        r = subprocess.run(["qdbus6", "org.kde.kdeconnect", f"/modules/kdeconnect/devices/{device}",
-                            f"org.kde.kdeconnect.device.{method}"], capture_output=True, text=True, env=env, timeout=5)
+        r = subprocess.run(["qdbus6", "org.kde.kdeconnect", path, member, *argv],
+                           capture_output=True, text=True, env=bus_env(), timeout=5)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return r.stdout.strip() if r.returncode == 0 else None
+
+
+def qdbus(device, method):
+    """Call a method on KDE Connect's D-Bus object for our device; its output, or None."""
+    return dbus(f"/modules/kdeconnect/devices/{device}", f"org.kde.kdeconnect.device.{method}")
 
 
 # ---- our identity --------------------------------------------------------------
@@ -349,27 +371,42 @@ def main():
     # clean-up below rather than dying on the spot.
     for sig in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(sig, lambda *_: sys.exit(0))
+    with holding_daemon():
+        return run(client, name, folder, packages)
+
+
+@contextlib.contextmanager
+def holding_daemon():
+    """Keep KDE Connect in use for the block; the last user out stops it.
+
+    Every user (each input agent, and the phone-notifications worker) holds this
+    lock shared while it runs. The last one out gets it exclusively and stops KDE
+    Connect, so it runs, and shows up on the network, only while the keyboard and
+    trackpad or phone notifications are in use.
+    """
     BASE.mkdir(parents=True, exist_ok=True)
-    # Every agent holds this lock shared while it runs. The last one out gets it
-    # exclusively and stops KDE Connect, so it runs, and shows up on the network,
-    # only while something is using the keyboard and trackpad.
     clients = open(BASE / "clients.lock", "w")
     try:
         fcntl.flock(clients, fcntl.LOCK_SH)
         try:
-            return run(client, name, folder, packages)
+            yield
         finally:
-            # Finish the clean-up even if a second hang-up or TERM arrives meanwhile.
-            for sig in (signal.SIGHUP, signal.SIGTERM):
-                signal.signal(sig, signal.SIG_IGN)
-            fcntl.flock(clients, fcntl.LOCK_UN)
+            # Finish the clean-up even if a second hang-up or TERM arrives meanwhile
+            # (signal handlers belong to the main thread; a test may run this in another).
+            main = threading.current_thread() is threading.main_thread()
+            saved = {sig: signal.signal(sig, signal.SIG_IGN) for sig in (signal.SIGHUP, signal.SIGTERM)} if main else {}
             try:
-                fcntl.flock(clients, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                pass  # another device is still using it
-            else:
-                with daemon_lock():
-                    stop_daemon()
+                fcntl.flock(clients, fcntl.LOCK_UN)
+                try:
+                    fcntl.flock(clients, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    pass  # someone is still using it
+                else:
+                    with daemon_lock():
+                        stop_daemon()
+            finally:
+                for sig, handler in saved.items():
+                    signal.signal(sig, handler)
     finally:
         clients.close()
 
@@ -434,7 +471,7 @@ def hold_incoming(folder):
 
 
 class daemon_lock:
-    """Installing, starting and restarting KDE Connect happen one agent at a time."""
+    """Installing, starting and restarting KDE Connect happen one user at a time."""
 
     def __enter__(self):
         self.file = open(BASE / "daemon.lock", "w")
