@@ -69,7 +69,7 @@
       <article class="prose">
         <section id="setup">
           <h2>Quick setup in Frame Control and OBS</h2>
-          <p>Frame Control uses the same <code>/dev/video99</code> video source and default-output audio monitor as <strong>Capture &amp; Live → Record</strong>. Encoding runs on the Frame (which already has <code>ffmpeg</code>); your computer does not need FFmpeg installed. No port is opened to the LAN or internet.</p>
+          <p>Frame Control uses the same <code>/dev/video99</code> video source and default-output audio monitor as <strong>Capture &amp; Live → Record</strong>. Encoding runs on the Frame (which already has <code>ffmpeg</code>); your computer does not need FFmpeg installed. By default the stream goes to OBS on this computer and Frame Control opens no port to the LAN or internet. To use OBS on another computer, see <a href="#another-computer">OBS on another computer</a>.</p>
           <ol>
             <li><strong>Connect and start SteamVR.</strong> Connect Frame Control to the Frame and start SteamVR. OBS runs on your computer.</li>
             <li><strong>Start the OBS source in Frame Control.</strong> In the desktop app, open <strong>Capture &amp; Live</strong> and click <strong>Start OBS source</strong>. Keep Frame Control open; clicking <strong>Stop OBS source</strong>, switching headsets, or quitting the app closes its SSH stream.</li>
@@ -95,7 +95,7 @@
           <pre><code>python3 scripts/obs-headset-source.py
 # Higher quality (higher Frame CPU use; default is 720p30):
 python3 scripts/obs-headset-source.py --height 1080 --fps 60
-# Alternate loopback port or video-only:
+# Alternate port or video-only:
 python3 scripts/obs-headset-source.py --port 15100 --no-audio</code></pre>
           <p>If the Frame’s PulseAudio monitor cannot be read, the helper exits with an error; use <code>--no-audio</code> only when a silent view is useful. To inspect the stream without OBS, run <code>ffprobe -v error -show_streams udp://127.0.0.1:15099</code> in a second terminal while the helper is running.</p>
           <p><strong>Stall safeguards:</strong> If no first packet arrives within 20 seconds, or an active stream sends no packet for 10 seconds, the helper closes SSH and reports an error rather than hanging or leaving a frozen source running indefinitely.</p>
@@ -106,9 +106,25 @@ python3 scripts/obs-headset-source.py --port 15100 --no-audio</code></pre>
           </div>
         </section>
 
+        <section id="another-computer">
+          <h2>OBS on another computer</h2>
+          <p>Frame Control, the game and OBS can run on different computers on the same home network. Frame Control forwards the stream the headset already encoded; it does not decode or show the video unless <strong>Live</strong> is on.</p>
+          <ol>
+            <li><strong>Find the OBS computer’s private IPv4 address</strong>, for example <code>192.168.1.20</code> (Windows: <code>ipconfig</code>; macOS: System Settings → Network → Details; Linux: <code>ip -4 addr</code>). A Tailscale <code>100.x</code> address also works.</li>
+            <li><strong>In Frame Control</strong>, open <strong>OBS setup</strong>, choose <strong>Send to → Another computer on my network</strong>, enter that address and click <strong>Start OBS source</strong>.</li>
+            <li><strong>In OBS on the other computer</strong>, add a <strong>Media Source</strong>, clear <strong>Local File</strong>, set <strong>Input</strong> to <code>udp://0.0.0.0:15099</code> and <strong>Input Format</strong> to <code>mpegts</code>.</li>
+            <li><strong>Allow OBS through that computer’s firewall</strong> for private networks only. Windows usually asks the first time OBS listens.</li>
+          </ol>
+          <div class="callout warn">
+            <span class="callout-title">Not encrypted</span>
+            <p>Anyone who can capture traffic on your network can watch this stream, including your room if passthrough is showing. Use it only on a home or private network you trust, preferably wired. Frame Control only sends to private addresses (10.x, 172.16–31.x, 192.168.x, 169.254.x, 100.64–127.x), never to the internet, a hostname, multicast or broadcast. From a source checkout, add <code>--receiver 192.168.1.20</code>.</p>
+          </div>
+          <p><strong>Why not NDI?</strong> NDI is proprietary. Its free SDK cannot send the headset’s H.264 without decoding and re-encoding every frame, and its licence terms do not fit this project. The <a href="https://github.com/saphid/frame-control/blob/main/docs/obs-network-output.md">NDI and direct-from-headset write-up</a> explains why and recommends encrypted SRT straight from the headset as the next step.</p>
+        </section>
+
         <section id="what-is-captured">
           <h2>What is captured and verified evidence</h2>
-          <p>This stream is the composited, undistorted one-eye <strong>SteamVR mirror</strong>, not a raw passthrough camera feed. The mirror may be blank when the headset is idle or unworn. <strong>Room passthrough is verified</strong> in this mirror and the saved OBS/MP4 outputs on SteamOS 0.5.6 after a safe SteamVR wake; check the picture before sharing, as other games and modes may differ. The helper does not send a microphone and is designed for one local OBS receiver.</p>
+          <p>This stream is the composited, undistorted one-eye <strong>SteamVR mirror</strong>, not a raw passthrough camera feed. The mirror may be blank when the headset is idle or unworn. <strong>Room passthrough is verified</strong> in this mirror and the saved OBS/MP4 outputs on SteamOS 0.5.6 after a safe SteamVR wake; check the picture before sharing, as other games and modes may differ. The helper does not send a microphone and sends to one OBS receiver, on this computer or one other computer.</p>
 
           <div class="callout ok">
             <span class="callout-title">Verified on Linux + OBS 30 (2026-10-25)</span>
@@ -196,6 +212,7 @@ python3 scripts/obs-headset-source.py --port 15100 --no-audio</code></pre>
           <ul>
             <li><a href="#setup">Quick setup in OBS</a></li>
             <li><a href="#blank-source">Blank OBS source</a></li>
+            <li><a href="#another-computer">OBS on another computer</a></li>
             <li><a href="#what-is-captured">What is captured &amp; evidence</a></li>
             <li><a href="#steamos-pc-host">SteamOS / Steam Machine host</a></li>
             <li><a href="#game-audio-in-obs">Game audio known issue</a></li>
