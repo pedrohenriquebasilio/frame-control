@@ -60,6 +60,7 @@ import frame_devices  # noqa: E402
 import frame_artwork  # noqa: E402
 import frame_steamgriddb
 import frame_comfort  # noqa: E402
+import frame_phone  # noqa: E402
 import frame_contact  # noqa: E402
 import frame_host  # noqa: E402
 import frame_link  # noqa: E402
@@ -572,6 +573,25 @@ def comfort(body):
     # registration or third-party app.
     out = run_helper("comfort", COMFORT_FILES, body)
     if out.get("error") and "active" not in out:
+        raise Failure(out["error"], 409)
+    return out
+
+
+PHONE_FILES = ("frame_phone.py", "frame_input_agent.py")
+
+
+def phone(body):
+    """Phone notifications in the headset (frame_phone.py on the Frame). Off until enabled."""
+    try:
+        body = frame_phone.validate(body)
+    except ValueError as e:
+        raise Failure(str(e), 400)
+    if body["action"] == "enable":
+        # The KDE Connect the keyboard and trackpad use: copied over only if the Frame lacks it.
+        body["folder"] = InputAgent().deliver(lambda _message: None)
+        body["packages"] = [list(p) for p in kdeconnect_packages()]
+    out = run_helper("phone", PHONE_FILES, body, timeout=300 if body["action"] == "enable" else 65)
+    if out.get("error") and "enabled" not in out:
         raise Failure(out["error"], 409)
     return out
 
@@ -2850,7 +2870,7 @@ POST = {
     "/api/headset": headset_action,
     "/api/headset/quick": headset_quick,
     "/api/vr": vr,
-    "/api/comfort": comfort, "/api/media": media, "/api/agent/call": agent_call,
+    "/api/comfort": comfort, "/api/phone": phone, "/api/media": media, "/api/agent/call": agent_call,
     "/api/agent/approval": agent_approval, "/api/assistant/chat": assistant_chat,
     "/api/input": remote_input, "/api/touch": remote_touch,
     "/api/settings/artwork": frame_steamgriddb.save_settings,
@@ -2936,7 +2956,7 @@ def setup_pair_devkit(body):
 # ---- HTTP ------------------------------------------------------------------
 
 # POST reads the page repeats on a timer, as (path, action).
-POLLS = {("/api/comfort", "status")}
+POLLS = {("/api/comfort", "status"), ("/api/phone", "status")}
 
 
 def action_of(body):
