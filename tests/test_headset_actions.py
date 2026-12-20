@@ -13,6 +13,17 @@ import server
 
 
 class HeadsetActions(unittest.TestCase):
+    def test_wireless_display_is_local_only_and_starts_off(self):
+        with patch.object(server, '_cast', None), patch.object(server, 'HEADSET_RUNTIME', False):
+            with self.assertRaisesRegex(server.Failure, 'local VR panel'):
+                server.POST['/api/headset/cast']({'action': 'start', 'password': 'fixture'})
+            self.assertIsNone(server._cast)
+            with patch.object(server, 'HEADSET_RUNTIME', True):
+                self.assertEqual(server.headset_cast({'action': 'status'}), {'state': 'off'})
+                with self.assertRaisesRegex(server.Failure, 'password'):
+                    server.headset_cast({'action': 'start', 'password': ''})
+                self.assertIsNone(server._cast.proc)
+
     def test_quick_actions_are_unavailable_outside_headset_runtime(self):
         with patch.object(server, 'HEADSET_RUNTIME', False):
             with self.assertRaisesRegex(server.Failure, 'local VR panel'):

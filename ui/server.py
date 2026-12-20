@@ -833,6 +833,26 @@ def record(body):
         raise Failure(str(e), e.status)
 
 
+_cast = None
+_cast_lock = threading.Lock()
+
+
+def headset_cast(body):
+    global _cast
+    if not HEADSET_RUNTIME:
+        raise Failure("Wireless display is available only in the local VR panel.", 403)
+    with _cast_lock:
+        if _cast is None:
+            import frame_miracast_headset
+            _cast = frame_miracast_headset.Receiver()
+    try:
+        return _cast.action(body)
+    except ValueError as exc:
+        raise Failure(str(exc), 400) from exc
+    except (OSError, frame_macview.MacViewError, subprocess.SubprocessError) as exc:
+        raise Failure("Could not reach the wireless display helper. Stop and try again.", 409) from exc
+
+
 def headset_quick(body):
     """Narrow actions for the local SteamVR panel, never exposed to the phone server."""
     if not HEADSET_RUNTIME:
@@ -2838,6 +2858,7 @@ POST = {
     "/api/framey/check": framey_check_action,
     "/api/headset": headset_action,
     "/api/headset/quick": headset_quick,
+    "/api/headset/cast": headset_cast,
     "/api/vr": vr,
     "/api/comfort": comfort, "/api/media": media, "/api/agent/call": agent_call,
     "/api/agent/approval": agent_approval, "/api/assistant/chat": assistant_chat,
@@ -3714,6 +3735,8 @@ def main():
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
         _power.shutdown()
         if HEADSET_RUNTIME:
+            if _cast:
+                _cast.shutdown()
             headset_recorder.shutdown(timeout=30)
         _stop_sync.set()
         webinstall_shutdown()

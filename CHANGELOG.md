@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Wireless display** in Frame Control in VR can receive a Miracast stream
+  directly on the headset. Start a session with your Developer Mode password
+  and approve the sender in the panel. Experimental, video only. A Linux test
+  sender worked on a physical Frame. Real Galaxy and Windows senders still
+  need testing.
+
+- **Send to Frame** shows copy progress again, and **Cancel** works during the
+  copy, on Linux computers with rsync 3.5 (for example Ubuntu 26.04). rsync 3.5
+  adds a unit to its progress numbers, which Frame Control didn't recognise.
+
 - After your headset first connects, the desktop app suggests what to do next:
   install a game or app, send a file, or get help on Discord (or Report a
   problem). It shows once, never on top of Set Up Connection, and not at all
