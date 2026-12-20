@@ -1,0 +1,23 @@
+{
+ "label": "control-0.4.72",
+ "fps_filter_dup": 171,
+ "decoded_frames": 210,
+ "repeated_pictures": 197,
+ "centre_levels_every_15": [
+  61,
+  29,
+  29,
+  24,
+  26,
+  62,
+  27,
+  61,
+  61,
+  61,
+  61,
+  61,
+  61,
+  61
+ ],
+ "ts_bytes": 2517320
+}

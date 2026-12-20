@@ -180,18 +180,22 @@ def remote_command(height=720, fps=30, audio=True):
     maps = '-map 1:v:0 -map 0:a:0' if audio else '-map 0:v:0'
     # Two filter and x264 slice threads avoid thread oversubscription on the
     # Frame's 8-core ARM64 CPU while keeping bicubic scaling and zero-latency headroom.
+    # OBS keeps the wait for its first keyframe as delay for as long as the
+    # Media Source stays open, so send one every half second.
     encode = (f'-vf fps={fps},scale=-2:{height},format=yuv420p '
-              f'-c:v libx264 -threads:v 2 -preset ultrafast -tune zerolatency -g {fps * 2} -bf 0 '
+              f'-c:v libx264 -threads:v 2 -preset ultrafast -tune zerolatency -g {fps // 2} -bf 0 '
               f'-b:v {rate}M -maxrate {rate}M -bufsize {rate}M '
               '-x264-params repeat-headers=1')
     if audio:
         encode += ' -af aresample=async=1 -c:a aac -b:a 160k'
     # Include the PES length when it fits, so a receiver can finish the
-    # current picture without waiting for the next one to start.
+    # current picture without waiting for the next one to start. With the
+    # default 0.7 s mux delay, MPEG-TS holds AAC for up to 0.35 s to fill PES
+    # packets, and OBS waits for that audio before it shows the picture.
     return ("export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}; "
             "test -e /dev/video99 || { echo 'SteamVR mirror /dev/video99 is missing' >&2; exit 3; }; "
             f'ffmpeg -hide_banner -loglevel warning -nostdin -filter_threads 2 {sound}{video} '
-            f'{maps} {encode} -f mpegts -omit_video_pes_length 0 -flush_packets 1 -')
+            f'{maps} {encode} -f mpegts -muxdelay 0 -omit_video_pes_length 0 -flush_packets 1 -')
 
 
 def relay(source, destination, on_packet=None, preview=None):

@@ -1,0 +1,23 @@
+{
+ "label": "before",
+ "fps_filter_dup": 0,
+ "decoded_frames": 210,
+ "repeated_pictures": 165,
+ "centre_levels_every_15": [
+  29,
+  29,
+  29,
+  25,
+  26,
+  109,
+  129,
+  61,
+  61,
+  61,
+  61,
+  61,
+  61,
+  61
+ ],
+ "ts_bytes": 2492692
+}

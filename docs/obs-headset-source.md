@@ -22,7 +22,7 @@ local MPEG-TS stream; no port is opened to the LAN or internet.
 
 You can turn **Live** off while the OBS Media Source keeps streaming. If you
 leave **Live** on, the desktop app reuses the OBS video for **Headset view**.
-The preview can take up to one keyframe interval (about two seconds) to join.
+The preview can take up to one keyframe interval (half a second) to join.
 Stopping OBS restores the separate Live stream. **Desktop** panel previews
 use a different image and stay separate.
 
@@ -152,17 +152,45 @@ output reached the Media Source recording. It did **not** use a running game,
 listen to the audio, reproduce the reported Game Capture failure, or measure
 audio/video sync. Real game audio while the headset is awake remains unverified.
 
-## Check sync and recover a blank source
+## Delay, and lining up a camera and microphone
 
-Make a short recording of a visible click, clap or other simultaneous marker
-and sound before streaming. Open **Advanced Audio Properties** in OBS. If audio
-arrives early, hide/deactivate this Media Source, add a positive **Sync Offset
-(ms)** in Advanced Audio Properties, then show/reactivate it, record again,
-and check the result. Changing the offset during playback did not correct
-the tested OBS 30 source. Setting it before activation did: a +480 ms offset
-reduced a 480 ms lead to 0 ms within the test resolution in three pulses. The 2026-10-25 Linux software-rendering test measured
-about 0.4 seconds of audio lead with default OBS settings. This is a measured
-setup result, not a universal offset. Do not apply it blindly to another host.
+The headset view reaches OBS about **0.9 seconds** after it changes in the
+headset (median 919 ms, 841–1083 ms over 8 runs,
+OBS 32.2 on Linux, with the current Frame Control). Frame Control 0.4.73 and
+earlier took 0.9–2.4 seconds,
+depending on when OBS opened the source. The Frame, SSH and the relay take
+under 0.1 seconds of this; the rest is OBS's Media Source decoding and
+buffering. Lower OBS settings such as `fflags=nobuffer`, `analyzeduration` or
+0 MB network buffering did not make it faster in testing, and 0 MB broke the
+sound. See the [latency measurements](evidence/obs-latency-2026-12-19/README.md).
+
+The headset's own sound stays with its picture (it led by about 45 ms in
+testing). A camera or microphone on your computer is ahead of the headset by
+about the delay above. To line them up:
+
+1. Start Frame Control's source, then show the Media Source. The delay is set
+   when OBS opens the source and stays the same until it is reopened, so line
+   things up after this and check again whenever you reopen it.
+2. **Camera:** right-click the camera source → **Filters** → **+** under
+   Effect Filters → **Video Delay (Async)**. Start at **900 ms**. (Render Delay
+   stops at 500 ms, too short here.)
+3. **Microphone:** **Edit → Advanced Audio Properties**, then set the
+   microphone's **Sync Offset** to the same value. A positive offset delays it.
+4. Record a short test: clap in front of the camera while the headset shows
+   something that moves at the same moment, such as a controller tap. Adjust
+   both values together in steps of about 50 ms until they match, then record
+   again.
+
+If the headset's own sound is early in your test, hide the Media Source, set
+a positive Sync Offset on it, then show it again. OBS 30 ignored an offset
+changed while the source played. On 2026-10-25, OBS 30 needed +480 ms here;
+OBS 32.2 with the current helper needed none.
+
+Your computer, OBS version and hardware decoding change the delay, so measure
+your own setup rather than copying a number. Windows and macOS OBS, and OBS
+with GPU rendering, have not been measured.
+
+## Recover a blank source
 
 Start Frame Control's source before adding or activating the OBS Media Source.
 After Stop/Start or a connection failure, hide and show the Media Source, or
