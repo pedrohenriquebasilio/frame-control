@@ -938,7 +938,8 @@ def _next_chunk(chunks, timeout):
         return b""
 
 
-_RSYNC_PROGRESS = re.compile(r"^\s*([0-9][0-9,._]*)\s+(\d{1,3})%(?:\s+(\S+))?")
+# rsync 3.5 prints a byte unit even with --no-human-readable ("16384B 100%").
+_RSYNC_PROGRESS = re.compile(r"^\s*([0-9][0-9,._]*)B?\s+(\d{1,3})%(?:\s+(\S+))?")
 _rsync_progress2_cache = {}
 _PUSH_STREAM_CHUNK = 256 * 1024
 

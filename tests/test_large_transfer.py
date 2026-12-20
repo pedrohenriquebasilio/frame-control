@@ -370,6 +370,17 @@ class LargeTransfer(unittest.TestCase):
         self.assertGreater(server._push_timeout(27 * 1024 ** 3), 3600)
         self.assertLessEqual(server._push_timeout(500 * 1024 ** 3), 24 * 3600)
 
+    def test_progress_regex_reads_rsync_3_4_and_3_5_lines(self):
+        # rsync 3.5 (Ubuntu 26.04) appends B to the byte count even with --no-human-readable.
+        for line, sent, pct in (("          2048 100%    2.00MB/s    0:00:00", "2048", "100"),
+                                ("          1,024  50%", "1,024", "50"),
+                                ("         16384B 100%    0B/s    0:00:00 (xfr#1, to-chk=0/1)", "16384", "100"),
+                                ("          8192B  50%    0B/s", "8192", "50")):
+            with self.subTest(line=line):
+                m = server._RSYNC_PROGRESS.match(line)
+                self.assertIsNotNone(m)
+                self.assertEqual(m.group(1, 2), (sent, pct))
+
     def test_rsync_streams_progress2_and_renames_part_atomically(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "big clip.mp4"
