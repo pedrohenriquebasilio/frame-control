@@ -58,7 +58,8 @@ on the phone or the Frame, and it needs no root.
 KDE Connect normally gives a paired phone every feature, including moving the
 Frame's pointer, reading the Frame's clipboard, sending files, browsing the
 Frame's files and running commands. Frame Control switches those off for each
-phone when you approve it and every time the worker starts. A phone keeps only:
+phone when you approve it, before KDE Connect loads them, and checks again every
+time the worker starts. A phone keeps only:
 
 - notifications and calls (`kdeconnect_notifications`, `kdeconnect_telephony`),
 - **Find my phone** from the card (`kdeconnect_findmyphone`),
@@ -95,11 +96,14 @@ You can always remove the Frame from the phone's KDE Connect app instead.
   them.
 - After the headset restarts, open this card in Frame Control once to start the
   worker again. Until then nothing is forwarded.
+- You don't need to open a KDE Connect app on the Frame. If KDE Connect on the
+  Frame stops, the worker starts it again within about 5 seconds (it counts
+  this as `restarts` in its state file), and the phone reconnects by itself.
 - Replies, notification actions and pictures aren't shown.
 
 ## Testing status
 
-**No real phone has been tested.** On 19 December 2026 a simulated Android
+**We haven't tested a real phone ourselves.** On 19 December 2026 a simulated Android
 phone (a script speaking KDE Connect's protocol from the Frame itself) was
 used with the real KDE Connect 24.02.2 daemon and SteamVR on a real Frame
 (SteamOS 0.5.7). Frame Control's own `/api/phone` handler ran on a Linux PC.
@@ -122,6 +126,22 @@ Checked there:
 headset, so legibility wasn't checked. A real Android phone, real calls and
 real network discovery are still untested. Details and the run log:
 [evidence/phone-notifications-2026-12-19.md](evidence/phone-notifications-2026-12-19.md).
+
+### KDE Connect crashing with a real phone (21 December 2026)
+
+The first tester with a real phone (a Samsung foldable) reported KDE Connect on
+the Frame crashing after pairing, while the phone kept losing its connection.
+A simulated phone that sends notifications with icons as the Android app does
+reproduced a crash in KDE Connect 24.02.2 itself (a segmentation fault in its
+notifications plugin). It happens when a notification's icon download fails
+after the phone drops off Wi-Fi or clears that notification, and the phone then
+sends a notification with the same icon. KDE fixed this after 24.02. Frame
+Control works around it by keeping each failed icon's file in place, so KDE
+Connect never looks for the failed download again. Approving a phone also made
+KDE Connect ask the phone 22 to 39 times in a second to send every notification
+again, once for each plugin switched off. Now it asks once. With the change, the
+same flows ran on a real Frame without a crash. Details:
+[evidence/phone-notifications-crash-2026-12-21.md](evidence/phone-notifications-crash-2026-12-21.md).
 
 Automated tests (`tests/test_phone.py`, `tests/phone_ui.cjs`) replay real
 `dbus-monitor` output from the Frame against a fake KDE Connect D-Bus, a fake

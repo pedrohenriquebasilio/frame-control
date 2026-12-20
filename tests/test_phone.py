@@ -51,7 +51,13 @@ PRIVATE = ("See you at 6", "Sam", "+15551234")  # never on disk
 
 class FakeBus:
     """KDE Connect's D-Bus objects as qdbus6 shows them: a paired phone, a phone asking to pair,
-    and Frame Control's own input identities (one paired, one asking)."""
+    and Frame Control's own input identities (one paired, one asking).
+
+    Like KDE Connect 24.02, it keeps which plugins are on in each device's settings file
+    (pluginsConfigFile), rereads it whenever it reloads a device's plugins (reloadPlugins, every
+    setPluginEnabled, pairing), and loads plugins only for paired devices. `reloads` and
+    `loaded` count what it did. Set `config_file` to change what pluginsConfigFile answers.
+    """
 
     def __init__(self):
         def device(name, state, key="0" * 64):
@@ -63,6 +69,45 @@ class FakeBus:
         self.notifications = {(PHONE, "1"): {"appName": "Messages", "title": "Sam", "text": "See you at 6",
                                              "silent": False}}
         self.changes, self.up = [], True
+        self.reloads, self.loaded = {d: 0 for d in self.devices}, {d: set() for d in self.devices}
+        self.folder = Path(tempfile.mkdtemp(dir=os.environ["FRAME_CONTROL_DATA_DIR"]))  # the sandbox removes it
+        self.config_file = None
+
+    def settings_file(self, device):
+        return self.folder / device / "config"
+
+    def settings(self, device):
+        """{group: {key: value}} as KConfig reads it: the whole header line names a group, so
+        nested groups like [Other][Sub] stay apart (configparser on Python 3.9 reads them as [Other])."""
+        groups, group = {}, ""
+        path = self.settings_file(device)
+        for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
+            if line.startswith("["):
+                group = line.strip()
+            elif "=" in line:
+                key, _, value = line.partition("=")
+                groups.setdefault(group, {})[key.strip()] = value.strip()
+        return groups
+
+    def enabled(self, device, plugin):
+        value = self.settings(device).get("[Plugins]", {}).get(f"{plugin}Enabled")
+        return self.devices[device]["plugins"][plugin] if value is None else value == "true"
+
+    def on(self, device):
+        return {p for p in self.devices[device]["plugins"] if self.enabled(device, p)}
+
+    def _set(self, device, plugin, value):
+        """What KDE Connect's setPluginEnabled writes: the whole file again, every group kept."""
+        groups, path = self.settings(device), self.settings_file(device)
+        groups.setdefault("[Plugins]", {})[f"{plugin}Enabled"] = "true" if value else "false"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(f"{g}\n" + "".join(f"{k}={v}\n" for k, v in entries.items())
+                                  for g, entries in groups.items()), encoding="utf-8")
+
+    def _reload(self, device):
+        self.reloads[device] += 1
+        if self.devices[device]["pairStateAsInt"] == 3:
+            self.loaded[device] |= self.on(device)
 
     def call(self, path, member, *args):
         if not self.up:
@@ -98,15 +143,22 @@ class FakeBus:
         if name == "supportedPlugins":
             return "\n".join(dev["plugins"])
         if name == "isPluginEnabled":
-            return "true" if dev["plugins"][args[0]] else "false"
+            return "true" if self.enabled(m[1], args[0]) else "false"
+        if name == "pluginsConfigFile":
+            return str(self.settings_file(m[1])) if self.config_file is None else self.config_file
+        if name == "reloadPlugins":
+            self._reload(m[1])
+            return ""
         if name in ("setPluginEnabled", "acceptPairing", "cancelPairing", "unpair"):
             self.changes.append((m[1], name, *args))
             if name == "setPluginEnabled":
-                dev["plugins"][args[0]] = args[1]
+                self._set(m[1], args[0], args[1])
             else:
                 dev["pairStateAsInt"] = 3 if name == "acceptPairing" else 0
                 if m[1] in self.requests:
                     self.requests.remove(m[1])
+            if name in ("setPluginEnabled", "acceptPairing"):
+                self._reload(m[1])
             return ""
         return None
 
@@ -128,7 +180,45 @@ class Domain(unittest.TestCase):
     def test_accept_pairs_and_restricts_plugins(self):
         phone.accept(self.bus.call, ASKING, "822d5c02")
         self.assertEqual(self.bus.devices[ASKING]["pairStateAsInt"], 3)
-        self.assertEqual({p for p, on in self.bus.devices[ASKING]["plugins"].items() if on}, phone.ALLOWED_PLUGINS)
+        self.assertEqual(self.bus.on(ASKING), phone.ALLOWED_PLUGINS)
+
+    def test_a_new_phone_never_gets_other_plugins_and_reloads_once(self):
+        # Each reload asks the phone for all its notifications again (22 reloads on a real Frame before).
+        phone.accept(self.bus.call, ASKING, "822d5c02")
+        self.assertEqual(self.bus.loaded[ASKING], phone.ALLOWED_PLUGINS)
+        self.assertEqual(self.bus.reloads[ASKING], 1)  # pairing itself
+
+    def test_restricting_a_paired_phone_reloads_its_plugins_once(self):
+        path = self.bus.settings_file(PHONE)
+        path.parent.mkdir(parents=True)
+        path.write_text("[General]\nname=kept\n\n[Plugins]\nkdeconnect_pingEnabled=true\n\n[Other][Sub]\nx=1\n")
+        self.assertEqual(set(phone.restrict_plugins(self.bus.call, PHONE)), set(SUPPORTED) - phone.ALLOWED_PLUGINS)
+        self.assertEqual(self.bus.reloads[PHONE], 1)
+        self.assertEqual(self.bus.on(PHONE), phone.ALLOWED_PLUGINS)
+        kept = self.bus.settings(PHONE)
+        self.assertEqual((kept["[General]"]["name"], kept["[Other][Sub]"]["x"]), ("kept", "1"))
+        self.assertNotIn("x", kept["[Plugins]"])  # a nested group's keys stay in it
+
+    def test_settings_off_changes_only_those_plugins(self):
+        path = self.bus.settings_file(PHONE)
+        path.parent.mkdir(parents=True)
+        path.write_text("[General]\nname=kept\n\n[Plugins]\nkdeconnect_pingEnabled=true\n"
+                        "kdeconnect_sftpEnabled=true\n\n[Other][Sub]\nkdeconnect_shareEnabled=true\n")
+        self.assertTrue(phone.settings_off(self.bus.call, PHONE, ["kdeconnect_sftp", "kdeconnect_share"]))
+        self.assertEqual(path.read_text(), "[General]\nname=kept\n\n[Plugins]\nkdeconnect_pingEnabled=true\n"
+                         "kdeconnect_sftpEnabled=false\nkdeconnect_shareEnabled=false\n\n"
+                         "[Other][Sub]\nkdeconnect_shareEnabled=true\n")
+        self.assertTrue(phone.settings_off(self.bus.call, ASKING, ["kdeconnect_sftp"]))
+        self.assertEqual(self.bus.settings_file(ASKING).read_text(), "[Plugins]\nkdeconnect_sftpEnabled=false\n")
+        for answer in ("", "config", f"/x/../{ASKING}/config", f"/x/{PHONE}/config", f"/x/{ASKING}/other"):
+            self.bus.config_file = answer  # not the file KDE Connect keeps for this device: leave it alone
+            self.assertFalse(phone.settings_off(self.bus.call, ASKING, ["kdeconnect_share"]), answer)
+
+    def test_restricting_works_without_the_settings_file(self):
+        self.bus.config_file = ""  # KDE Connect didn't say where it is
+        phone.accept(self.bus.call, ASKING, "822d5c02")
+        self.assertEqual(self.bus.on(ASKING), phone.ALLOWED_PLUGINS)
+        self.assertEqual(self.bus.reloads[ASKING], 1 + len(set(SUPPORTED) - phone.ALLOWED_PLUGINS))
 
     def test_accept_requires_the_current_pairing_key(self):
         for old in (None, "", "ffffffff"):
@@ -165,10 +255,29 @@ class Domain(unittest.TestCase):
     def test_restrict_plugins_is_idempotent_and_leaves_bridges_alone(self):
         off = phone.restrict_plugins(self.bus.call, PHONE)
         self.assertEqual(set(off), set(SUPPORTED) - phone.ALLOWED_PLUGINS)
-        self.assertEqual({p for p, on in self.bus.devices[PHONE]["plugins"].items() if on}, phone.ALLOWED_PLUGINS)
+        self.assertEqual(self.bus.on(PHONE), phone.ALLOWED_PLUGINS)
         self.assertEqual(phone.restrict_plugins(self.bus.call, PHONE), [])
         self.assertEqual(phone.restrict_plugins(self.bus.call, BRIDGE), [])
-        self.assertTrue(all(self.bus.devices[BRIDGE]["plugins"].values()))
+        self.assertEqual(self.bus.on(BRIDGE), set(SUPPORTED))
+        self.assertFalse(self.bus.settings_file(BRIDGE).exists())
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "inotify, as on the Frame")
+class IconKeeper(unittest.TestCase):
+    def test_puts_back_deleted_icons_empty(self):
+        folder = Path(tempfile.mkdtemp()) / "kdeconnect_steamos"
+        self.addCleanup(shutil.rmtree, folder.parent)
+        keeper = phone.IconKeeper(folder)
+        self.addCleanup(keeper.close)
+        self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(keeper.read(), [])
+        for name in ("aa11", "bb22", ".hidden", "cc33"):
+            (folder / name).write_bytes(b"partial")
+            (folder / name).unlink()
+        (folder / "cc33").write_bytes(b"downloaded again")  # already back: left alone
+        self.assertEqual(keeper.read(), ["aa11", "bb22"])
+        self.assertEqual([(folder / n).read_bytes() for n in ("aa11", "bb22", "cc33")], [b"", b"", b"downloaded again"])
+        self.assertFalse((folder / ".hidden").exists())
 
 
 class ParseMonitor(unittest.TestCase):
@@ -375,13 +484,14 @@ class OnTheFrame(unittest.TestCase):
         monitor.write_text(f"import sys, time\nsys.stdout.write({MONITOR_FIXTURE!r})\nsys.stdout.flush()\n"
                            "time.sleep(60)\n")
         self.monitor = [sys.executable, str(monitor)]
-        self.stops = []
+        self.stops, self.up = [], [True]
+        self.icons = self.dir / "kdeconnect_icons"
         for module, name, value in (
                 (phone, "CONFIG", self.home / ".config/frame-control/phone.json"),
                 (phone, "STATE", self.home / ".local/state/frame-control/phone"),
-                (phone, "VRCMD", str(vrcmd)), (phone, "TICK", 0.2),
+                (phone, "VRCMD", str(vrcmd)), (phone, "TICK", 0.2), (phone, "icon_folder", lambda: self.icons),
                 (agent, "BASE", self.home / "kdeconnect"), (agent, "ROOT", self.home / "kdeconnect/root"),
-                (agent, "start_daemon", lambda: None), (agent, "listening", lambda: True),
+                (agent, "start_daemon", lambda: self.up.__setitem__(0, True)), (agent, "listening", lambda: self.up[0]),
                 (agent, "stop_daemon", lambda: self.stops.append(1))):
             patcher = mock.patch.object(module, name, value)
             patcher.start()
@@ -420,7 +530,7 @@ class OnTheFrame(unittest.TestCase):
                 "Phone pairing request from Pixel 8 (key 822d5c02). Approve it in Frame Control.",
                 "Incoming call: Sam",  # urgent: ahead of the notification that arrived first
                 "Messages: Sam — See you at 6"])
-            self.assertEqual({p for p, on in bus.devices[PHONE]["plugins"].items() if on}, phone.ALLOWED_PLUGINS)
+            self.assertEqual(bus.on(PHONE), phone.ALLOWED_PLUGINS)
             self.assertTrue(phone.worker_running())
             with self.agent.holding_daemon():  # an input agent comes and goes
                 pass
@@ -439,6 +549,26 @@ class OnTheFrame(unittest.TestCase):
                 data = path.read_text(errors="replace")
                 for secret in PRIVATE:
                     self.assertNotIn(secret, data, path)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "inotify, as on the Frame")
+    def test_worker_keeps_deleted_icons_and_counts_kde_connect_restarts(self):
+        phone.write_json(phone.CONFIG, {"enabled": True, "privacy": "full"})
+        worker = threading.Thread(target=phone.watch, kwargs={"call": FakeBus().call, "monitor": self.monitor})
+        worker.start()
+        try:
+            self.wait_for(lambda: len(self.shown()) == 3)
+            icon = self.icons / "5d41402abc4b2a76b9719d911017c592"
+            icon.write_bytes(b"\x89PNG half")
+            icon.unlink()  # what KDE Connect does when an icon download fails
+            self.wait_for(icon.exists)
+            self.assertEqual(icon.read_bytes(), b"")
+            self.up[0] = False  # kdeconnectd crashed
+            self.wait_for(lambda: phone.read_json(phone.STATE / "state.json").get("restarts") == 1)
+            self.assertTrue(self.up[0])
+        finally:
+            phone.write_json(phone.CONFIG, {"enabled": False, "privacy": "full"})
+            worker.join(10)
+        self.assertEqual(phone.command({"action": "status"})["restarts"], 1)
 
     def test_worker_records_a_failed_headset_message_without_its_text(self):
         phone.VRCMD = str(self.dir / "missing-vrcmd")

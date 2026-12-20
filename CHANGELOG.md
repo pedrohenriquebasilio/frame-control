@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Phone notifications**: KDE Connect on the Frame no longer crashes when
+  the phone drops off Wi-Fi, or clears a notification, while that
+  notification's icon is still arriving. A tester with a Samsung foldable hit
+  this. It's a bug in the KDE Connect version on the Frame. Approving a phone
+  no longer makes it send all its notifications again about 20 times, and the
+  phone never gets the Frame's pointer, clipboard or files, not even for a
+  moment. If KDE Connect stops anyway, phone notifications start it again
+  within seconds.
+
 - **Wireless display** in Frame Control in VR can receive video and stereo
   audio directly on the headset. After approving a sender, you can enable
   sound and supported pointer or USB keyboard controls separately. The

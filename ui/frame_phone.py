@@ -22,6 +22,7 @@ import os
 import re
 import selectors
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -153,6 +154,9 @@ def accept(call, device, shown=None):
     _one_of(device, requests(call), "That pairing request has gone. Ask the phone to pair again.")
     if not shown or key(call, device) != shown:
         raise ValueError("The pairing key changed. Compare the new key with your phone.")
+    # Recorded before pairing (which loads the plugins), so the phone never gets the others.
+    settings_off(call, device, [p for p in lines(call(device_path(device), f"{DEV}.supportedPlugins"))
+                                if p not in ALLOWED_PLUGINS])
     answered(call(device_path(device), f"{DEV}.acceptPairing"))
     restrict_plugins(call, device)
 
@@ -179,15 +183,60 @@ def ring(call, device):
 def restrict_plugins(call, device):
     """Switch off every plugin a phone supports outside ALLOWED_PLUGINS (it applies at once
     and KDE Connect keeps it). Never touches Frame Control's own identities. Returns what it
-    switched off."""
+    switched off.
+
+    Each setPluginEnabled reloads all of the phone's plugins, and each reload asks the phone
+    to send every notification again, icons included: 22 times in a second for a new Android
+    phone (measured on a real Frame, 21 Dec 2026). So, as KDE's own settings page does, the
+    choices go into the device's settings file and one reloadPlugins applies them. Any it
+    didn't (the file couldn't be written) are switched off one at a time."""
     if is_bridge(device):
         return []
-    path, off = device_path(device), []
-    for plugin in lines(call(path, f"{DEV}.supportedPlugins")):
-        if plugin not in ALLOWED_PLUGINS and call(path, f"{DEV}.isPluginEnabled", plugin) == "true":
+    path = device_path(device)
+    off = [p for p in lines(call(path, f"{DEV}.supportedPlugins"))
+           if p not in ALLOWED_PLUGINS and call(path, f"{DEV}.isPluginEnabled", p) == "true"]
+    if off and settings_off(call, device, off):
+        answered(call(path, f"{DEV}.reloadPlugins"))
+    for plugin in off:
+        if call(path, f"{DEV}.isPluginEnabled", plugin) == "true":
             answered(call(path, f"{DEV}.setPluginEnabled", plugin, False))
-            off.append(plugin)
     return off
+
+
+def settings_off(call, device, plugins):
+    """Record `plugins` as off in the [Plugins] group of KDE Connect's settings file for
+    `device` (pluginsConfigFile), keeping everything else. KDE Connect rereads it whenever it
+    loads the device's plugins. True if written."""
+    name = call(device_path(device), f"{DEV}.pluginsConfigFile") or ""
+    path = Path(name)
+    if not plugins or not path.is_absolute() or ".." in path.parts or path.parts[-2:] != (device, "config"):
+        return False
+    keys = {f"{p}Enabled" for p in plugins}
+    try:
+        old = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    except (OSError, UnicodeDecodeError):
+        return False
+    out, group, end = [], None, None
+    for line in old:
+        if line.startswith("["):
+            group = line.strip()
+        elif group == "[Plugins]" and line.partition("=")[0].strip() in keys:
+            continue  # rewritten below
+        out.append(line)
+        if group == "[Plugins]" and line.strip():
+            end = len(out)
+    ours = [f"{k}=false" for k in sorted(keys)]
+    out = out + ["[Plugins]", *ours] if end is None else out[:end] + ours + out[end:]
+    tmp = path.with_name(f"{path.name}.{os.getpid()}")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp.write_text("\n".join(out) + "\n", encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        return False
+    finally:
+        tmp.unlink(missing_ok=True)
+    return True
 
 
 # ---- signals into headset messages ----------------------------------------------
@@ -511,13 +560,75 @@ def watch(call=None, start=None, monitor=None):
             forward(call or agent.dbus, Display(start), monitor or MONITOR)
 
 
+def icon_folder():
+    """Where KDE Connect 24.02 keeps phone notification icons: QDir::temp()/kdeconnect_$USER."""
+    return Path(os.environ.get("TMPDIR") or "/tmp") / f"kdeconnect_{os.environ.get('USER', '')}"
+
+
+class IconKeeper:
+    """Puts back, empty, each icon file KDE Connect deletes, so it can't crash on it.
+
+    KDE Connect 24.02 downloads a notification's icon to a file named after the icon's hash,
+    remembering the download in a list until the notification waiting for it hears that it
+    finished. If no notification is waiting any more (the phone dropped off Wi-Fi or cancelled
+    it meanwhile), the finished download is freed but stays in the list. If it failed, its
+    file is deleted, and the next notification with that icon (the phone sends them all again
+    when it reconnects) uses the freed download and kdeconnectd crashes (SIGSEGV, reproduced on
+    a real Frame on 21 Dec 2026). KDE Connect checks the list only when the file is missing,
+    so keeping the file there avoids it. The icon then shows as blank in KDE's own popups,
+    which the headset doesn't use. Fixed upstream after 24.02 (kdeconnect-kde 5d8bbef4).
+    """
+    IN_DELETE = 0x200
+
+    def __init__(self, folder):
+        import ctypes  # Linux only, like the rest of the worker
+        self.folder = folder
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        libc = ctypes.CDLL(None, use_errno=True)
+        self.fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        if self.fd < 0 or libc.inotify_add_watch(self.fd, os.fsencode(folder), self.IN_DELETE) < 0:
+            error = ctypes.get_errno()
+            if self.fd >= 0:
+                os.close(self.fd)
+            raise OSError(error, f"can't watch {folder}: {os.strerror(error)}")
+
+    def fileno(self):
+        return self.fd
+
+    def close(self):
+        os.close(self.fd)
+
+    def read(self):
+        """Put back what was deleted since the last call. Returns the names put back."""
+        try:
+            data = os.read(self.fd, 65536)
+        except BlockingIOError:
+            return []
+        back, at = [], 0
+        while at + 16 <= len(data):
+            mask, size = struct.unpack_from("=4xI4xI", data, at)
+            name = os.fsdecode(data[at + 16:at + 16 + size].rstrip(b"\0"))
+            at += 16 + size
+            if mask & self.IN_DELETE and name and not name.startswith("."):
+                try:
+                    os.close(os.open(self.folder / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+                except FileExistsError:
+                    continue
+                back.append(name)
+        return back
+
+
 def forward(call, display, monitor):
     fwd = Forwarder(call)
-    state, written = {"shown": 0, "skipped": 0, "error": None}, [0.0]
+    state, written, restarts = {"shown": 0, "skipped": 0, "restarts": 0, "error": None}, [0.0], [0]
+    try:
+        icons = IconKeeper(icon_folder())
+    except (OSError, AttributeError):  # AttributeError: a libc without inotify (not the Frame's)
+        icons = None
 
     def save(error=..., force=False):
         """Counts and the last error (never content); written when they change, else every BEAT."""
-        new = {"shown": display.shown, "skipped": display.skipped,
+        new = {"shown": display.shown, "skipped": display.skipped, "restarts": restarts[0],
                "error": state["error"] if error is ... else error}
         now = time.time()
         if force or new != state or now - written[0] >= BEAT:
@@ -526,47 +637,61 @@ def forward(call, display, monitor):
         state.update(new)
 
     save(None, force=True)
-    while True:
-        config = read_config()
-        if not config["enabled"]:
-            display.stop()
-            save(force=True)
-            return
-        if config["privacy"] != fwd.privacy:
-            display.discard_pending()
-        fwd.privacy = config["privacy"]
-        try:
-            start_kdeconnect()
-            for device in paired(call):
-                restrict_plugins(call, device)
-            proc = subprocess.Popen(monitor, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL, env=agent.bus_env())
-        except (OSError, RuntimeError, subprocess.SubprocessError) as e:
-            save(str(e))
-            time.sleep(TICK)
-            continue
-        save(None)
-        try:
-            ended = pump(proc, fwd, display, call, save)
-        finally:
-            proc.kill()
-            proc.wait()
-            proc.stdout.close()
-        if ended:
-            time.sleep(1)  # dbus-monitor exited: start it again, not in a tight loop
+    running = False  # KDE Connect was up: if it's down now, it stopped under us (crashed)
+    try:
+        while True:
+            config = read_config()
+            if not config["enabled"]:
+                display.stop()
+                save(force=True)
+                return
+            if config["privacy"] != fwd.privacy:
+                display.discard_pending()
+            fwd.privacy = config["privacy"]
+            try:
+                if running and not agent.listening():
+                    restarts[0] += 1
+                running = False
+                start_kdeconnect()
+                running = True
+                for device in paired(call):
+                    restrict_plugins(call, device)
+                proc = subprocess.Popen(monitor, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL, env=agent.bus_env())
+            except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+                save(str(e))
+                time.sleep(TICK)
+                continue
+            save(None)
+            try:
+                ended = pump(proc, fwd, display, call, save, icons)
+            finally:
+                proc.kill()
+                proc.wait()
+                proc.stdout.close()
+            if ended:
+                time.sleep(1)  # dbus-monitor exited: start it again, not in a tight loop
+    finally:
+        if icons:
+            icons.close()
 
 
-def pump(proc, fwd, display, call, save):
-    """Feed dbus-monitor's output to the Forwarder and its messages to the Display. True if
-    dbus-monitor ended; False to restart KDE Connect or stop (checked every TICK seconds)."""
+def pump(proc, fwd, display, call, save, icons=None):
+    """Feed dbus-monitor's output to the Forwarder and its messages to the Display, and keep
+    the IconKeeper going. True if dbus-monitor ended; False to restart KDE Connect or stop
+    (checked every TICK seconds)."""
     sel = selectors.DefaultSelector()
     sel.register(proc.stdout, selectors.EVENT_READ)
+    if icons:
+        sel.register(icons, selectors.EVENT_READ)
     buf, held, checked = b"", [], time.monotonic()
     try:
         while True:
             # A message is complete once the next starts, or output pauses.
-            ended = False
-            if sel.select(0.2 if held or display.busy() else TICK):
+            ended, events = False, sel.select(0.2 if held or display.busy() else TICK)
+            if icons and any(key.fileobj is icons for key, _ in events):
+                icons.read()
+            if any(key.fileobj is proc.stdout for key, _ in events):
                 chunk = os.read(proc.stdout.fileno(), 65536)
                 ended = not chunk
                 *done, buf = (buf + chunk).split(b"\n")
@@ -574,7 +699,7 @@ def pump(proc, fwd, display, call, save):
                 starts = [i for i, line in enumerate(held) if line and not line[0].isspace()]
                 cut = len(held) if ended else (starts[-1] if starts else 0)
             else:
-                cut = len(held)
+                cut = 0 if events else len(held)  # only icons: dbus-monitor hasn't paused yet
             ready, held = held[:cut], held[cut:]
             # An action can change the setting while we're waiting on D-Bus
             # or while a previous SteamVR overlay owns the notification slot.
@@ -621,7 +746,8 @@ def deliver(sig, fwd, display, call, save):
 def status(call=None):
     config, state = read_config(), read_json(STATE / "state.json")
     out = {**config, "worker": worker_running(), "daemon": False, "name": None, "pairingRequests": [], "phones": [],
-           "shown": state.get("shown", 0), "skipped": state.get("skipped", 0), "error": state.get("error")}
+           "shown": state.get("shown", 0), "skipped": state.get("skipped", 0),
+           "restarts": state.get("restarts", 0), "error": state.get("error")}
     if not config["enabled"]:
         return out  # nothing about phones runs while it's off
     if not out["worker"]:
