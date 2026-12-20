@@ -23,6 +23,7 @@ import cases
 HOME = Path.home()
 INTAKE_DB = HOME / '.local/state/frame-control-intake/intake.sqlite'
 DISCORD_DB = HOME / '.local/state/frame-discord-monitor/monitor.sqlite3'
+DISCORD_BOT_DB = HOME / '.local/state/frame-discord-bot/bot.sqlite3'
 X_HOST = 'lxso1'
 X_DB = '~/.local/state/scan-twitter-frame-wants/frame-wants.sqlite3'
 FEEDBACK_MARK = '> Sent from the website feedback form.'
@@ -221,6 +222,26 @@ def collect_discord(path=DISCORD_DB):
                 'reporters': len(c['senders']), 'links': [],
                 'extra': {'coverage': first['coverage'] or '', 'cluster': first['cluster_title'] or cluster,
                           'reply': '', 'hash_parts': [len(c['senders'])]}})
+        return out, names
+    finally:
+        db.close()
+
+
+def collect_discord_bot(path=DISCORD_BOT_DB):
+    """Reports filed with the Discord bot's /report and maintainers' "Report as bug".
+
+    Each report is one case. Reporters are pseudonyms (a salted hash), so the Discord account
+    never reaches the case store; member names are returned only for the privacy guard.
+    """
+    db = _ro(path)
+    try:
+        names = [r['name'] for r in db.execute('SELECT name FROM names')]
+        out = [{'source': 'discord-bot', 'source_id': r['id'], 'privacy': 'private', 'kind': r['kind'],
+                'title': r['title'], 'text': _cut(f"{r['title']}\n{r['text']}"),
+                'app_version': r['app_version'] or '', 'platform': r['platform'] or '',
+                'dedupe_key': r['dedupe_key'], 'links': [],
+                'extra': {'reply': '', 'reporter': r['reporter']}}
+               for r in db.execute('SELECT * FROM reports ORDER BY created')]
         return out, names
     finally:
         db.close()
