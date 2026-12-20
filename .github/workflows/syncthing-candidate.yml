@@ -74,8 +74,7 @@ jobs:
           syncthing: 'true'
       - name: Build pinned source with owned startup and private HTTP (not installed)
         run: |
-          docker pull rust:1.98.1-bookworm
-          python3 scripts/build-framey-syncthing.py --image rust:1.98.1-bookworm --fetch \
+          python3 scripts/build-framey-syncthing.py --image rust:1.98.1-bookworm --pull --fetch \
             --architectures "$(uname -m)" --output "$RUNNER_TEMP/syncthing-build"
       - name: Actual released Decky discovery, private HTTP transport and unload ownership
         run: |
