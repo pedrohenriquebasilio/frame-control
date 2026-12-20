@@ -4,7 +4,12 @@
 panel in SteamVR's dashboard. It is a way to reach Frame Control while wearing
 the headset, independent of Decky's Quick Access Menu. The panel starts only
 after you opt in; its server binds to `127.0.0.1` and it uses a normal user
-service. No `sudo`, root filesystem change, or Steam client patch is needed.
+service. Installation leaves the root filesystem and Steam client unchanged.
+
+The optional [Wireless display](miracast-receiver.md) receiver starts off.
+It asks for the Developer Mode password each time you start listening.
+Only its Wi-Fi Direct helper needs `sudo`. Video stays on the headset.
+Testing so far used simulated senders.
 
 The companion copies its bundled UI over the existing trusted SSH connection.
 On the Frame, `frame-control-headset.service` runs a loopback server and one

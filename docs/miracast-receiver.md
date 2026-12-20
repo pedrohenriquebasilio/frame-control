@@ -1,24 +1,54 @@
-# Miracast receiver: why the Frame isn't one yet
+# Wireless display in the headset
 
-A user asked to see their phone in the headset, using Samsung DeX wireless or
-Smart View on the road and Windows **Connect** (Win+K) at home. Both send the
-screen over Miracast, so the Frame would have to be a Miracast receiver. This
-page explains how far the Frame gets and what stops it. The raw checks are in
-[the 19 December evidence](evidence/miracast-p2p-2026-12-19.md).
+**Experimental.** Frame Control can run a Miracast receiver on the Frame's
+own Wi-Fi radio. The headset handles pairing, video and the panel locally.
+After installation, casting needs no USB accessory or companion computer.
+Tests used simulated senders. We have not verified discovery or a complete
+cast from a Galaxy phone or Windows PC. See the
+[on-headset checks](evidence/miracast-headset-2026-12-20.md) and
+[tracking issue](https://github.com/saphid/frame-control/issues/1021).
 
-**Short answer:** the hardware can do it, and Frame Control without root
-cannot. The Wi-Fi chip, the Wi-Fi Direct link, hardware H.264 decode and the
-panel display all work. A phone or PC, though, can't see the Frame in its list
-of screens, and it can't start a session with the Frame. The only route around
-that is a one-time root change to the Frame's networking, which Frame Control
-doesn't make today.
+## Try a cast
 
-There is now an **experimental companion route** (see
-[Experimental companion receiver](#experimental-companion-receiver)). A
-separate Linux machine with a dedicated Wi-Fi radio does the Wi-Fi Direct and
-Miracast work. The cast then shows in the Frame's existing panel viewer.
-Only simulated senders have been tested. No phone or Windows PC has cast to
-it yet.
+1. Install or update [Frame Control in VR](headset-app.md) from **Tools**.
+   Open its SteamVR dashboard panel.
+2. Choose **Wireless display → Set up casting**. Enter the Frame's Developer
+   Mode password and choose **Start listening**. Normal Wi-Fi may slow down.
+3. Within two minutes, look for **Steam Frame** on a Miracast sender. On a
+   compatible Galaxy, try **Smart View** first and then wireless **DeX**.
+   Google Cast and AirPlay use different protocols.
+4. Check the device name and address. Choose **Accept cast** only if you
+   started that request. A nearby sender can claim any name. A request
+   expires after 30 seconds. **Decline** ends the session.
+5. **Stop casting** returns to Frame Control. Closing Frame Control also
+   stops the session. If the helper reports incomplete cleanup, restart
+   the headset before trying again.
+
+The viewer uses H.264 and supports pointer input when the sender offers it.
+Audio, keyboard events, protected video, PIN pairing and groups that require
+the Frame to act as the access point are unsupported. Sessions end after
+four hours. A sender that only supports Google Cast will not see this display.
+
+## What runs with elevated access
+
+The headset asks for the password on each start. It passes it to `sudo`
+on standard input and clears the field. Only the isolated Python networking
+helper runs with elevated access. It uses the existing `wpa_supplicant`
+control socket and accepts a single approval through an inherited pipe.
+It checks the peer address, restricts configuration to the new Wi-Fi Direct
+group and adds a host route to the sender. It refuses an overlapping route.
+The sender's DHCP settings cannot change the default gateway or DNS.
+
+The helper stops on loss of the existing Wi-Fi connection or closure of
+the command pipe. It removes the group and restores the advertisement and
+settings it owns. There is no persistent service for casting, change to
+sudoers, D-Bus grant or writable root filesystem requirement.
+
+The ordinary headset user runs the stream receiver and browser. The video
+stays on the Frame between the receiver and the sandboxed viewer, which
+connects to loopback with a short-lived ticket. The desktop and phone
+servers reject the headset casting endpoint. The separate
+[Linux companion](#experimental-companion-receiver) remains available.
 
 ## What works on the Frame
 
@@ -31,12 +61,10 @@ it yet.
 | Hardware H.264 decode | **Verified.** ffmpeg's `h264_v4l2m2m` uses `iris_decoder`. Throughput not measured | [evidence](evidence/miracast-p2p-2026-12-19.md#hardware-h264-decode-works) |
 | Showing a stream as its own SteamVR panel | **Verified** for Mac in the headset. A Chromium window decodes 1080p H.264 with WebCodecs at about 60 fps | [how-the-frame-works.md](how-the-frame-works.md), [mac-in-headset.md](mac-in-headset.md) |
 
-The media side of a receiver is ordinary work. A source sends H.264 in MPEG-TS
-over RTP after an RTSP exchange on port 7236. Frame Control could demux that
-and feed the existing `ui/mac-view.html` viewer, so the panel, placement and
-laser input would carry over.
+The sender sends H.264 in MPEG-TS over RTP after RTSP negotiation. Frame
+Control extracts the video and feeds the existing `ui/mac-view.html` viewer.
 
-## What stops a phone or PC from connecting
+## Why discovery needs permission
 
 In every Miracast flow, the phone or PC starts the session. First, the Frame
 has to answer Wi-Fi Direct discovery with a Wi-Fi Display IE that says "I'm a
@@ -61,7 +89,7 @@ Each sender needs something that list rules out:
 | Sender | What it needs from the receiver | Without root |
 |---|---|---|
 | Samsung DeX wireless and Smart View | It lists receivers found by Wi-Fi Direct. A working Linux DeX receiver, [ubuntu-samsung-dex-sink](https://github.com/samidushka/ubuntu-samsung-dex-sink) (tested on a Galaxy S25 Ultra with One UI on Android 16), shows that Samsung sends a P2P invitation. The receiver must answer with `P2P_CONNECT <phone> pbc join` and a GO intent of 0. Stock MiracleCast ignored the invitation and needed a patch | **Blocked.** No idle sink IE, no invitation handling, no `join` |
-| Stock Android cast | Wi-Fi Direct discovery of a sink, then the phone starts the connection | **Blocked.** No idle sink IE, and incoming requests go unanswered |
+| Android devices with Miracast | Wi-Fi Direct discovery of a sink, then the phone starts the connection | **Blocked.** No idle sink IE, and incoming requests go unanswered |
 | Windows **Connect** (Win+K) | Microsoft fills the list from Wi-Fi Direct discovery ([Microsoft](https://learn.microsoft.com/en-us/surface-hub/miracast-over-infrastructure)) | **Blocked**, for the same reason |
 | Windows over the home network (MS-MICE) | The video goes over normal Wi-Fi or Ethernet. Discovery still uses Wi-Fi Direct beacons, which must carry a Microsoft vendor attribute with the receiver's host name ([MS-MICE Host Name attribute](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-mice/6e5b1418-4487-4a89-8dde-f787c36e5eea)). The receiver also publishes `_display._tcp` over mDNS and listens on TCP 7250 | **Blocked.** NetworkManager can't add vendor elements to Wi-Fi Direct frames. mDNS alone reaches Linux senders such as GNOME Network Displays, not Windows (**inferred** from Microsoft's description) |
 
@@ -79,23 +107,21 @@ Each sender needs something that list rules out:
 Miracast carries input back over UIBC. The receiver lists the input types
 it supports in its RTSP reply. The sender returns a TCP port, and the receiver
 sends mouse, keyboard or touch events to it. The DeX receiver above drives
-DeX with a mouse and keyboard this way. On the Frame, laser clicks and scrolls
-would map onto UIBC events. UIBC only matters after a session starts, so it
-doesn't change the verdict.
+DeX with a mouse and keyboard this way. The viewer can send pointer and scroll events. Physical input on
+the Frame still needs testing.
 
-## Ways forward
+## Other approaches
 
-| Route | What it takes | Reaches | Risk |
-|---|---|---|---|
-| **Root helper for Wi-Fi Direct** | A one-time `sudo` step by the user adds a D-Bus policy file under `/etc/dbus-1/system.d/` that gives `steamos` access to `fi.w1.wpa_supplicant1`. Frame Control then sets sink IEs, answers invitations with `join`, and adds the MS-MICE vendor attribute. A DHCP client on the group interface is also needed when the phone is group owner. To undo, delete the file and reload D-Bus | DeX, Smart View, Win+K, probably MS-MICE | Changes system networking. It shares `wpa_supplicant` with NetworkManager, whose P2P device must stay idle. It's unclear whether `/etc` changes survive SteamOS updates. No Samsung phone or Wi-Fi Windows PC was available to test it |
-| **The Frame starts the link** (no root) | The Frame watches for a phone that is scanning for screens, then connects to it with sink IEs. The Frame shows up on the phone for at most 45 s, and the user must pick it in time | Maybe Smart View and Win+K | Untested with a real phone or PC. Android probably shows an "Invitation to connect" prompt for a connection that it didn't start, and its cast screen probably starts a session only for a device that the user picked (both **inferred**). Samsung's invitation flow is still unanswered |
-| **USB receiver box** | A small Linux board plugged into the Frame's USB-C port. The board runs the Miracast receiver itself, as root, on its own Wi-Fi chip with good P2P support. It appears to the Frame as a USB network adapter (CDC-NCM, built into the Frame's kernel) and passes the H.264 stream and UIBC input through to Frame Control. The Frame needs no root | DeX, Smart View, Win+K, on the road too | Hardware to build. Whether the port switches to host mode for a gadget, how much battery it draws and whether NetworkManager configures the link were not tested. An off-the-shelf Miracast dongle plus an HDMI capture stick can't work: the Frame's kernel has no UVC driver (`CONFIG_USB_VIDEO_CLASS` unset) |
-| **scrcpy over wireless debugging** (recommended next) | Android 11 or later with **Wireless debugging** on. An `adb` binary in `~` on the Frame (none ships today) or on the user's computer. Frame Control decodes scrcpy's H.264 into the existing viewer | Any Android 11+ phone, with touch and keys | No Miracast. The phone must allow debugging. Whether Samsung opens DeX on scrcpy's virtual display (`--new-display`) is untested |
-| **PC in the headset** (exists) | Frame Control on Windows | Windows desktops | Already shipped as an experiment. See [pc-in-headset.md](pc-in-headset.md) |
+The [earlier feasibility tests](evidence/miracast-p2p-2026-12-19.md) used
+a temporary NetworkManager connection initiated by the Frame. This route
+can carry video but cannot accept Samsung's invitation. The headset helper
+uses temporary access to the supplicant instead of giving every app owned
+by `steamos` ongoing control of Wi-Fi.
 
-For the user who asked: at home, **PC in the headset** already puts a Windows
-desktop in a panel. For the phone, scrcpy is the next route that works
-without changing the Frame's networking.
+A dedicated USB receiver board could do the networking elsewhere, but
+the native path needs no board. An HDMI capture dongle would also need
+a UVC driver absent on the tested build. For a Windows desktop, see
+[PC in the headset](pc-in-headset.md).
 
 ## Experimental companion receiver
 
@@ -200,14 +226,3 @@ and restores the settings it changed, even when setup failed part way.
 - **Input:** left click, drag and scroll go back over UIBC when the sender offers it. Keys aren't sent. How phones interpret UIBC scroll units is untested.
 - **No HDCP.** Protected video stays black.
 - **Latency:** each frame is handed on when the next one starts, which adds one frame.
-
-## What would change the verdict
-
-Two tests would settle the open rows above:
-
-1. A Samsung phone with DeX, plus a Frame with the root helper above, answering
-   invitations with `join`. This shows whether the root route reaches DeX.
-2. Without root, the same phone on its **Smart View** screen while the Frame
-   connects to it (the steps in [the evidence](evidence/miracast-p2p-2026-12-19.md#frame-starts-the-connection-works)).
-   If the phone lists the Frame and starts RTSP when the user picks it, the
-   no-root route is worth building.

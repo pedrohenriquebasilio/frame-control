@@ -47,6 +47,10 @@ ARCHIVE_DIRS = {
                 'build-framey-fileserver.py', 'build-framey-localsend.py', 'build-framey-emuchievements.py'),
 }
 PANEL_REQUIRED = (
+    'ui/frame_miracast_headset.py', 'ui/frame_miracast_radio.py', 'ui/frame_miracast_agent.py',
+    'ui/frame_miracastview.py', 'ui/frame_wfd.py', 'ui/frame_macview.py',
+    'ui/frame_pc_agent.py', 'ui/frame_pc_capture.py', 'ui/frame_stream_stats.py',
+    'ui/mac-view.html',
     'ui/server.py', 'ui/server_ssh.py', 'ui/frame_headset.py', 'ui/frame_headset_runtime.py', 'ui/headset.html',
     'ui/local-bin/ssh', 'ui/frame_backup_private.py', 'ui/frame_existing.py',
     'ui/framey_compatibility.py', 'ui/framey-compatibility.json',
