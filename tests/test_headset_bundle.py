@@ -48,6 +48,7 @@ LOCAL = {
     WRAPPER,
 }
 PANEL = LOCAL | {
+    'ui/frame_phone_calls.py', 'ui/phone-calls.js',
     'ui/frame_headset.py', 'ui/frame_headset_runtime.py', 'ui/headset.html',
     'ui/frame_miracast_headset.py', 'ui/frame_miracast_radio.py', 'ui/frame_miracast_agent.py',
     'ui/frame_miracastview.py', 'ui/frame_wfd.py', 'ui/frame_macview.py',

@@ -853,6 +853,13 @@ def headset_cast(body):
         raise Failure("Could not reach the wireless display helper. Stop and try again.", 409) from exc
 
 
+def headset_calls(body):
+    if not HEADSET_RUNTIME:
+        raise Failure("Phone calls require the local VR panel.", 403)
+    from frame_phone_calls import controller
+    return controller.action(body)
+
+
 def headset_quick(body):
     """Narrow actions for the local SteamVR panel, never exposed to the phone server."""
     if not HEADSET_RUNTIME:
@@ -2858,6 +2865,7 @@ POST = {
     "/api/framey/check": framey_check_action,
     "/api/headset": headset_action,
     "/api/headset/quick": headset_quick,
+    "/api/headset/calls": headset_calls,
     "/api/headset/cast": headset_cast,
     "/api/vr": vr,
     "/api/comfort": comfort, "/api/media": media, "/api/agent/call": agent_call,
@@ -3122,7 +3130,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_bytes((HERE / 'setup-wizard.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/community-card.js":
                 self.send_bytes((HERE / 'community-card.js').read_bytes(), 'text/javascript; charset=utf-8')
-            elif path in ("/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/voice-worker.js"):
+            elif path in ("/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/voice-worker.js", "/phone-calls.js"):
                 self.send_bytes((HERE / path[1:]).read_bytes(), 'text/javascript; charset=utf-8')
             elif path in VOICE_VENDOR:
                 name, ctype = VOICE_VENDOR[path]
