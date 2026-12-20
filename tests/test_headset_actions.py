@@ -20,6 +20,8 @@ class HeadsetActions(unittest.TestCase):
             self.assertIsNone(server._cast)
             with patch.object(server, 'HEADSET_RUNTIME', True):
                 self.assertEqual(server.headset_cast({'action': 'status'}), {'state': 'off'})
+                self.assertEqual(server.headset_cast({'action': 'stop'}), {'state': 'off'})
+                self.assertIsNone(server._cast)
                 with self.assertRaisesRegex(server.Failure, 'password'):
                     server.headset_cast({'action': 'start', 'password': ''})
                 self.assertIsNone(server._cast.proc)

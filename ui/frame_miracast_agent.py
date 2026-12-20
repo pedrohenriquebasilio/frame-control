@@ -37,7 +37,7 @@ import frame_wfd as wfd  # noqa: E402
 SRC = 'display:miracast'
 NEGOTIATE_SECONDS = 20
 RETRY_SECONDS = 2
-IDR_INTERVAL = 1.0
+IDR_INTERVAL = 0.5
 RTP_IDLE_SECONDS = 15
 
 
@@ -66,6 +66,7 @@ class Link:
         self.stop_event = threading.Event()
         self.send_lock = threading.Lock()
         self.tcp = self.session = self.uibc = None
+        self.uibc_port = 0
         self.peer = None
         self.last_idr = 0.0
 
@@ -129,17 +130,19 @@ class Link:
                 for msg in parser.feed(data):
                     for out in session.receive(msg):
                         self._send(out)
-                for event in session.events:
-                    if event[0] == 'playing' and receiver is None:
-                        receiver = threading.Thread(target=self._receive, args=(udp, session), daemon=True)
-                        receiver.start()
-                        self.agent.playing(event[1])
-                    elif event[0] == 'uibc':
-                        self._uibc(event[1])
-                    elif event[0] == 'closed':
-                        self.agent.set_state('waiting', 'Session ended: ' + event[1])
-                        return
-                session.events.clear()
+                    for event in session.events:
+                        if event[0] == 'playing' and receiver is None:
+                            self.agent.playing(event[1])
+                            receiver = threading.Thread(target=self._receive, args=(udp, session), daemon=True)
+                            receiver.start()
+                        elif event[0] == 'uibc':
+                            self._uibc(event[1])
+                        elif event[0] == 'lpcm':
+                            self.agent.notify_viewers(dict(t='lpcm', enabled=event[1]))
+                        elif event[0] == 'closed':
+                            self.agent.set_state('waiting', 'Session ended: ' + event[1])
+                            return
+                    session.events.clear()
         finally:
             if (self.stop_event.is_set() or self.source != source) and session_is_playing(self.session):
                 try:
@@ -149,36 +152,50 @@ class Link:
             udp.close()
 
     def _uibc(self, port):
-        if self.uibc:
+        # M15 can turn sending off and back on over the same TCP connection.
+        # Revoke local control before switching capabilities or destinations.
+        self.agent.revoke_control()
+        if self.uibc and self.session.negotiated.uibc_port != self.uibc_port:
             self.uibc.close()
             self.uibc = None
-        if port:
+        if port and not self.uibc:
             try:
-                self.uibc = socket.create_connection((self.peer, port), timeout=5)
+                self.uibc = socket.create_connection((self.peer, port), timeout=1)
+                self.uibc.settimeout(.2)
+                self.uibc_port = port
             except OSError as e:
                 self.agent.note('Input back to the sender is unavailable: %s' % e)
-        self.agent.set_input(bool(self.uibc))
+        self.agent.set_input(self.session.negotiated.devices if self.uibc and port else frozenset())
 
     def _receive(self, udp, session):
         demux = wfd.Demuxer()
+        self.agent.demux = demux
         last = time.monotonic()
+        waiting = False
         while not self.stop_event.is_set() and self.session is session:
             try:
+                if bool(demux.pending) != waiting:
+                    waiting = bool(demux.pending)
+                    udp.settimeout(demux.REORDER_SECONDS if waiting else .5)
                 data, addr = udp.recvfrom(65536)
+                if addr[0] != self.peer:
+                    self.agent.count('foreign')
+                    continue
+                last = time.monotonic()
+                units = demux.push(data, last)
             except socket.timeout:
                 if time.monotonic() - last > RTP_IDLE_SECONDS:
                     self.agent.note('No video from the sender for %d s' % RTP_IDLE_SECONDS)
                     last = time.monotonic()
-                continue
+                units = demux.drain()
             except OSError:
                 return
-            if addr[0] != self.peer:
-                self.agent.count('foreign')
-                continue
-            last = time.monotonic()
-            for au in demux.push(data):
-                self.agent.deliver(au)
-            self.agent.count('gaps', demux.gaps, absolute=True)
+            for au in units:
+                if isinstance(au, wfd.AudioBlock):
+                    if session.negotiated.lpcm:
+                        self.agent.deliver_audio(au)
+                else:
+                    self.agent.deliver(au)
             if demux.lost:
                 self.request_idr()
 
@@ -191,17 +208,8 @@ class Link:
             except OSError:
                 pass
 
-    def send_input(self, packets):
-        sock = self.uibc
-        if not sock:
-            return
-        try:
-            for p in packets:
-                sock.sendall(p)
-        except OSError:
-            self.agent.set_input(False)
-
     def _close(self):
+        self.agent.revoke_control()
         with self.send_lock:
             tcp, self.tcp, self.session = self.tcp, None, None
         for s in (tcp, self.uibc):
@@ -224,7 +232,8 @@ def session_is_playing(session):
 class Viewer:
     def __init__(self, agent, ws, key):
         self.agent, self.ws, self.key = agent, ws, key
-        self.queue = queue.Queue(maxsize=8)
+        self.queue = queue.Queue(maxsize=14)
+        self.audio = False
         self.need_key = True
         self.closed = threading.Event()
         self.writer = threading.Thread(target=self._write, daemon=True)
@@ -239,6 +248,13 @@ class Viewer:
         except queue.Full:
             self.need_key = True
             return False
+
+    def offer_audio(self, frame):
+        # Reserve the original eight video slots even during audio bursts.
+        if self.queue.qsize() >= 6:
+            return False
+        self.queue.put_nowait(frame)
+        return True
 
     def _write(self):
         while not self.closed.is_set():
@@ -271,10 +287,14 @@ class Agent:
         self.next_id = 1
         self.state, self.message = 'waiting', 'Waiting for the sender'
         self.negotiated = None
-        self.input = False
-        self.mapper = None
+        self.input_lock = threading.RLock()
+        self.devices = frozenset()
+        self.generation = 0
+        self.controller = self.mapper = None
+        self.demux = wfd.Demuxer()
         self.seq = 0
-        self.counts = dict(frames=0, keyframes=0, dropped=0, foreign=0, gaps=0, decoded=0)
+        self.counts = dict(frames=0, keyframes=0, dropped=0, foreign=0, decoded=0,
+                           audio_blocks=0, audio_dropped=0, viewer_dropped=0)
         self.link = Link(self, source)
 
     def set_state(self, state, message):
@@ -285,25 +305,42 @@ class Agent:
         with self.lock:
             self.message = message
 
-    def count(self, name, n=1, absolute=False):
+    def count(self, name, n=1):
         with self.lock:
-            self.counts[name] = n if absolute else self.counts[name] + n
+            self.counts[name] += n
 
     def playing(self, negotiated):
         with self.lock:
             self.state = 'playing'
             self.message = 'Receiving %dx%d at %d fps' % (negotiated.width, negotiated.height, negotiated.fps)
             self.negotiated = negotiated
-            self.mapper = wfd.InputMapper(negotiated.width, negotiated.height)
 
-    def set_input(self, on):
+    def input_info(self):
+        with self.input_lock:
+            return dict(input=bool(self.devices), devices=sorted(self.devices), generation=self.generation)
+
+    def set_input(self, devices):
+        with self.input_lock:
+            self.devices = devices
+            self.generation += 1
+            info = self.input_info()
+        self.notify_viewers(dict(t='uibc', **info))
+
+    def notify_viewers(self, message):
         with self.lock:
-            self.input = on
+            viewers = list(self.viewers.values())
+        for v in viewers:
+            if message['t'] == 'lpcm':
+                v.audio = False
+            try:
+                v.ws.send(message)
+            except OSError:
+                v.close()
 
     def ended(self):
         with self.lock:
             was = self.negotiated is not None
-            self.negotiated, self.mapper, self.input = None, None, False
+            self.negotiated = None
             if self.state == 'playing':
                 self.state = 'waiting'
             viewers = list(self.viewers.values())
@@ -336,19 +373,69 @@ class Agent:
             if any(v.need_key for v in missed):
                 self.link.request_idr()
 
-    def handle_input(self, m):
+    def deliver_audio(self, block):
         with self.lock:
-            mapper = self.mapper if self.input else None
-        if mapper:
-            self.link.send_input(mapper.handle(m))
+            self.counts['audio_blocks'] += 1
+            viewers = [v for v in self.viewers.values() if v.audio]
+        if viewers:
+            # Miracast-only flag 2, MPEG 90 kHz PTS, then one 10 ms block.
+            frame = struct.pack('!BQ', 2, block.pts) + block.data
+            for v in viewers:
+                if not v.offer_audio(frame):
+                    self.count('audio_dropped')
+
+    def release(self, viewer):
+        with self.input_lock:
+            if self.controller is viewer and self.mapper:
+                packets = self.mapper.release()
+                self.controller = self.mapper = None
+                if packets and self.link.uibc:
+                    try:
+                        self.link.uibc.sendall(b''.join(packets))
+                    except OSError:
+                        pass
+
+    def revoke_control(self):
+        with self.input_lock:
+            self.release(self.controller)
+            self.devices = frozenset()
+
+    def control(self, viewer, message):
+        with self.input_lock:
+            n = self.negotiated
+            if message.get('enabled') is not True:
+                self.release(viewer)
+            elif (n and self.devices and not self.controller and not viewer.closed.is_set()
+                  and message.get('generation') == self.generation):
+                self.controller = viewer
+                self.mapper = wfd.InputMapper(n.width, n.height, self.devices)
+            return dict(t='control', enabled=self.controller is viewer, generation=self.generation)
+
+    def handle_input(self, viewer, m):
+        with self.input_lock:
+            if viewer is not self.controller or viewer.closed.is_set():
+                return
+            packets = self.mapper.handle(m)
+            if not packets:
+                return
+            try:
+                self.link.uibc.sendall(b''.join(packets))
+                return
+            except OSError:
+                self.controller = self.mapper = None
+                self.devices = frozenset()
+        self.set_input(frozenset())
 
     def status(self):
         with self.lock:
-            n = self.negotiated
+            n, d = self.negotiated, self.demux
             return dict(version=1, host='miracast', screen=True, accessibility=True, selecting=False,
                         selectionError='', finished=[],
                         streams=[dict(id=i, src=SRC, title='Miracast sender') for i in self.viewers],
-                        miracast=dict(state=self.state, message=self.message, input=self.input,
+                        miracast=dict(state=self.state, message=self.message, input=bool(self.devices),
+                                      control=self.controller is not None, lpcm=bool(n and n.lpcm),
+                                      gaps=d.gaps, missing=d.missing, reordered=d.reordered, late=d.late,
+                                      video_gaps=d.video_gaps, audio_gaps=d.audio_gaps, discarded=d.discarded,
                                       mode='%dx%d@%d' % (n.width, n.height, n.fps) if n else '', **self.counts))
 
     def stop(self, src=None):
@@ -454,8 +541,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             viewer.ws.send(dict(t='hello', r=key))
             viewer.ws.send(dict(t='info', src=SRC, title='Miracast sender', app='Miracast', codec='h264',
-                                input=agent.input, aspect=n.width / n.height, warm=0,
-                                inputMessage='This sender did not offer input back (UIBC), so clicks only show here.'))
+                                **agent.input_info(), aspect=n.width / n.height, warm=0, lpcm=n.lpcm,
+                                inputMessage='View only. The sender did not enable compatible input.'))
             viewer.writer.start()
             agent.link.request_idr()
             while not viewer.closed.is_set():
@@ -475,14 +562,21 @@ class Handler(BaseHTTPRequestHandler):
                     reports = m.get('f')
                     if isinstance(reports, list):
                         agent.count('decoded', len(reports))
-                elif t in ('m', 'wheel', 'release'):
+                    if type(m.get('drop')) is int and 0 < m['drop'] <= 1000:
+                        agent.count('viewer_dropped', m['drop'])
+                elif t == 'audio':
+                    viewer.audio = m.get('enabled') is True and n.lpcm
+                elif t == 'control':
+                    viewer.ws.send(agent.control(viewer, m))
+                elif t in ('m', 'wheel', 'k', 'release'):
                     try:
-                        agent.handle_input(m)
+                        agent.handle_input(viewer, m)
                     except MALFORMED:
                         pass
         except (OSError, ConnectionError, ValueError):
             pass
         finally:
+            agent.release(viewer)
             viewer.close()
             with agent.lock:
                 agent.viewers.pop(ident, None)

@@ -6,10 +6,15 @@ the headset, independent of Decky's Quick Access Menu. The panel starts only
 after you opt in; its server binds to `127.0.0.1` and it uses a normal user
 service. Installation leaves the root filesystem and Steam client unchanged.
 
+[Android phone screen](phone-screen.md) mirrors an Android 11+ phone over
+trusted Wi-Fi with optional touch control. Pairing uses Wireless debugging
+and grants broad access to the phone. Prepare the tools before travelling.
+
 The optional [Wireless display](miracast-receiver.md) receiver starts off.
 It asks for the Developer Mode password each time you start listening.
 Only its Wi-Fi Direct helper needs `sudo`. Video stays on the headset.
-A physical Frame accepted video from a Linux test sender. A real Galaxy remains unverified.
+A physical Frame accepted video and stereo audio from a Linux test sender.
+Sound and input start off. A real Galaxy remains unverified.
 
 The companion copies its bundled UI over the existing trusted SSH connection.
 On the Frame, `frame-control-headset.service` runs a loopback server and one
@@ -55,6 +60,30 @@ separates backend loading from VR use. Authors can use the
 The per-run UI key is passed in the URL fragment, removed from the address bar after load,
 and sent in the `X-Frame-UI` header. The key is absent from the HTTP request
 line and server log. The usual host/origin and anti-framing checks still apply.
+
+## Phone calls (experimental)
+
+Pair one phone in Bluetooth settings and enable **Phone calls** for the
+Frame on the phone. Leave the Frame mic and speakers selected in SteamOS.
+Open **Phone calls** in the VR panel and choose **Enable for this session**.
+The panel checks the existing hands-free connection. No caller names or
+numbers appear. Incoming alerts appear inside this panel only.
+
+Choose **Answer** or **Decline** for an incoming call, or **Hang up** during
+a call. Answering may open the microphone and play the call aloud. If the
+phone keeps the sound, choose **Use Frame mic and speakers** when offered,
+or select the Frame in the phone’s audio menu. Check the phone if the
+panel cannot confirm both audio links. Manage multiple calls on the phone.
+
+**Turn off controls** or close the panel to stop checking for calls. This
+leaves the call and its current audio route alone. Use the phone to switch
+back. Frame Control does not pair devices, change audio defaults or install
+Bluetooth services. Other apps, including screen recorders, may capture
+system sound.
+
+[Hardware and simulation results](evidence/phone-calls-2026-12-20.md)
+cover Frame OS 0.5.7 capability checks and a simulated phone. Calling with
+a physical phone and audio quality remain unverified.
 
 ## Real Frame test, 2026-10-25
 

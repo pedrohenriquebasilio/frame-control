@@ -1,0 +1,23 @@
+{
+ "label": "after",
+ "fps_filter_dup": 0,
+ "decoded_frames": 210,
+ "repeated_pictures": 204,
+ "centre_levels_every_15": [
+  61,
+  28,
+  28,
+  28,
+  28,
+  28,
+  28,
+  28,
+  27,
+  24,
+  28,
+  29,
+  29,
+  29
+ ],
+ "ts_bytes": 1823788
+}

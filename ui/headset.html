@@ -23,6 +23,22 @@ iframe{display:block;width:100%;height:560px;background:#0d1925;border:1px solid
 #cast.playing{position:fixed;inset:0;z-index:12;background:#080e15;display:flex;flex-direction:column;padding:10px;border:0;border-radius:0}
 #cast.playing h2,#cast.playing .intro{display:none}#cast.playing #castStatus{margin:0 auto 0 10px}
 #castViewer{flex:1;min-height:0;height:auto;border:0;margin:8px 0 0}
+#calls{margin-top:14px}#calls h2{margin:0}#calls p{margin:8px 0 12px}#calls [hidden]{display:none}
+#calls.ringing,#phonePanel #calls.inCall,#cast.playing ~ #calls.inCall{position:fixed;inset:auto 20px 20px;z-index:14;border:3px solid #f8d370;box-shadow:0 8px 32px #0009}
+#calls.ringing h2{display:none}#calls.ringing p{font-size:30px;font-weight:700;color:white;margin-top:0}
+#callAnswer{background:#166343;border-color:#6adca6}
+#phoneCard{margin-top:14px}#phoneCard h2,#phonePanel h2{margin:0 0 10px}
+#phonePanel{width:min(100%,1000px);padding:22px;color:inherit}#phonePanel::backdrop{background:#040b13e8}
+#phonePanel [hidden]{display:none}#phonePanel p{margin-bottom:12px}
+#phonePanel .form:not([hidden]){display:grid;grid-template-columns:1fr 300px;gap:25px}
+#phonePanel input{font:inherit;display:block;width:100%;color:inherit;background:#0d1925;padding:12px;border-radius:9px;border:2px solid #8aa7bc;margin:4px 0 12px}
+#phonePanel input:focus,#phonePanel input.selected{border-color:#f8d370}
+#phonePanel input[type=checkbox]{display:inline;width:28px;height:28px;vertical-align:middle;margin:0 6px 0 0}
+#phoneKeys{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;align-content:start}
+#phoneKeys button{padding:6px}#phoneKeys button:last-child{grid-column:span 3}
+#phonePanel.playing{width:100%;max-width:none;height:100%;max-height:none;padding:8px;display:flex;flex-direction:column;background:#080e15}
+#phonePanel.playing h2{display:none}#phoneStatus{flex:1}#phoneViewer{flex:1;min-height:0;height:auto;margin:6px 0 0;border:0}
+@media(max-width:760px){#phonePanel .form:not([hidden]){grid-template-columns:1fr}}
 @media(max-width:720px){.cards,#statusScreen .cards{grid-template-columns:1fr}body{padding:18px}.game{display:block}.game button{margin-top:12px}}
 </style></head><body>
 <h1>Frame Control</h1><p>Your Frame, from inside SteamVR. Select this panel again from the dashboard after switching away.</p>
@@ -48,7 +64,7 @@ iframe{display:block;width:100%;height:560px;background:#0d1925;border:1px solid
 </section>
 <section class="block" id="cast" aria-labelledby="castHeading">
   <h2 id="castHeading">Wireless display <small>Experimental</small></h2>
-  <p class="intro">Cast a Miracast screen directly to this Frame. Video only. Wi-Fi may briefly slow down.</p>
+  <p class="intro">Cast a Miracast screen directly to this Frame. Sound and control start off. Wi-Fi may briefly slow down.</p>
   <div class="row">
     <p id="castStatus" role="status" aria-live="polite"></p>
     <button id="castEnable">Set up casting</button>
@@ -67,6 +83,48 @@ iframe{display:block;width:100%;height:560px;background:#0d1925;border:1px solid
   </div>
   <iframe id="castViewer" hidden title="Wireless display" referrerpolicy="no-referrer" sandbox="allow-scripts"></iframe>
 </section>
+<section class="block" id="calls" aria-labelledby="callsHeading">
+  <h2 id="callsHeading">Phone calls <small>Experimental</small></h2>
+  <p id="callStatus" role="status" aria-live="polite">Connect one phone over Bluetooth. Answering can use the Frame’s mic and speakers.</p>
+  <div class="row">
+    <button id="callEnable">Enable for this session</button>
+    <button id="callAnswer" hidden>Answer</button>
+    <button id="callDecline" class="danger" hidden>Decline</button>
+    <button id="callAudio" hidden>Use Frame mic and speakers</button>
+    <button id="callHangup" class="danger" hidden>Hang up</button>
+    <button id="callDisable" class="secondary" hidden>Turn off controls</button>
+  </div>
+</section>
+<section id="phoneCard" class="block" aria-labelledby="phoneHeading">
+  <h2 id="phoneHeading">Android phone <small>Experimental</small></h2>
+  <p>Mirror your phone over Wi-Fi with scrcpy. Touch control is optional. No computer needed after setup.</p>
+  <button id="phoneOpen">Set up phone screen</button>
+</section>
+<dialog id="phonePanel" class="block" aria-labelledby="phoneTitle">
+  <h2 id="phoneTitle">Phone screen</h2>
+  <div class="row"><p id="phoneStatus" role="status"></p><button id="phoneStop" class="secondary">Close</button></div>
+  <div id="phoneIntro">
+    <p>Use your own Android 11+ phone and Frame on the same trusted Wi-Fi. Wireless debugging gives the Frame broad access to the phone, even in view-only mode. Your screen may appear in headset recordings.</p>
+    <p>First use downloads verified ADB and scrcpy tools from Debian and GitHub. Each session needs a fresh code. When finished, forget the pairing and turn off Wireless debugging on the phone.</p>
+    <button id="phoneStart">Prepare tools</button>
+  </div>
+  <div class="form" id="phoneForm" hidden>
+    <div id="phonePairForm">
+      <p>On the phone open <strong>Developer options → Wireless debugging → Pair device with pairing code</strong>. Keep that dialog open.</p>
+      <label>Pairing IP address and port<input id="phoneAddress" placeholder="IP:port" autocomplete="off" spellcheck="false" maxlength="21"></label>
+      <label>Six-digit pairing code<input id="phoneCode" type="password" autocomplete="off" inputmode="numeric" maxlength="6"></label>
+      <button id="phonePair">Pair phone</button>
+    </div>
+    <div id="phoneConnectForm">
+      <p>On the main <strong>Wireless debugging</strong> screen, find <strong>IP address &amp; port</strong>. Enter just the digits after the colon. This port differs from the pairing port.</p>
+      <label>Connection port<input id="phonePort" autocomplete="off" inputmode="numeric" maxlength="5"></label>
+      <p><label><input id="phoneControl" type="checkbox" autocomplete="off"> Allow taps, drags and scrolling this session</label></p>
+      <button id="phoneConnect">Mirror phone</button>
+    </div>
+    <div id="phoneKeys" role="group" aria-label="Number pad"></div>
+  </div>
+  <iframe id="phoneViewer" hidden title="Android phone screen" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+</dialog>
 <h2>Running games</h2><div class="row"><button id="gamesRefresh" class="secondary">Refresh games</button></div>
 <div id="games" class="stack" style="margin-top:12px">Loading…</div>
 <h2>Decky plugins</h2><p>Manage official store plugins here. Decky's Quick Access Menu is absent from this VR shell. Framey can show compatible plugin panels and settings below; Steam library and store page patches are unavailable.</p>
@@ -615,7 +673,7 @@ function wirelessDisplay(){
       approval.hidden=s.state!=='approval';
       if(!idle){setup.hidden=true;password.value='';}
       status.textContent=s.state==='approval'?('Allow '+s.name+' ('+s.address+') to cast?'):
-        playing?('Miracast · '+s.mode+(s.input?' · Pointer enabled':' · View only')):
+        playing?('Miracast · '+s.mode+(s.control?' · Control on':' · View only')):
         s.message||messages[s.state]||'';
       if(playing&&viewer.hidden){
         const {url}=await request({action:'view'});
@@ -645,4 +703,7 @@ refresh();refreshGames();refreshRecord();refreshExtensions();refreshDecky();
 wirelessDisplay();
 checkDeckyJob();
 setInterval(()=>{if(!document.hidden){if(!statusInFlight)refresh();refreshRecord();}},15000);
-</script></body></html>
+</script>
+<script src="/phone-calls.js"></script>
+<script src="/phone-screen.js"></script>
+</body></html>

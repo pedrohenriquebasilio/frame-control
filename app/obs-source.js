@@ -16,6 +16,25 @@ const ALLOWED_SSH_OPTIONS = Object.freeze({
 });
 const FORBIDDEN_KNOWN_HOSTS = new Set(['none', '/dev/null', 'nul', 'nul:', '//./nul']);
 const BAD_PATH_CHARS = /[\s\x00-\x1f\x7f%"'`;|&$<>]/;
+// Private IPv4 ranges an OBS receiver may use. Keep in step with
+// scripts/obs-headset-source.py: [network, prefix length].
+const RECEIVER_NETWORKS = Object.freeze([
+  ['127.0.0.0', 8], ['10.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16],
+  ['169.254.0.0', 16], ['100.64.0.0', 10],
+]);
+const RECEIVER_HINT = "Enter the receiving computer's private IPv4 address, e.g. 192.168.1.20.";
+const ipv4Number = ip => ip.split('.').reduce((n, part) => n * 256 + Number(part), 0);
+
+function validateReceiver(value) {
+  // net.isIPv4 rejects hostnames and short forms; the canonical check rejects
+  // leading zeros, so the helper and OBS see exactly the address typed.
+  const ok = typeof value === 'string' && net.isIPv4(value)
+    && value.split('.').every(part => String(Number(part)) === part)
+    && RECEIVER_NETWORKS.some(([base, bits]) =>
+      Math.floor(ipv4Number(value) / 2 ** (32 - bits)) === Math.floor(ipv4Number(base) / 2 ** (32 - bits)));
+  if (!ok) throw new Error(RECEIVER_HINT);
+  return value;
+}
 
 function validateSshPort(raw) {
   if (typeof raw === 'number') {
@@ -114,7 +133,7 @@ function buildSshRouteArgs(sshOptions = []) {
 function createObsSource({ prepare, spawn, onState = () => {}, supported = true }) {
   let child = null, attempt = 0;
   let preview = null, sequence = 0;
-  let state = { state: 'idle', alias: '', port: 15099, error: '', supported };
+  let state = { state: 'idle', alias: '', port: 15099, receiver: '127.0.0.1', transport: 'udp', error: '', supported };
   const status = () => ({ ...state });
 
   // One renderer pulls complete frames over IPC. A slow or reloaded page
@@ -128,7 +147,7 @@ function createObsSource({ prepare, spawn, onState = () => {}, supported = true 
     if (!old.proc.stdin.destroyed && !old.proc.stdin.writableEnded) old.proc.stdin.write('0');
   }
   function openPreview() {
-    if (state.state !== 'running' || !child?.stdout) return null;
+    if (state.state !== 'running' || state.transport === 'srt' || !child?.stdout) return null;
     if (preview) closePreview(preview.id);
     const id = ++sequence;
     const frames = [];
@@ -157,9 +176,9 @@ function createObsSource({ prepare, spawn, onState = () => {}, supported = true 
     if (preview.frames.length) return preview.frames.shift();
     return new Promise(resolve => { preview.resolve = resolve; });
   }
-  function set(next, alias = state.alias, port = state.port, error = '') {
+  function set(next, error = '') {
     if (next !== 'running' && preview) closePreview(preview.id);
-    state = { state: next, alias, port, error, supported };
+    state = { ...state, state: next, error };
     onState(status()); return status();
   }
   function stop() {
@@ -169,18 +188,28 @@ function createObsSource({ prepare, spawn, onState = () => {}, supported = true 
     if (child.stdin && !child.stdin.writableEnded) child.stdin.end();
     return status();
   }
-  async function start(alias, port = 15099) {
+  async function start(alias, port = 15099, receiver = '127.0.0.1', transport = 'udp', key) {
     if (!supported) return status();
     if (typeof alias !== 'string' || !ALIAS.test(alias)) throw new Error('Select a valid headset first.');
     if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('OBS port must be a whole number from 1024 to 65535.');
+    validateReceiver(receiver);
+    const direct = transport === 'srt';
+    if (direct) {
+      if (receiver.startsWith('127.')) throw new Error(RECEIVER_HINT);
+      if (typeof key !== 'string' || !/^[0-9a-f]{64}$/.test(key)) throw new Error('Copy the private SRT URL first.');
+    } else if (transport !== 'udp' || key !== undefined) {
+      throw new Error('Invalid OBS transport.');
+    }
     if (child || state.state === 'starting') return status();
     const id = ++attempt;
-    set('starting', alias, port);
+    state = { ...state, alias, port, receiver, transport };
+    set('starting');
     try {
       const { executable, args = [], env, sshOptions = [] } = await prepare(alias);
       if (id !== attempt) return status();
       const routeArgs = buildSshRouteArgs(sshOptions);
-      const proc = spawn(executable, [...args, ...routeArgs, '--preview-stdout', '--frame', alias, '--port', String(port), '--control-stdin'],
+      const proc = spawn(executable, [...args, ...routeArgs, direct ? '--srt' : '--preview-stdout',
+                                     '--frame', alias, '--port', String(port), '--receiver', receiver, '--control-stdin'],
                          { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
       child = proc;
       proc.stdout.on('data', chunk => {
@@ -191,30 +220,36 @@ function createObsSource({ prepare, spawn, onState = () => {}, supported = true 
       });
       // The helper may exit between a click and closing its control pipe.
       proc.stdin.on('error', () => {});
+      if (direct) proc.stdin.write(key + '\n');
       let output = '';
       proc.stderr.on('data', chunk => {
         output = (output + chunk.toString('utf8')).slice(-2048);
         if (child === proc && state.state === 'starting' && output.includes('Frame Control OBS stream is ready'))
-          set('running', alias, port);
+          set('running');
       });
       proc.once('error', error => {
         if (child !== proc) return;
-        child = null; set('failed', alias, port, `Could not start OBS source: ${error.message}`);
+        child = null; set('failed', `Could not start OBS source: ${error.message}`);
       });
       // close follows stderr EOF, so the final failure message is available.
       proc.once('close', (code, signal) => {
         if (child !== proc) return;
         const stopping = state.state === 'stopping';
         child = null;
-        set(stopping ? 'idle' : 'failed', alias, port,
-            stopping ? '' : `OBS source stopped (${signal || code}). ${output.trim().split('\n').pop() || 'Check SteamVR and SSH.'}`);
+        if (stopping) set('idle');
+        else {
+          const message = direct
+            ? 'Open the private SRT URL in OBS first. Check SteamVR, SSH, SRT support and the receiver firewall, then start again.'
+            : output.trim().split('\n').pop() || 'Check SteamVR and SSH.';
+          set('failed', `OBS source stopped (${signal || code}). ${message}`);
+        }
       });
       return status();
     } catch (error) {
       if (id !== attempt) return status();
-      return set('failed', alias, port, error.message);
+      return set('failed', error.message);
     }
   }
   return { start, stop, status, openPreview, nextFrame, closePreview, get child() { return child; } };
 }
-module.exports = { createObsSource, buildSshRouteArgs };
+module.exports = { createObsSource, buildSshRouteArgs, validateReceiver };

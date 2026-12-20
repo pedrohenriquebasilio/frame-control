@@ -60,6 +60,7 @@ import frame_devices  # noqa: E402
 import frame_artwork  # noqa: E402
 import frame_steamgriddb
 import frame_comfort  # noqa: E402
+import frame_phone  # noqa: E402
 import frame_travel  # noqa: E402
 import frame_contact  # noqa: E402
 import frame_host  # noqa: E402
@@ -519,45 +520,50 @@ def headset_action(body):
     return start_job("Headset panel " + action, lambda: frame_headset.change(ssh, action))
 
 
-COMFORT_FILES = ("frame_comfort.py", "frame_status.py", "frame_steam.py")
-TRAVEL_FILES = ("frame_travel.py", "frame_steam.py")
 HELPER_MISSING = {"helper": "missing"}  # what HELPER_RUN prints when the cached copy isn't complete
-# Runs files[0] from ~/.cache/frame-control/<kind>/<version>, first writing any of
-# `sources` that aren't there (none: just check they all are). Private, and each file written
-# whole or not at all, so a copy cut short is finished by the next call.
+# Runs the first of `files` from ~/.cache/frame-control/<name>/<version> with the request,
+# first writing any of `files` that aren't there (none: just check they all are). Private,
+# and each file written whole or not at all, so a copy cut short is finished by the next call.
 HELPER_RUN = """import json, os, pathlib, subprocess, sys
 os.umask(0o077)
-sources = %r
-names = %r
+files = %r
 root = pathlib.Path.home() / '.cache/frame-control' / %r / %r
-if sources:
+if files:
     root.mkdir(parents=True, exist_ok=True)
-for name, source in sources.items():
+for name, source in files.items():
     path = root / name
     if not path.exists():
         tmp = root / (name + '.' + str(os.getpid()))
         tmp.write_text(source)
         tmp.replace(path)
-if not all((root / name).is_file() for name in names):
+if not all((root / name).is_file() for name in %r):
     print('{"helper": "missing"}')
     sys.exit()
-r = subprocess.run([sys.executable, str(root / names[0]), %r], capture_output=True, text=True)
+r = subprocess.run([sys.executable, str(root / %r), %r], capture_output=True, text=True)
 print(r.stdout, end='')
 """
 
 
-def run_cached_helper(kind, names, body, retry):
-    """Content-addressed, user-only helper bundle on the headset. The page polls these
-    every few seconds, so run the copy already there and send the sources only when
-    that version isn't there yet. No listener, service registration or third-party app."""
-    files = {name: (HERE / name).read_text(encoding="utf-8") for name in names}
-    version = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()[:16]
-    out = _parse_remote_dict(ssh("python3 -", stdin=HELPER_RUN % ({}, names, kind, version, json.dumps(body)),
-                                 timeout=65, retry=retry))
-    if out == HELPER_MISSING:
-        out = _parse_remote_dict(ssh("python3 -", stdin=HELPER_RUN % (files, names, kind, version, json.dumps(body)),
-                                     timeout=65, retry=retry))
-    return out
+def run_helper(name, files, body, timeout=65):
+    """Run files[0] from a content-addressed, user-only helper bundle on the headset.
+
+    Pages poll some helpers every few seconds, so this runs the copy already on the
+    headset and sends the sources only when that version isn't there yet. Only a
+    status read is retried after a dropped connection.
+    """
+    sources = {f: (HERE / f).read_text(encoding="utf-8") for f in files}
+    version = hashlib.sha256(json.dumps(sources, sort_keys=True).encode()).hexdigest()[:16]
+    retry = body.get("action") == "status"
+    for send in ({}, sources):
+        out = _parse_remote_dict(ssh("python3 -", stdin=HELPER_RUN % (send, name, version, files, files[0], json.dumps(body)),
+                                     timeout=timeout, retry=retry))
+        if out != HELPER_MISSING:
+            return out
+    raise Failure(f"Couldn't copy Frame Control's {name} helper to the headset")
+
+
+COMFORT_FILES = ("frame_comfort.py", "frame_status.py", "frame_steam.py")
+TRAVEL_FILES = ("frame_travel.py", "frame_steam.py")
 
 
 def comfort(body):
@@ -565,9 +571,29 @@ def comfort(body):
         frame_comfort.validate(body)
     except ValueError as e:
         raise Failure(str(e), 400)
-    # Desktop and phone use the same on-headset state/lock.
-    out = run_cached_helper("comfort", COMFORT_FILES, body, retry=body.get("action") == "status")
+    # Desktop and phone use the same on-headset state/lock; no listener, service
+    # registration or third-party app.
+    out = run_helper("comfort", COMFORT_FILES, body)
     if out.get("error") and "active" not in out:
+        raise Failure(out["error"], 409)
+    return out
+
+
+PHONE_FILES = ("frame_phone.py", "frame_input_agent.py")
+
+
+def phone(body):
+    """Phone notifications in the headset (frame_phone.py on the Frame). Off until enabled."""
+    try:
+        body = frame_phone.validate(body)
+    except ValueError as e:
+        raise Failure(str(e), 400)
+    if body["action"] == "enable":
+        # The KDE Connect the keyboard and trackpad use: copied over only if the Frame lacks it.
+        body["folder"] = InputAgent().deliver(lambda _message: None)
+        body["packages"] = [list(p) for p in kdeconnect_packages()]
+    out = run_helper("phone", PHONE_FILES, body, timeout=300 if body["action"] == "enable" else 65)
+    if out.get("error") and "enabled" not in out:
         raise Failure(out["error"], 409)
     return out
 
@@ -578,7 +604,7 @@ def travel(body):
         frame_travel.validate(body)
     except ValueError as e:
         raise Failure(str(e), 400)
-    out = run_cached_helper("travel", TRAVEL_FILES, body, retry=body.get("action") == "status")
+    out = run_helper("travel", TRAVEL_FILES, body)
     if out.get("error") and "on" not in out:
         raise Failure(out["error"], 409)
     return out
@@ -852,6 +878,24 @@ def record(body):
         raise Failure(str(e), e.status)
 
 
+_phone_screen = None
+_phone_lock = threading.Lock()
+
+
+def headset_phone_screen(body):
+    global _phone_screen
+    if not HEADSET_RUNTIME or UI_KEY == '1':
+        raise Failure('Phone screen is available only in the local VR panel.', 403)
+    with _phone_lock:
+        if _phone_screen is None:
+            import frame_phone_screen
+            _phone_screen = frame_phone_screen.Receiver()
+    try:
+        return _phone_screen.action(body)
+    except ValueError as exc:
+        raise Failure(str(exc), 400) from None
+
+
 _cast = None
 _cast_lock = threading.Lock()
 
@@ -862,6 +906,10 @@ def headset_cast(body):
         raise Failure("Wireless display is available only in the local VR panel.", 403)
     with _cast_lock:
         if _cast is None:
+            # The panel checks this at cold start alongside Decky and games.
+            # No session can exist in this server before the first Start.
+            if body.get("action") in ("status", "stop"):
+                return {"state": "off"}
             import frame_miracast_headset
             _cast = frame_miracast_headset.Receiver()
     try:
@@ -870,6 +918,13 @@ def headset_cast(body):
         raise Failure(str(exc), 400) from exc
     except (OSError, frame_macview.MacViewError, subprocess.SubprocessError) as exc:
         raise Failure("Could not reach the wireless display helper. Stop and try again.", 409) from exc
+
+
+def headset_calls(body):
+    if not HEADSET_RUNTIME:
+        raise Failure("Phone calls require the local VR panel.", 403)
+    from frame_phone_calls import controller
+    return controller.action(body)
 
 
 def headset_quick(body):
@@ -2877,9 +2932,11 @@ POST = {
     "/api/framey/check": framey_check_action,
     "/api/headset": headset_action,
     "/api/headset/quick": headset_quick,
+    "/api/headset/calls": headset_calls,
     "/api/headset/cast": headset_cast,
+    "/api/headset/phone-screen": headset_phone_screen,
     "/api/vr": vr,
-    "/api/comfort": comfort, "/api/travel": travel, "/api/media": media, "/api/agent/call": agent_call,
+    "/api/comfort": comfort, "/api/phone": phone, "/api/travel": travel, "/api/media": media, "/api/agent/call": agent_call,
     "/api/agent/approval": agent_approval, "/api/assistant/chat": assistant_chat,
     "/api/input": remote_input, "/api/touch": remote_touch,
     "/api/settings/artwork": frame_steamgriddb.save_settings,
@@ -2965,7 +3022,7 @@ def setup_pair_devkit(body):
 # ---- HTTP ------------------------------------------------------------------
 
 # POST reads the page repeats on a timer, as (path, action).
-POLLS = {("/api/comfort", "status"), ("/api/travel", "status")}
+POLLS = {("/api/comfort", "status"), ("/api/phone", "status"), ("/api/travel", "status")}
 
 
 def action_of(body):
@@ -2984,6 +3041,8 @@ class Handler(BaseHTTPRequestHandler):
     timeout = 60  # per socket operation, so a stalled client can't hold a thread
 
     def log_message(self, fmt, *args):
+        if getattr(self, 'path', '').partition('?')[0] == '/api/headset/phone-screen':
+            return
         sys.stderr.write("%s %s\n" % (self.command, fmt % args))
 
     def local_request(self):
@@ -3119,6 +3178,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_bytes(*custom_artwork_image(url.query))
             elif path == "/app.css":
                 self.send_bytes((HERE / 'app.css').read_bytes(), 'text/css; charset=utf-8')
+            elif path == "/phone-screen.js":
+                self.send_bytes((HERE / 'phone-screen.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/connection-ui.js":
                 self.send_bytes((HERE / 'connection-ui.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/capture-ui.js":
@@ -3141,7 +3202,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_bytes((HERE / 'setup-wizard.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/community-card.js":
                 self.send_bytes((HERE / 'community-card.js').read_bytes(), 'text/javascript; charset=utf-8')
-            elif path in ("/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/voice-worker.js", "/travel-ui.js"):
+            elif path in ("/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/voice-worker.js", "/phone-ui.js", "/travel-ui.js", "/phone-calls.js"):
                 self.send_bytes((HERE / path[1:]).read_bytes(), 'text/javascript; charset=utf-8')
             elif path in VOICE_VENDOR:
                 name, ctype = VOICE_VENDOR[path]
@@ -3754,6 +3815,8 @@ def main():
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
         _power.shutdown()
         if HEADSET_RUNTIME:
+            if _phone_screen:
+                _phone_screen.shutdown()
             if _cast:
                 _cast.shutdown()
             headset_recorder.shutdown(timeout=30)

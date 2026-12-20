@@ -116,6 +116,19 @@ Frame Control worker into your headset user account.
 [Travel mode](docs/travel-mode.md) turns on SteamVR's own tracking for
 planes, trains and cars, and keeps it on until you turn it off.
 
+Optional [phone notifications](docs/phone-notifications.md), off by default,
+show an Android phone's notifications and calls in the headset through the
+KDE Connect app. Turning them on copies a small worker into your headset user
+account. The [Android beta](https://github.com/saphid/frame-control/releases/tag/android-v0.1.2-beta.2)
+also has the notification and travel settings.
+
+Use **Tools → Frame Control in VR** on your computer to install or update
+the headset panel. It has separate experimental controls for
+[Bluetooth calls](docs/headset-app.md#phone-calls-experimental),
+[Android phone screens](docs/phone-screen.md) and
+[wireless displays](docs/miracast-receiver.md). Check the setup guides for
+required permissions. We have yet to verify a real phone call or Galaxy DeX.
+
 For the other features, nothing is installed on the Frame: the app uses what SteamOS
 already ships (sideloading a game copies Valve's own devkit scripts to
 `~/devkit-utils`, as Valve's Devkit Client does). The optional
@@ -340,6 +353,9 @@ Frame's software fits together, all checked against a real headset and labelled
 | [My Meta library](docs/meta-library.md) | Experimental: install and test Quest games your Meta account owns, with your own token |
 | [Sideloading Linux and Windows games](docs/sideloading.md) | A .zip, folder or .exe as a Steam Devkit Game, runtime detection |
 | [Install links for websites](docs/web-install.md) | `frame-control://install` links and manifests, the rules, a button to paste |
+| [Phone notifications](docs/phone-notifications.md) | Off by default: an Android phone's notifications and calls in the headset through KDE Connect; what a paired phone can do, privacy and limits |
+| [Android phone screen](docs/phone-screen.md) | Mirror a phone over trusted Wi-Fi with optional touch control. Requires Android 11+ and Wireless debugging. |
+| [Bluetooth calls](docs/headset-app.md#phone-calls-experimental) | Experimental hands-free controls in SteamVR, tested with a simulated phone. |
 | [VR comfort and HUD](docs/vr-utilities.md) · [Steam games](docs/steam-games.md) · [VR video](docs/vr-video.md) · [WebXR in Chromium](docs/webxr-chromium.md) | Installing and buying, watching VR180/360, the Chromium build |
 | [Steam desktop sharing (Linux)](docs/steam-pipewire.md) | External Steam helper: launch with `-pipewire` after exiting Steam, or open KDE permissions to re-pick a screen manually; no automatic permission reset |
 | [PC in the headset](docs/pc-in-headset.md) | Experimental, Windows only, off until you turn it on: a whole PC screen as a panel in the Frame. Tested in a Windows VM; individual windows need a WGC-enabled build |

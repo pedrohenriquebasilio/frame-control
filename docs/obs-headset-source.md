@@ -2,8 +2,10 @@
 
 Frame Control can send SteamVR's headset mirror and the Frame's output audio to
 OBS on a Windows, macOS, or Linux computer. The helper uses the same `/dev/video99` video
-source and default-output monitor as **Capture & Live → Record**. It sends a
-local MPEG-TS stream; no port is opened to the LAN or internet.
+source and default-output monitor as **Capture & Live → Record**. By default
+it sends an MPEG-TS stream to OBS on this computer, and Frame Control opens no
+port to the LAN or internet. To run OBS on a different computer, see
+[OBS on another computer](#obs-on-another-computer).
 
 1. Connect to the Frame and start SteamVR. OBS runs on the computer; the Frame
    already has `ffmpeg`.
@@ -21,8 +23,8 @@ local MPEG-TS stream; no port is opened to the LAN or internet.
    recording levels.
 
 You can turn **Live** off while the OBS Media Source keeps streaming. If you
-leave **Live** on, the desktop app reuses the OBS video for **Headset view**.
-The preview can take up to one keyframe interval (about two seconds) to join.
+leave **Live** on with UDP, the desktop app reuses the OBS video for **Headset view**.
+The preview can take up to one keyframe interval (half a second) to join.
 Stopping OBS restores the separate Live stream. **Desktop** panel previews
 use a different image and stay separate.
 
@@ -74,7 +76,7 @@ To share the OBS view in a call, see the short
 [Discord setup guide](streaming-to-discord.md).
 
 `--height 1080 --fps 60` increases quality and Frame CPU use. The default is
-720p30. `--port 15100` selects another loopback port; use the same port in
+720p30. `--port 15100` selects another port; use the same port in
 OBS. If the Frame's PulseAudio monitor cannot be read, the helper exits with
 an error. Use `--no-audio` only when a silent view is useful. To inspect the
 stream without OBS, run `ffprobe -v error -show_streams
@@ -85,8 +87,8 @@ passthrough camera feed. The mirror may be blank when the headset is idle or
 unworn. **Room passthrough is verified** in this mirror and the saved OBS/MP4 outputs
 on SteamOS 0.5.6 after a safe SteamVR wake. Check the picture before sharing;
 other games and modes may differ.
-The helper does not send a microphone. It is designed for one local OBS
-receiver. **Verified 2026-10-25:** the helper bundled in the Linux AppImage
+The helper does not send a microphone. It sends to one OBS receiver, on
+this computer or on [another computer](#obs-on-another-computer). **Verified 2026-10-25:** the helper bundled in the Linux AppImage
 sent a real Frame stream to OBS 30's Media Source. OBS recorded 37.6 seconds
 with H.264 video and AAC audio; a brief 440 Hz tone played to the Frame's
 default output was present in the saved audio. The headset was in standby, so
@@ -98,6 +100,69 @@ The [follow-up Linux/Frame transport check](evidence/obs-followup-2026-10-25.md)
 measured packet continuity and a short MP4 recording on the current SteamOS
 build. The newer [full OBS validation](evidence/obs-validation-2026-10-25.md)
 records more than three minutes and measures audio, sync, latency and cleanup.
+
+## OBS on another computer
+
+Frame Control, the game and OBS can run on different computers. Leave **Live**
+off to avoid decoding video in Frame Control. Streams can include your room
+through passthrough and the headset's output sound.
+
+In **Capture & Live → OBS setup**, choose **Another computer on my network**.
+Enter the OBS computer's private IPv4 address, for example `192.168.1.20`.
+Find it with `ipconfig` on Windows, System Settings → Network → Details on
+macOS, or `ip -4 addr` on Linux. Use an address reachable from the sender.
+Frame Control accepts private IPv4 ranges, 169.254/16 and 100.64/10
+(including Tailscale). Hostnames, public addresses and multicast are refused.
+
+### Encrypted SRT from the headset
+
+This is the default for another computer. The Frame must be able to reach
+the OBS computer directly. A working SSH connection to the headset alone
+doesn't establish that route.
+
+1. Choose a port (default 15099). Allow inbound UDP to OBS on that port from
+   the headset on your private network. Keep internet port forwarding off.
+2. Click **Copy private SRT URL**. Transfer it privately to the OBS computer.
+   It includes a random passphrase. OBS can save it in scenes or logs, and
+   clipboard history may retain it. Keep those private.
+3. **Open the listener in OBS first.** Add a **Media Source**, clear
+   **Local File**, paste the whole URL into **Input**, set **Input Format** to
+   `mpegts`, and click OK. Make sure the source is active.
+4. Click **Start OBS source** in Frame Control. Keep the app open. If the
+   connection fails, check the address, firewall, and SRT support in OBS and
+   on the headset. Reopen the listener, then start again. Frame Control
+   never retries over unencrypted UDP.
+
+The app remembers your destination and IP address. It keeps the passphrase
+in memory only. After a reload, changing receiver, or switching transports,
+copy a fresh URL into OBS. If you change the port, update the URL in OBS too.
+**Live** runs a separate capture in this mode and can increase headset load.
+
+### Unencrypted UDP from this computer
+
+Use this only on a network you trust. Anyone on the network path could watch
+and hear the stream, and other devices on the LAN could inject packets.
+Select **Unencrypted UDP from this computer** explicitly. This computer must
+be able to reach the receiver. Restrict the receiver's firewall to UDP from
+this computer on the selected port, on private networks only.
+
+Click **Start OBS source** first. Then in OBS add a **Media Source**, clear
+**Local File**, set **Input** to `udp://0.0.0.0:15099` (or the chosen port)
+and **Input Format** to `mpegts`. The desktop app forwards the encoded
+packets. It cannot confirm that OBS received them. Prefer wired Ethernet.
+Over Wi-Fi a lost packet can spoil the picture until the next keyframe,
+up to half a second later. The app returns to encrypted SRT for remote
+destinations after a reload.
+
+From a source checkout, `--receiver 192.168.1.20` selects this UDP relay.
+For encrypted direct mode add `--srt` and pipe a randomly generated
+passphrase (64 lowercase hex digits followed by a newline) into stdin.
+The matching OBS input is
+`srt://0.0.0.0:15099?mode=listener&pbkeylen=32&enforced_encryption=1&passphrase=YOUR_PASSPHRASE`.
+Keep the actual passphrase out of shell history and command arguments.
+
+[Network output and verification](obs-network-output.md) covers the SRT and
+UDP checks and why the free NDI SDK cannot send this H.264 stream unchanged.
 
 ## SteamOS / Steam Machine PC host
 
@@ -152,19 +217,47 @@ output reached the Media Source recording. It did **not** use a running game,
 listen to the audio, reproduce the reported Game Capture failure, or measure
 audio/video sync. Real game audio while the headset is awake remains unverified.
 
-## Check sync and recover a blank source
+## Delay, and lining up a camera and microphone
 
-Make a short recording of a visible click, clap or other simultaneous marker
-and sound before streaming. Open **Advanced Audio Properties** in OBS. If audio
-arrives early, hide/deactivate this Media Source, add a positive **Sync Offset
-(ms)** in Advanced Audio Properties, then show/reactivate it, record again,
-and check the result. Changing the offset during playback did not correct
-the tested OBS 30 source. Setting it before activation did: a +480 ms offset
-reduced a 480 ms lead to 0 ms within the test resolution in three pulses. The 2026-10-25 Linux software-rendering test measured
-about 0.4 seconds of audio lead with default OBS settings. This is a measured
-setup result, not a universal offset. Do not apply it blindly to another host.
+Over local UDP the headset view reaches OBS about **0.9 seconds** after it changes in the
+headset (median 919 ms, 841–1083 ms over 8 runs,
+OBS 32.2 on Linux, with the current Frame Control). The earlier 0.4.73 helper took 0.9–2.4 seconds,
+depending on when OBS opened the source. The Frame, SSH and the relay take
+under 0.1 seconds of this; the rest is OBS's Media Source decoding and
+buffering. Lower OBS settings such as `fflags=nobuffer`, `analyzeduration` or
+0 MB network buffering did not make it faster in testing, and 0 MB broke the
+sound. See the [latency measurements](evidence/obs-latency-2026-12-19/README.md).
 
-Start Frame Control's source before adding or activating the OBS Media Source.
+The headset's own sound stays with its picture (it led by about 45 ms in
+testing). A camera or microphone on your computer is ahead of the headset by
+about the delay above. To line them up:
+
+1. Open the sources in the order given for your transport. The delay is set
+   when OBS opens the source and stays the same until it is reopened, so line
+   things up after this and check again whenever you reopen it.
+2. **Camera:** right-click the camera source → **Filters** → **+** under
+   Effect Filters → **Video Delay (Async)**. Start at **900 ms**. (Render Delay
+   stops at 500 ms, too short here.)
+3. **Microphone:** **Edit → Advanced Audio Properties**, then set the
+   microphone's **Sync Offset** to the same value. A positive offset delays it.
+4. Record a short test: clap in front of the camera while the headset shows
+   something that moves at the same moment, such as a controller tap. Adjust
+   both values together in steps of about 50 ms until they match, then record
+   again.
+
+If the headset's own sound is early in your test, hide the Media Source, set
+a positive Sync Offset on it, then show it again. OBS 30 ignored an offset
+changed while the source played. On 2026-10-25, OBS 30 needed +480 ms here;
+OBS 32.2 with the current helper needed none.
+
+Your computer, OBS version and hardware decoding change the delay, so measure
+your own setup rather than copying a number. Windows and macOS OBS, and OBS
+with GPU rendering, have not been measured.
+
+## Recover a blank source
+
+For SRT, [open OBS first](#encrypted-srt-from-the-headset).
+For UDP, start Frame Control's source before activating the OBS Media Source.
 After Stop/Start or a connection failure, hide and show the Media Source, or
 reopen its properties and click OK, to reopen its UDP receiver. Keep only one
 receiver on a port. If another application owns 15099, stop the relay, choose

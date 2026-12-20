@@ -4,13 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Stream Steam Frame Headset View to OBS · Frame Control</title>
-<meta name="description" content="Send SteamVR’s headset mirror and output audio from your Valve Steam Frame to OBS on Windows, macOS or Linux over local loopback MPEG-TS with Frame Control — no LAN port or OBS plugin required.">
+<meta name="description" content="Send SteamVR’s headset mirror and output audio from your Valve Steam Frame to OBS on Windows, macOS or Linux with Frame Control. Use local UDP or encrypted SRT directly to another computer.">
 <meta name="theme-color" content="#0e141b">
 <link rel="icon" href="/favicon.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <meta property="og:type" content="article">
 <meta property="og:title" content="Headset view in OBS · Steam Frame Guide">
-<meta property="og:description" content="Stream SteamVR’s headset mirror and output audio from your Valve Steam Frame to OBS on Windows, macOS or Linux over local loopback MPEG-TS.">
+<meta property="og:description" content="Stream SteamVR’s headset mirror and output audio from your Valve Steam Frame to OBS on Windows, macOS or Linux using local UDP or encrypted SRT on your network.">
 <meta property="og:image" content="https://framecontrol.fun/img/og.jpg">
 <link rel="canonical" href="https://framecontrol.fun/guides/obs-headset-source/">
 <meta property="og:url" content="https://framecontrol.fun/guides/obs-headset-source/">
@@ -58,9 +58,9 @@
     <div class="guide-head">
       <span class="kicker">Streaming &amp; Capture</span>
       <h1>Headset view in OBS</h1>
-      <p class="guide-lede">Send SteamVR’s headset mirror and the Frame’s output audio to OBS on a Windows, macOS or Linux computer as a local loopback MPEG-TS stream — no open LAN port and no OBS plugin required.</p>
+      <p class="guide-lede">Send SteamVR’s headset mirror and the Frame’s output audio to OBS on a Windows, macOS or Linux computer without a plugin. Use local UDP or send encrypted SRT directly to another computer.</p>
       <div class="guide-meta">
-        <span>Windows, macOS &amp; Linux desktop app · Local UDP loopback · Linux+OBS 30 verified 2026-10-25</span>
+        <span>Windows, macOS &amp; Linux desktop app · Local UDP or encrypted SRT · Linux OBS tested</span>
         <a href="https://github.com/saphid/frame-control/blob/main/docs/obs-headset-source.md">Source doc on GitHub</a>
       </div>
     </div>
@@ -69,7 +69,7 @@
       <article class="prose">
         <section id="setup">
           <h2>Quick setup in Frame Control and OBS</h2>
-          <p>Frame Control uses the same <code>/dev/video99</code> video source and default-output audio monitor as <strong>Capture &amp; Live → Record</strong>. Encoding runs on the Frame (which already has <code>ffmpeg</code>); your computer does not need FFmpeg installed. No port is opened to the LAN or internet.</p>
+          <p>Frame Control uses the same <code>/dev/video99</code> video source and default-output audio monitor as <strong>Capture &amp; Live → Record</strong>. Encoding runs on the Frame (which already has <code>ffmpeg</code>); your computer does not need FFmpeg installed. By default the stream goes to OBS on this computer and Frame Control opens no port to the LAN or internet. To use OBS on another computer, see <a href="#another-computer">OBS on another computer</a>.</p>
           <ol>
             <li><strong>Connect and start SteamVR.</strong> Connect Frame Control to the Frame and start SteamVR. OBS runs on your computer.</li>
             <li><strong>Start the OBS source in Frame Control.</strong> In the desktop app, open <strong>Capture &amp; Live</strong> and click <strong>Start OBS source</strong>. Keep Frame Control open; clicking <strong>Stop OBS source</strong>, switching headsets, or quitting the app closes its SSH stream.</li>
@@ -95,7 +95,7 @@
           <pre><code>python3 scripts/obs-headset-source.py
 # Higher quality (higher Frame CPU use; default is 720p30):
 python3 scripts/obs-headset-source.py --height 1080 --fps 60
-# Alternate loopback port or video-only:
+# Alternate port or video-only:
 python3 scripts/obs-headset-source.py --port 15100 --no-audio</code></pre>
           <p>If the Frame’s PulseAudio monitor cannot be read, the helper exits with an error; use <code>--no-audio</code> only when a silent view is useful. To inspect the stream without OBS, run <code>ffprobe -v error -show_streams udp://127.0.0.1:15099</code> in a second terminal while the helper is running.</p>
           <p><strong>Stall safeguards:</strong> If no first packet arrives within 20 seconds, or an active stream sends no packet for 10 seconds, the helper closes SSH and reports an error rather than hanging or leaving a frozen source running indefinitely.</p>
@@ -106,9 +106,26 @@ python3 scripts/obs-headset-source.py --port 15100 --no-audio</code></pre>
           </div>
         </section>
 
+        <section id="another-computer">
+          <h2>OBS on another computer</h2>
+          <p>Frame Control, the game and OBS can run on different computers. Leave <strong>Live</strong> off to avoid decoding video on the Frame Control computer. Check for private content before sharing. Passthrough can show your room.</p>
+          <ol>
+            <li>Find the OBS computer’s private IPv4 address, for example <code>192.168.1.20</code>. Use <code>ipconfig</code> on Windows, System Settings → Network → Details on macOS or <code>ip -4 addr</code> on Linux.</li>
+            <li>In <strong>OBS setup</strong>, choose <strong>Another computer on my network</strong> and enter its address. Keep <strong>Encrypted SRT from headset</strong> selected. Allow inbound UDP to OBS on the selected port from the headset on your private network.</li>
+            <li><strong>Open OBS first for SRT.</strong> Click <strong>Copy private SRT URL</strong> in Frame Control. Transfer the URL privately. In OBS, add a <strong>Media Source</strong>, clear <strong>Local File</strong>, paste the URL into <strong>Input</strong>, set <strong>Input Format</strong> to <code>mpegts</code> and click OK.</li>
+            <li>Click <strong>Start OBS source</strong>. The headset sends directly to OBS. If it fails, check that the headset can reach the OBS computer, check SRT support and reopen the listener before trying again. Live uses a separate capture.</li>
+          </ol>
+          <p>The URL includes a random passphrase. Protect your clipboard, OBS logs and scene files. Frame Control keeps the passphrase in memory only. Copy the URL again after reloading the app, changing receiver or changing port.</p>
+          <div class="callout warn">
+            <span class="callout-title">Optional unencrypted UDP relay</span>
+            <p>On a trusted private network you can explicitly select <strong>Unencrypted UDP from this computer</strong>. Anyone on the network path could see and hear the stream. Allow UDP from the Frame Control computer, start the sender here first, then open <code>udp://0.0.0.0:15099</code> in the OBS Media Source with format <code>mpegts</code>. If you chose another port, change the URL to match. From a source checkout, <code>--receiver 192.168.1.20</code> enables this UDP relay.</p>
+          </div>
+          <p>The <a href="https://github.com/saphid/frame-control/blob/main/docs/obs-network-output.md">network output test record</a> covers encrypted SRT, UDP and why the free NDI SDK would require decoding and re-encoding the headset’s video.</p>
+        </section>
+
         <section id="what-is-captured">
           <h2>What is captured and verified evidence</h2>
-          <p>This stream is the composited, undistorted one-eye <strong>SteamVR mirror</strong>, not a raw passthrough camera feed. The mirror may be blank when the headset is idle or unworn. <strong>Room passthrough is verified</strong> in this mirror and the saved OBS/MP4 outputs on SteamOS 0.5.6 after a safe SteamVR wake; check the picture before sharing, as other games and modes may differ. The helper does not send a microphone and is designed for one local OBS receiver.</p>
+          <p>This stream is the composited, undistorted one-eye <strong>SteamVR mirror</strong>, not a raw passthrough camera feed. The mirror may be blank when the headset is idle or unworn. <strong>Room passthrough is verified</strong> in this mirror and the saved OBS/MP4 outputs on SteamOS 0.5.6 after a safe SteamVR wake; check the picture before sharing, as other games and modes may differ. The helper does not send a microphone and sends to one OBS receiver, on this computer or one other computer.</p>
 
           <div class="callout ok">
             <span class="callout-title">Verified on Linux + OBS 30 (2026-10-25)</span>
@@ -140,11 +157,15 @@ python3 scripts/obs-headset-source.py --port 15100 --no-audio</code></pre>
         </section>
 
         <section id="sync-and-recovery">
-          <h2>Check sync and recover a blank source</h2>
-          <p>Before streaming, make a short recording of a visible click, clap or other simultaneous visual and audio marker:</p>
+          <h2>Delay, sync and blank source recovery</h2>
+          <p>Over local UDP, the headset view reaches OBS about <strong>0.9 seconds</strong> after it changes in the headset (median 919&nbsp;ms, 841–1083&nbsp;ms over 8 runs, OBS 32.2 on Linux, current Frame Control. The 0.4.73 helper took 0.9–2.4 seconds). The Frame, SSH and the relay take under 0.1 seconds of it; the rest is OBS’s Media Source. <code>fflags=nobuffer</code>, <code>analyzeduration</code> and 0&nbsp;MB network buffering did not make it faster, and 0&nbsp;MB broke the sound. The headset’s own sound stays with its picture (about 45&nbsp;ms early in testing). Windows and macOS OBS have not been measured.</p>
+          <p>A camera or microphone on your computer runs ahead by that delay. Check your own delay after both sources are running.</p>
           <ul>
-            <li><strong>Adjusting Sync Offset:</strong> Open <strong>Advanced Audio Properties</strong> in OBS. If audio arrives early, <strong>hide/deactivate</strong> the Media Source first, add a positive <strong>Sync Offset (ms)</strong>, then <strong>show/reactivate</strong> it and record again. Changing the offset during playback did not take effect in the tested OBS 30 source; setting it before activation did (+480 ms reduced a 480 ms lead to 0 ms in the 2026-10-25 Linux software-rendering test — treat that as a measured setup result, not a universal offset).</li>
-            <li><strong>Start order &amp; recovery:</strong> Start Frame Control’s source before adding or activating OBS’s Media Source. After Stop/Start or a connection drop, hide and show the Media Source (or reopen its properties and click OK) to reopen its UDP receiver.</li>
+            <li><strong>Camera:</strong> Filters → <strong>Video Delay (Async)</strong>, starting at <strong>900&nbsp;ms</strong> (Render Delay stops at 500&nbsp;ms).</li>
+            <li><strong>Microphone:</strong> Edit → <strong>Advanced Audio Properties</strong> → <strong>Sync Offset</strong>, the same value. A positive offset delays it.</li>
+            <li><strong>Check it:</strong> record a clap in front of the camera with something moving in the headset at the same moment, and adjust both values together in steps of about 50&nbsp;ms. The delay is set when OBS opens the source, so check again after you reopen it.</li>
+            <li><strong>Headset sound early?</strong> Hide the Media Source, set a positive Sync Offset on it, then show it again; OBS 30 ignored an offset changed during playback.</li>
+            <li><strong>Start order &amp; recovery:</strong> For SRT, open the OBS listener first. For UDP, start Frame Control’s source first. After Stop/Start or a connection drop, hide and show the Media Source (or reopen its properties and click OK) to reopen its UDP receiver.</li>
             <li><strong>Port conflicts:</strong> Keep only one receiver on a port. If another app owns <code>15099</code>, stop the relay, choose another port in <strong>OBS setup</strong>, and match OBS’s Input URL. Sending UDP packets does not confirm OBS decoded them.</li>
             <li><strong>Stalls and standby:</strong> A stalled stream ends with an error; wake or reconnect the Frame and press Start again (automatic reconnection is not implemented). Standby can send valid but blank frames without triggering a packet timeout, and a fully suspended Frame cannot be woken over an unavailable SSH connection.</li>
           </ul>
@@ -196,10 +217,11 @@ python3 scripts/obs-headset-source.py --port 15100 --no-audio</code></pre>
           <ul>
             <li><a href="#setup">Quick setup in OBS</a></li>
             <li><a href="#blank-source">Blank OBS source</a></li>
+            <li><a href="#another-computer">OBS on another computer</a></li>
             <li><a href="#what-is-captured">What is captured &amp; evidence</a></li>
             <li><a href="#steamos-pc-host">SteamOS / Steam Machine host</a></li>
             <li><a href="#game-audio-in-obs">Game audio known issue</a></li>
-            <li><a href="#sync-and-recovery">Sync &amp; blank source recovery</a></li>
+            <li><a href="#sync-and-recovery">Delay, sync &amp; blank source</a></li>
           </ul>
         </nav>
 

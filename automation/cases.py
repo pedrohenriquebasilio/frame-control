@@ -20,7 +20,8 @@ REPO = 'saphid/frame-control'
 OWNER = 'saphid'
 STATE_DIR = Path.home() / '.local/state/frame-control-cases'
 
-SOURCES = ('posthog', 'app-feedback', 'feedback-form', 'discord', 'github-issue', 'github-pr', 'x')
+SOURCES = ('posthog', 'app-feedback', 'feedback-form', 'discord', 'discord-bot', 'github-issue', 'github-pr', 'x')
+DISCORD_SOURCES = ('discord', 'discord-bot')
 KINDS = ('bug', 'idea', 'question', 'security', 'noise')
 SEVERITIES = ('low', 'medium', 'high', 'critical')
 # public: the text is already public on GitHub. private: it came from a private channel and
@@ -333,9 +334,18 @@ class Store:
             # Labels and links can change without the content: keep them current for the next plan.
             self.db.execute('UPDATE cases SET links=?, extra=? WHERE id=?',
                             (json.dumps(obs.get('links', [])), json.dumps(obs.get('extra', {})), cid))
+            # Revisit only the old reporter-count decision, never a dismissal or privacy hold.
+            if (obs['source'] in DISCORD_SOURCES and prior['status'] == 'pm-review'
+                    and prior['kind'] == 'idea' and prior['note'].endswith('; below the issue bar')):
+                self.db.execute("UPDATE cases SET status='new', note='', triaged_hash='', reported_hash='' WHERE id=?",
+                                (cid,))
             self.db.commit()
             return cid, 'same'
-        # A changed hash is what sends it back to triage (see Store.pending); status stays.
+        # A Discord cluster can grow after matching an existing issue. Re-check the
+        # match on new evidence without treating the linked issue as one we opened.
+        if (obs['source'] in DISCORD_SOURCES and prior['status'] == 'duplicate' and prior['issue']
+                and not self.db.execute("SELECT 1 FROM actions WHERE case_id=? AND kind='create'", (cid,)).fetchone()):
+            self.db.execute("UPDATE cases SET status='new', parent='', issue=NULL WHERE id=?", (cid,))
         self.db.execute(
             'UPDATE cases SET kind=?,title=?,text=?,app_version=?,platform=?,links=?,extra=?,content_hash=?,'
             'reporters=?,updated=? WHERE id=?',

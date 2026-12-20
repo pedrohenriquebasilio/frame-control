@@ -343,6 +343,30 @@ when the app doesn't know which version you had before.
 Those requests carry no id. To stop it, set
 `FRAME_CONTROL_NO_UPDATE_CHECK=1`. See [releasing.md](releasing.md).
 
+## Phone notifications
+
+With [phone notifications](phone-notifications.md) on, your phone's
+notification content, phone numbers and contact names are shown in the
+headset, not stored or sent anywhere else: not to Frame Control's analytics,
+reports or your computer. On the Frame, the worker keeps only how many it showed
+or skipped and its last error.
+
+## Phone screens and calls in VR
+
+[Phone screen](phone-screen.md) uses Android Wireless debugging. Pairing
+grants the headset broad shell access to the phone, even for view-only
+sessions. The Frame downloads verified tools from Debian and GitHub and
+keeps those tools in its cache. A fresh debugging key lives in a temporary
+directory for the session. Stop the session, forget the pairing on the
+phone and turn off Wireless debugging when finished.
+
+[Phone calls](headset-app.md#phone-calls-experimental) checks the connected
+phone and current call through local Bluetooth services while enabled. The
+panel omits caller names and numbers. Answering can activate the microphone
+and play sound through the Frame. Closing the panel stops the checks and
+leaves any call and audio route in place. Headset recordings or streams
+may include the mirrored screen, notifications or call audio.
+
 ## Screenshots and clips
 
 Copying screenshots and Steam clips to your computer, by hand or with

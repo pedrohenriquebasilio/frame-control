@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- **Wireless display** in Frame Control in VR can receive video and stereo
+  audio directly on the headset. After approving a sender, you can enable
+  sound and supported pointer or USB keyboard controls separately. The
+  receiver reorders packets and skips damaged pictures. A Linux test sender
+  worked on a physical Frame with some frame loss. Real Galaxy and Windows
+  senders still need testing.
+
+- The experimental [Android phone screen](docs/phone-screen.md) in VR
+  mirrors an Android 11+ device over trusted Wi-Fi, with optional touch
+  control. Wireless debugging grants broad access to the phone.
+- The VR panel adds [Bluetooth call controls](docs/headset-app.md#phone-calls-experimental)
+  for one hands-free phone. Answer, decline, hang up or request Frame audio
+  for the current call. Tested with a simulated phone. Live calls and audio
+  on a physical phone remain unverified.
+
+- **Send to Frame** shows copy progress again, and **Cancel** works during the
+  copy, on Linux computers with rsync 3.5 (for example Ubuntu 26.04). rsync 3.5
+  adds a unit to its progress numbers, which Frame Control didn't recognise.
+
+- Phone notifications in the headset (off by default): pair an Android phone
+  running the KDE Connect app in **Tools → Phone notifications** and see its
+  notifications, incoming and missed calls in SteamVR. Choose **App name only**
+  while streaming. A paired phone can't control the Frame's pointer, clipboard
+  or files. Call controls use the separate Bluetooth connection.
+  [How it works](docs/phone-notifications.md).
+
 - **Travel mode** for planes, trains and cars (Tools → Travel mode, or search
   "plane" in Control Center; desktop, iPhone and Android). One button turns on
   SteamVR's own vehicle tracking, so screens drift less while the vehicle moves.
@@ -11,15 +37,21 @@
   `internal.enableTravelMode` command shared online doesn't switch the live
   tracking on current SteamVR; see [Travel mode](docs/travel-mode.md).
 
-- **Wireless display** in Frame Control in VR can receive a Miracast stream
-  directly on the headset. Start a session with your Developer Mode password
-  and approve the sender in the panel. Experimental, video only. A Linux test
-  sender worked on a physical Frame. Real Galaxy and Windows senders still
-  need testing.
+- **OBS on another computer** now supports encrypted SRT directly from the
+  headset. In **OBS setup**, choose **Another computer on my network**, enter
+  the receiver's private IPv4 address, and open the private URL in OBS before
+  starting. For trusted networks you can also choose an unencrypted UDP relay.
+  This computer remains the default. Neither path needs Frame Control to
+  decode video when Live is off. See the [OBS guide](docs/obs-headset-source.md).
 
-- **Send to Frame** shows copy progress again, and **Cancel** works during the
-  copy, on Linux computers with rsync 3.5 (for example Ubuntu 26.04). rsync 3.5
-  adds a unit to its progress numbers, which Frame Control didn't recognise.
+- The local OBS headset view now arrives in about 0.9 seconds instead of 0.9–2.4
+  (median 1.35 s). The Frame sends a keyframe every half second instead of
+  every two, and its muxer no longer holds back sound. Measured on a real Frame
+  into OBS 32.2 on Linux, 8 runs per side. Smoothness from 0.4.73 is unchanged.
+  The OBS guide, website guide and the app's **OBS setup** explain how to line
+  up a camera (**Video Delay (Async)**) and microphone (**Sync Offset**).
+  Windows and macOS OBS were not measured.
+  [Latency measurements](docs/evidence/obs-latency-2026-12-19/README.md).
 
 - After your headset first connects, the desktop app suggests what to do next:
   install a game or app, send a file, or get help on Discord (or Report a

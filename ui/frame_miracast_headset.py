@@ -154,7 +154,8 @@ class Receiver:
                         if status['state'] == 'playing':
                             deadline = None
                             self.view = stream
-                            self.state = {'state': 'playing', 'mode': status['mode'], 'input': status['input']}
+                            self.state = {'state': 'playing', 'mode': status['mode'], 'input': status['input'],
+                                          'control': status['control']}
                         elif self.view:
                             final = {'state': 'off'}
                             return

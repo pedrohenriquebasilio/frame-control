@@ -4,8 +4,8 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-WorkingDirectory=%h/Services/frame-intake-triage
-ExecStart=/usr/bin/python3 %h/Services/frame-intake-triage/automation/intake_triage.py run
+WorkingDirectory=%h/services/frame-intake-triage
+ExecStart=/usr/bin/python3 %h/services/frame-intake-triage/automation/intake_triage.py run
 UMask=0077
 # Up to 30 Opus 5.5 judgements per run; the next run picks up the rest.
 TimeoutStartSec=50min

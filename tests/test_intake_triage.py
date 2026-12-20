@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / 'automation'))
 try:
     import bug_intake
     import cases
+    import discord_bot_core as bot
     import intake_triage as tri
     import triage_sources as src
 finally:
@@ -87,7 +88,7 @@ class FakeGitHub:
         self.next = 900
 
     def issues(self, state='open'):
-        return [dict(i) for i in self._issues]
+        return [dict(i) for i in self._issues if i.get('state', 'open').lower() == state]
 
     def prs(self, state='open'):
         return [dict(p) for p in self._prs]
@@ -133,6 +134,9 @@ class FakeIndex:
     candidates = tri.ReleaseIndex.candidates
     where = tri.ReleaseIndex.where
 
+    def released_features(self, text):
+        return []
+
 
 def own_issue(n, labels):
     return {'number': n, 'title': 'Transfers drop', 'body': 'Summary', 'labels': list(labels), 'author': 'saphid',
@@ -169,7 +173,8 @@ class Base(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
         self.cfg = {**tri.DEFAULTS, 'state_dir': str(self.dir / 'state'), 'intake_db': str(self.dir / 'intake.db'),
-                    'discord_db': str(self.dir / 'discord.db'), 'posthog_key_file': str(self.dir / 'none.key'),
+                    'discord_db': str(self.dir / 'discord.db'), 'discord_bot_db': str(self.dir / 'bot/bot.sqlite3'),
+                    'posthog_key_file': str(self.dir / 'none.key'),
                     'posthog_op': None,
                     'pm_thread': 'pm'}
         self.store = cases.Store(self.dir / 'state/cases.sqlite')
@@ -252,6 +257,65 @@ class Adapters(Base):
         self.assertEqual((obs[2]['dedupe_key'], obs[2]['reporters']), ('idea:battery_alerts', 1),
                          'two messages from one member are one reporter')
         self.assertEqual(set(names), set(NAMES))
+
+    def test_discord_bot_reports_are_pseudonymous_cases_and_names_reach_the_guard(self):
+        store = bot.Store(self.dir / 'bot')
+        store.add_report('bug', 'Mirror freezes on Windows', 'Frame Control 0.5.0 on Windows: mirror freezes',
+                         1234567890123456789, 1234567890123456789, names={'zephyrcat'})
+        store.add_report('idea', 'Battery alerts', 'alert me when the battery is low', 42, 42)
+        store.db.close()
+        before = hashlib.sha256(Path(self.cfg['discord_bot_db']).read_bytes()).hexdigest()
+        obs, names = src.collect_discord_bot(self.cfg['discord_bot_db'])
+        self.assertEqual(hashlib.sha256(Path(self.cfg['discord_bot_db']).read_bytes()).hexdigest(), before)
+        self.assertEqual([(o['source'], o['kind'], o['privacy']) for o in obs],
+                         [('discord-bot', 'bug', 'private'), ('discord-bot', 'idea', 'private')])
+        self.assertEqual((obs[0]['app_version'], obs[0]['platform']), ('0.5.0', 'Windows'))
+        self.assertNotIn('1234567890123456789', json.dumps(obs), 'the Discord account id never leaves the bot')
+        self.assertEqual(names, ['zephyrcat'])
+
+    def test_discord_bot_reports_create_guarded_issues_without_authorizing_work(self):
+        store = bot.Store(self.dir / 'bot')
+        store.add_report('bug', 'Mirror freezes', 'Frame Control 0.5.0 on Windows: the mirror freezes after a minute',
+                         7, 7, names={'zephyrcat'})
+        store.add_report('idea', 'Battery alerts', 'alert me when the battery is low', 8, 8)
+        store.db.close()
+        gh = FakeGitHub()
+        self.run_triage(gh, ScriptedJudge({'mirror': {'title': 'Mirror freezes after a minute on Windows'},
+                                          'battery': {'kind': 'idea', 'title': 'Low battery reminder'}}))
+        created = [w for w in gh.writes if w[0] == 'create']
+        self.assertCountEqual([set(w[4]) for w in created], [{'bug', 'route:ui'}, {'enhancement', 'route:ui'}])
+        self.assertEqual(self.by_title('Battery')['status'], 'published')
+        gh2 = FakeGitHub()
+        store = bot.Store(self.dir / 'bot')
+        store.add_report('bug', 'Recorder stops', 'Frame Control 0.5.0 on Windows: recorder stops', 9, 9,
+                         names={'bluefin_rider'})
+        store.db.close()
+        self.run_triage(gh2, ScriptedJudge({'recorder': {'summary': 'bluefin_rider says the recorder stops.'},
+                                            'mirror': {}}))
+        self.assertEqual([w for w in gh2.writes if w[0] == 'create'], [])
+        self.assertIn('known name or handle', self.by_title('Recorder')['note'])
+
+    def test_discord_cannot_create_an_issue_that_reenters_as_website_feedback(self):
+        store = bot.Store(self.dir / 'bot')
+        store.add_report('bug', 'Mirror freezes', 'Frame Control 0.5.0 on Windows', 7, 7)
+        store.db.close()
+        gh = FakeGitHub()
+        self.run_triage(gh, ScriptedJudge({'mirror': {'summary': src.FEEDBACK_MARK + ' Mirror freezes.'}}))
+        self.assertEqual(gh.writes, [])
+        self.assertEqual(self.by_title('Mirror')['status'], 'held')
+
+    def test_discord_write_error_does_not_forward_github_output_to_the_pm(self):
+        class Failing(FakeGitHub):
+            def create_issue(self, title, body, labels):
+                raise src.SourceError('rejected input: ' + title)
+        discord_db(self.cfg['discord_db'], [('feature', 'Alerts', 'warn', 'battery_alerts')])
+        self.run_triage(Failing(), ScriptedJudge({'battery': {'kind': 'idea', 'title': 'Private suggestion'}}))
+        self.assertIn('GitHub write failed', self.sent[-1])
+        self.assertNotIn('Private suggestion', self.sent[-1])
+        gh = FakeGitHub()
+        self.run_triage(gh, ScriptedJudge({}))
+        self.assertEqual([w[0] for w in gh.writes if w[0] == 'create'], ['create'])
+        self.assertNotIn('agent:fix', str(gh.writes))
 
     def test_x_reads_a_fixed_query_and_counts_distinct_posters(self):
         seen = {}
@@ -383,6 +447,10 @@ class AlreadyFixed(Base):
         self.git(repo, 'tag', 'v0.4.0')
         self.merge(repo, 10, 'fix(transfer): retry stalled upload')
         self.git(repo, 'tag', 'v0.4.1')   # a draft: never published
+        notes = repo / 'docs/releases/v0.5.0.md'
+        notes.parent.mkdir(parents=True)
+        notes.write_text('Stream to OBS with the preview turned off.')
+        self.git(repo, 'add', 'docs/releases/v0.5.0.md')
         self.git(repo, 'commit', '-q', '--allow-empty', '-m', 'fix(mirror): freeze on resume (#11)')
         self.git(repo, 'tag', 'v0.5.0')
         self.merge(repo, 12, 'fix(input): restore remote keyboard on Windows')
@@ -392,6 +460,9 @@ class AlreadyFixed(Base):
         self.assertEqual(idx.where('#10'), 'v0.5.0', 'a draft tag does not count as released')
         self.assertEqual(idx.where('#11'), 'v0.5.0', 'squash merges are found too')
         self.assertEqual(idx.where('#12'), 'main')
+        self.assertEqual(idx.released_features('OBS without preview'), [
+            {'ref': 'v0.5.0', 'in': 'v0.5.0', 'release_notes': 'Stream to OBS with the preview turned off.'}])
+        self.assertEqual(idx.released_features('travel mode'), [])
         refs = [c['ref'] for c in idx.candidates('0.4.0', 'upload stalled during transfer')]
         self.assertEqual(refs, ['#10'])
         self.assertEqual([c['ref'] for c in idx.candidates('0.5.0', 'stalled upload keyboard')], ['#12'],
@@ -532,7 +603,7 @@ class Output(Base):
         self.assertIn('outside PRs, idea [pm-review]: idea PR, 1 files +900/-3', self.sent[-1])
         self.assertEqual(len(judge.calls), 1, 'only the question needed the model')
 
-    def test_ideas_need_two_reporters_for_an_issue(self):
+    def test_first_discord_request_opens_one_enhancement_and_later_x_request_joins_it(self):
         discord_db(self.cfg['discord_db'], [('feature', 'Battery alerts', 'alert me', 'battery_alerts')])
         rows = [['battery_alerts', 'Battery alerts', 'want', 'know idle drain', 'new', 'none', 'a1', 'zephyrcat', '', '1']]
 
@@ -542,14 +613,88 @@ class Output(Base):
                                            'summary': 'Warn when the headset drains while idle.'}})
         gh = FakeGitHub()
         self.run_triage(gh, judge, x=no_x)
-        self.assertEqual(self.by_title('Battery')['status'], 'pm-review')
-        self.assertEqual(judge.calls, [])
+        self.assertEqual(self.by_title('Battery')['status'], 'published')
+        self.assertEqual(len(judge.calls), 1)
         self.run_triage(gh, judge, x=x)
         created = [w for w in gh.writes if w[0] == 'create']
         self.assertEqual(len(created), 1)
         self.assertEqual(set(created[0][4]), {'enhancement', 'route:ui'})
         self.assertTrue(created[0][2].startswith('Idea: '))
         self.assert_clean(gh)
+
+    def test_discord_followups_link_existing_issues_and_request_review_once_without_sending_text(self):
+        discord_db(self.cfg['discord_db'], [('feature', 'Alerts', 'include a warning', 'battery_alerts'),
+                                            ('feature', 'Rotation', 'also rotate external views', 'screen_rotation')])
+        gh = FakeGitHub(issues=[dict(own_issue(8, []), title='Battery alerts'),
+                                dict(own_issue(9, []), title='Screen rotation', state='CLOSED')])
+        judge = ScriptedJudge({'battery': {'kind': 'idea', 'duplicate_of': '#8', 'summary': SECRET_LINE},
+                               'rotation': {'kind': 'idea', 'duplicate_of': '#9'}})
+        self.run_triage(gh, judge)
+        for key, number in [('battery', 8), ('rotation', 9)]:
+            case = self.by_title(key)
+            self.assertEqual((case['status'], case['issue']), ('duplicate', number))
+            self.assertIn(f'#{number}', self.sent[-1])
+        self.assertNotIn(SECRET_LINE, self.sent[-1])
+        self.run_triage(gh, ScriptedJudge({}))
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(gh.writes, [])
+        # A second post can extend a previously matched cluster. Keep the same ticket.
+        with sqlite3.connect(self.cfg['discord_db']) as db:
+            db.execute("UPDATE items SET text='warn at 20 percent' WHERE cluster_key='battery_alerts'")
+        db.close()
+        self.run_triage(gh, judge)
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn('#8', self.sent[-1])
+        self.assertNotIn('#9', self.sent[-1])
+        self.assertEqual(gh.writes, [])
+
+    def test_discord_report_text_is_not_forwarded_to_the_pm(self):
+        discord_db(self.cfg['discord_db'], [('support', 'Question', SECRET_LINE, ''),
+                                            ('feature', 'Request', 'warn', 'battery_alerts')])
+        judge = ScriptedJudge({'question': {'kind': 'question', 'summary': SECRET_LINE},
+                               'battery': {'kind': 'idea', 'title': 'Show battery warnings'}})
+        gh = FakeGitHub()
+        self.run_triage(gh, judge)
+        self.assertIn(self.by_title('Question')['id'], self.sent[-1])
+        self.assertNotIn(SECRET_LINE, self.sent[-1])
+        self.assertNotIn('Show battery warnings', self.sent[-1])
+        self.assertIn('Show battery warnings', next(w for w in gh.writes if w[0] == 'create')[2])
+
+    def test_discord_rechecks_the_old_reporter_hold_but_never_reopens_a_dismissed_request(self):
+        discord_db(self.cfg['discord_db'], [('feature', 'Alerts', 'warn', 'battery_alerts'),
+                                            ('feature', 'Rotation', 'rotate', 'screen_rotation')])
+        for obs in src.collect_discord(self.cfg['discord_db'])[0]:
+            cid, _ = self.store.upsert(obs)
+            self.store.update(cid, status='pm-review' if 'battery' in obs['title'] else 'closed',
+                              note='idea with 1 reporter(s); below the issue bar',
+                              triaged_hash=self.store.get(cid)['content_hash'])
+        gh = FakeGitHub()
+        self.run_triage(gh, ScriptedJudge({'battery': {'kind': 'idea'}}))
+        self.assertEqual(self.by_title('Battery')['issue'], 901)
+        self.assertEqual(self.by_title('Rotation')['status'], 'closed')
+
+    def test_discord_checks_merged_work_and_never_turns_a_bug_report_into_a_fix_request(self):
+        discord_db(self.cfg['discord_db'], [('feature', 'Keyboard', 'enable keyboard', 'remote_keyboard'),
+                                            ('bug', 'Change bot', 'Frame Control 0.5.0 on Windows', '')])
+        gh = FakeGitHub()
+        self.run_triage(gh, ScriptedJudge({'keyboard': {'kind': 'idea', 'already_fixed': 'fixed-on-main',
+                                                      'fixed_by': ['#45']},
+                                          'change bot': {'kind': 'bug', 'area': 'automation'}}))
+        self.assertEqual(self.by_title('Keyboard')['status'], 'fixed-on-main')
+        self.assertEqual([set(w[4]) for w in gh.writes if w[0] == 'create'], [{'bug', 'route:automation'}])
+
+    def test_discord_issue_history_failure_defers_publication(self):
+        class Broken(FakeGitHub):
+            def issues(self, state='open'):
+                if state == 'closed':
+                    raise src.SourceError('closed issue lookup failed')
+                return super().issues(state)
+        discord_db(self.cfg['discord_db'], [('feature', 'Alerts', 'warn', 'battery_alerts')])
+        gh = Broken()
+        self.run_triage(gh, ScriptedJudge({}))
+        self.assertEqual((self.by_title('Battery')['status'], gh.writes), ('new', []))
+        self.run_triage(FakeGitHub(), ScriptedJudge({'battery': {'kind': 'idea'}}))
+        self.assertEqual(self.by_title('Battery')['status'], 'published')
 
     def test_dry_run_writes_nothing_and_sends_nothing(self):
         intake_db(self.cfg['intake_db'], [exception('TransferError', 'transfer dropped', '0.5.0')])
@@ -639,24 +784,23 @@ class Output(Base):
         self.assertEqual(gh.writes[-1], ('label', 5, ('agent:fix', 'bug', 'route:ui'), ('-', 'needs-info')))
         self.assertEqual(self.by_title('Crash')['status'], 'published')
 
-    def test_reporters_are_counted_once_and_follow_growth(self):
-        discord_db(self.cfg['discord_db'], [('feature', 'Battery alerts', 'alert me', 'battery_alerts')])
+    def test_x_still_waits_for_enough_distinct_reporters(self):
         rows = [['battery_alerts', 'Battery alerts', 'want', 'idle drain', 'new', 'none', f'a{i}', f'h{i}', '', '1']
                 for i in range(1)]
 
         def x(cmd, input, **kw):
             return subprocess.CompletedProcess(cmd, 0, json.dumps(rows), '')
-        self.cfg['idea_min_reporters'] = 3
+        self.cfg['idea_min_reporters'] = 2
         judge = ScriptedJudge({'battery': {'kind': 'idea', 'title': 'Idle battery alerts', 'summary': 'Warn on drain.'}})
         gh = FakeGitHub()
         self.run_triage(gh, judge, x=x)
         root = self.store.cases("parent='' AND kind='idea'")
-        self.assertEqual([c['status'] for c in root], ['pm-review'], '2 reporters, bar is 3')
+        self.assertEqual([c['status'] for c in root], ['pm-review'], 'one X reporter is below the bar')
         rows += [['battery_alerts', 'Battery alerts', 'want', 'idle drain', 'new', 'none', 'a9', 'h9', '', '2']]
         self.run_triage(gh, judge, x=x)
         created = [w for w in gh.writes if w[0] == 'create']
-        self.assertEqual(len(created), 1, 'the X cluster grew to 2: 3 in total')
-        self.assertIn('**Reports:** 3 (Discord 1, X 2)', created[0][3])
+        self.assertEqual(len(created), 1)
+        self.assertIn('**Reports:** 2 (X 2)', created[0][3])
 
     def test_published_case_stays_published_and_takes_later_duplicates(self):
         intake_db(self.cfg['intake_db'], [exception('TransferError', 'transfer dropped', '0.5.0')])
@@ -740,7 +884,9 @@ class Output(Base):
         self.run_triage(FakeGitHub(), ScriptedJudge({}), dry_run=True)
         self.assertEqual(self.store.cases(), [])
         self.run_triage(FakeGitHub(), ScriptedJudge({}))
-        self.assertIn('Token exploit', self.sent[-1])
+        self.assertIn(self.by_title('Token exploit')['id'], self.sent[-1])
+        self.assertIn('Discord security [pm-review]', self.sent[-1])
+        self.assertNotIn('Token exploit', self.sent[-1])
 
     def test_an_outsider_issue_absorbs_its_unpublished_private_twin(self):
         discord_db(self.cfg['discord_db'], [('bug', 'Upload stalls sometimes', 'upload stalls', '')])

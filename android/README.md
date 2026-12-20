@@ -2,9 +2,10 @@
 
 The public Android beta is distributed as a signed APK on the
 [GitHub releases page](https://github.com/saphid/frame-control/releases). It
-uses package `com.saphid.framecontrol`. The current beta can update the
-existing 0.1.0 beta installation in place. Google Play internal testing needs
-a Play Console app record and publisher credentials, which are not configured.
+uses package `com.saphid.framecontrol`. To update a GitHub beta in place,
+install a newer APK signed with the same release certificate. Check it with
+`apksigner verify --print-certs <apk>`. The certificate SHA-256 is
+`fcbb522407ab07bdec84e8ae1d7cf63d7e10360637a0afb509843c7aadf82be2`.
 
 The Android app is a phone shell for the same Frame-hosted web page as the iOS
 and desktop apps. Its build packs `ui/` and the headset helpers with
@@ -57,6 +58,12 @@ the Android bridge.
 
 ## Google Play internal beta
 
+To keep updates compatible across GitHub and Play, import the existing GitHub
+release key into Play App Signing during the first release. Verify the app
+signing certificate against the fingerprint above. Choosing a different app
+signing key means users must uninstall before switching channels and pair
+their phone again. Keep the Play upload key separate.
+
 An existing Play Console app and publisher service account are required.
 Configure these GitHub Actions secrets on this repository:
 
@@ -66,11 +73,19 @@ Configure these GitHub Actions secrets on this repository:
 | `ANDROID_KEYSTORE_PASSWORD` | Keystore password |
 | `ANDROID_KEY_ALIAS` | Upload-key alias |
 | `ANDROID_KEY_PASSWORD` | Upload-key password |
-| `ANDROID_PLAY_SERVICE_ACCOUNT_JSON` | Service-account JSON with Release Manager permission for the app |
+| `ANDROID_PLAY_SERVICE_ACCOUNT_JSON` | Service-account JSON with app access to view app information and release to testing tracks |
+
+The upload key (PKCS12, alias `framecontrol-upload`, certificate SHA-256
+`D2:FD:09:6B:…:34:AF`) is backed up in 1Password, Agents vault, item
+"Frame Control Play upload key". It is not the certificate that signs the
+GitHub-release APKs.
 
 Run `Android internal beta` (`android-beta.yml`) manually with the existing
 Play package name, a new integer version code, and a version name. It builds
 a signed AAB, retains it as a workflow artifact, then uploads that exact AAB
-to the app's `internal` track through the Android Publisher API. No release
-credentials are stored in this checkout. Keep the upload key backed up outside
-the repository. This workflow cannot create a new Play Console app listing.
+to the app's `internal` track through the Android Publisher API. Set
+`play_upload` to false to build only the artifact. Play needs that for an
+app's first bundle, which must be uploaded by hand in Play Console before the
+service account can publish. Version codes 1 and 2 were used by GitHub APKs,
+and 3 by the first Play bundle. No release credentials are stored in this
+checkout. This workflow cannot create a new Play Console app listing.
