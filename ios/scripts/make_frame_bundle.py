@@ -72,6 +72,7 @@ def build():
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as tar:
         required = {
+            "ui/frame_phone.py", "ui/frame_travel.py", "ui/frame_input_agent.py", "ui/phone-ui.js", "ui/travel-ui.js",
             "ui/local-bin/ssh", "ui/server.py", "ui/server_ssh.py",
             "ui/frame_backup_private.py", "ui/frame_existing.py",
             "ui/framey_compatibility.py", "ui/framey-compatibility.json",

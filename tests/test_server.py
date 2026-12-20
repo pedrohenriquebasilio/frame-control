@@ -127,6 +127,7 @@ class ServerGuards(unittest.TestCase):
             ('/community-card.js', 'text/javascript', b'FrameCommunityCard'),
             ('/what-next-card.js', 'text/javascript', b'FrameWhatNextCard'),
             ('/phone-ui.js', 'text/javascript', b'FramePhoneUI'),
+            ('/travel-ui.js', 'text/javascript', b'FrameTravelUI'),
         ):
             with self.subTest(path=path):
                 status, headers, payload = self.request('GET', path)

@@ -24,7 +24,9 @@ on the phone or the Frame, and it needs no root.
    app's menu and type the Frame's IP address.
 5. Within about 30 seconds the request appears in the card (and as a message in
    the headset) with a key. Check the key matches the one the phone shows, then
-   choose **Approve**. **Reject** if it doesn't match or you didn't ask.
+   choose **Approve**. Frame Control verifies the displayed key again before
+   accepting. If it changed, compare the new request. Choose **Reject** if
+   you did not ask or the key doesn’t match.
 6. When the phone's KDE Connect app asks, let it read notifications. Calls need
    its phone permission too.
 7. **Send a test notification** checks that SteamVR shows messages.
@@ -72,7 +74,8 @@ You can always remove the Frame from the phone's KDE Connect app instead.
 - **App, title and text** shows what the phone's notification says, so it
   appears in anything that captures or streams the headset view (Capture & Live,
   OBS, screenshots, clips, a Twitch stream). Choose **App name only** while
-  streaming or when others can see the view.
+  streaming or when others can see the view. Changing privacy drops queued
+  messages. A message already visible may stay until its current turn ends.
 - Notification content, phone numbers and contact names are shown, never stored
   or sent anywhere else: the worker keeps only how many it showed or skipped and
   the last error, in `~/.local/state/frame-control/phone/state.json` on the Frame.

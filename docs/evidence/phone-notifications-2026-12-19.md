@@ -39,27 +39,16 @@ PC (lxso2) over SSH. Nobody wore the headset. "Shown" means `vrcmd` reported
 
 Test phones were removed from the Frame's KDE Connect afterwards.
 
-## Log (status polls omitted)
+## Integrated retest, 20 December 2026
 
-```json
-{"t": 1797717802.1, "step": "before", "data": "none\n/home/steamos/.config/frame-control/phone.json"}
-{"t": 1797717803.4, "step": "after status while off", "data": "none"}
-{"t": 1797717804.4, "step": "api enable", "data": {"enabled": true, "privacy": "full", "worker": true, "daemon": true, "name": "frame", "pairingRequests": [], "phones": [], "shown": 7, "skipped": 0, "error": null}}
-{"t": 1797717805.1, "step": "processes", "data": "113292 /home/steamos/.local/share/frame-control/kdeconnect/root/usr/lib/kdeconnectd\n113295 /usr/bin/python3 /home/steamos/.cache/frame-control/phone/d0c1935c3c70d0b7/frame_phone.py --watch\n113306 dbus-monitor --session type='signal',path_namespace='/modules/kdeconnect'"}
-{"t": 1797717808.4, "step": "verificationKey on Frame", "data": {"device": "fakephone_d358346e27c2bdcc9cf2a281", "key": "48aa4938bd7adf4d573be33c5ac0d8c5d076fbd398fb381299f8601a2e8519d8", "shown_in_card": "48aa4938"}}
-{"t": 1797717811.3, "step": "pairing prompt shown in headset (count)", "data": 0}
-{"t": 1797717818.0, "step": "api accept", "data": {"enabled": true, "privacy": "full", "worker": true, "daemon": true, "name": "frame", "pairingRequests": [], "phones": [{"id": "fakephone_d358346e27c2bdcc9cf2a281", "name": "Test Pixel", "reachable": true, "paired": true}], "shown": 1, "skipped": 0, "error": null}}
-{"t": 1797717820.4, "step": "phone plugins after accept", "data": "kdeconnect_battery kdeconnect_connectivity_report kdeconnect_findmyphone kdeconnect_notifications kdeconnect_ping kdeconnect_telephony"}
-{"t": 1797717881.0, "step": "burst of 6 (one slot, 10 s a turn)", "data": {"shown": 2, "skipped": 4, "seconds": 21.2}}
-{"t": 1797717902.0, "step": "comfort reminder during a phone notification", "data": "comfort reminder shown after 18 s"}
-{"t": 1797717902.6, "step": "api options", "data": {"enabled": true, "privacy": "app", "worker": true, "daemon": true, "name": "frame", "pairingRequests": [], "phones": [{"id": "fakephone_d358346e27c2bdcc9cf2a281", "name": "Test Pixel", "reachable": true, "paired": true}], "shown": 6, "skipped": 4, "error": null}}
-{"t": 1797717927.2, "step": "api ring", "data": {"enabled": true, "privacy": "app", "worker": true, "daemon": true, "name": "frame", "pairingRequests": [], "phones": [{"id": "fakephone_d358346e27c2bdcc9cf2a281", "name": "Test Pixel", "reachable": true, "paired": true}], "shown": 7, "skipped": 4, "error": null}}
-{"t": 1797717934.1, "step": "fake phone received findmyphone", "data": "1"}
-{"t": 1797717935.1, "step": "input bridge", "data": {"state": "ready", "keyboard": true, "sent": false}}
-{"t": 1797717939.9, "step": "daemon after the input bridge left (phone worker holds it)", "data": "113292 /home/steamos/.local/share/frame-control/kdeconnect/root/usr/lib/kdeconnectd"}
-{"t": 1797717941.0, "step": "api unpair", "data": {"enabled": true, "privacy": "app", "worker": true, "daemon": true, "name": "frame", "pairingRequests": [], "phones": [], "shown": 7, "skipped": 4, "error": null}}
-{"t": 1797717944.0, "step": "api disable", "data": {"enabled": false, "privacy": "app", "worker": true, "daemon": false, "name": null, "pairingRequests": [], "phones": [], "shown": 7, "skipped": 4, "error": null}}
-{"t": 1797717952.4, "step": "after disable", "data": "none"}
-{"t": 1797717952.8, "step": "state file (no content)", "data": "{\"heartbeat\": 1797717948.5889325, \"shown\": 7, \"skipped\": 4, \"error\": null}"}
-{"t": 1797717952.8, "step": "RESULT", "data": "pass"}
-```
+On the same SteamOS build, a simulated phone requested pairing through an
+isolated KDE Connect profile on the physical Frame. The combined desktop
+server rejected a deliberately stale key, accepted the key currently shown
+by the prompt and verified that the six allowed plugins were active.
+SteamVR reported success for both a notification in app-only mode and a
+synthetic incoming call. Unpairing and disabling stopped the worker and
+daemon. The temporary profile was removed. The original phone settings
+were unchanged. Neither a personal call nor a real phone was involved.
+
+The same server turned on Travel mode, confirmed the keeper was running
+and restored normal tracking. The headset was stationary.
