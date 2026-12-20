@@ -295,6 +295,28 @@ class Adapters(Base):
         self.assertEqual([w for w in gh2.writes if w[0] == 'create'], [])
         self.assertIn('known name or handle', self.by_title('Recorder')['note'])
 
+    def test_discord_cannot_create_an_issue_that_reenters_as_website_feedback(self):
+        store = bot.Store(self.dir / 'bot')
+        store.add_report('bug', 'Mirror freezes', 'Frame Control 0.5.0 on Windows', 7, 7)
+        store.db.close()
+        gh = FakeGitHub()
+        self.run_triage(gh, ScriptedJudge({'mirror': {'summary': src.FEEDBACK_MARK + ' Mirror freezes.'}}))
+        self.assertEqual(gh.writes, [])
+        self.assertEqual(self.by_title('Mirror')['status'], 'held')
+
+    def test_discord_write_error_does_not_forward_github_output_to_the_pm(self):
+        class Failing(FakeGitHub):
+            def create_issue(self, title, body, labels):
+                raise src.SourceError('rejected input: ' + title)
+        discord_db(self.cfg['discord_db'], [('feature', 'Alerts', 'warn', 'battery_alerts')])
+        self.run_triage(Failing(), ScriptedJudge({'battery': {'kind': 'idea', 'title': 'Private suggestion'}}))
+        self.assertIn('GitHub write failed', self.sent[-1])
+        self.assertNotIn('Private suggestion', self.sent[-1])
+        gh = FakeGitHub()
+        self.run_triage(gh, ScriptedJudge({}))
+        self.assertEqual([w[0] for w in gh.writes if w[0] == 'create'], ['create'])
+        self.assertNotIn('agent:fix', str(gh.writes))
+
     def test_x_reads_a_fixed_query_and_counts_distinct_posters(self):
         seen = {}
 

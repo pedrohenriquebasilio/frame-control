@@ -100,8 +100,8 @@ def public_docs(root):
 def load_corpus(root):
     chunks = []
     for p in public_docs(root):
-        rel = str(p.relative_to(root))
-        text = p.read_text(errors='replace')
+        rel = p.relative_to(root).as_posix()
+        text = p.read_text(encoding='utf-8', errors='replace')
         if p.suffix == '.html':
             text = '# Support matrix\n' + strip_html(text)
         chunks += chunk_markdown(rel, text)
@@ -307,7 +307,7 @@ def snowflake(value, name):
     """A Discord id from the config: a positive integer (or digit string), nothing else."""
     if isinstance(value, bool):
         raise ConfigError(f'{name} must be a Discord id')
-    if isinstance(value, str) and value.isdigit():
+    if isinstance(value, str) and re.fullmatch(r'[1-9][0-9]{15,19}', value):
         value = int(value)
     if not isinstance(value, int) or not 10 ** 15 <= value < 2 ** 64:
         raise ConfigError(f'{name} must be a Discord id')
@@ -321,7 +321,7 @@ def validate_ids(cfg):
     out = dict(cfg)
     for key in ('application_id', 'guild_id', 'owner_user_id'):
         out[key] = snowflake(cfg.get(key), key)
-    if cfg.get('maintainer_ids'):
+    if 'maintainer_ids' in cfg:
         raise ConfigError('maintainer_ids is not supported: only owner_user_id is privileged')
     return out
 
@@ -331,9 +331,9 @@ def owner_allowed(cfg, guild_id, user_id, application_id, verified):
     an owner not verified at startup, and nothing but the exact user id counts (not the
     server owner, roles, permissions or names)."""
     try:
-        return (verified is True and guild_id is not None and application_id is not None
-                and int(guild_id) == cfg['guild_id'] and int(application_id) == cfg['application_id']
-                and int(user_id) == cfg['owner_user_id'])
+        return (verified is True and snowflake(guild_id, 'guild_id') == cfg['guild_id']
+                and snowflake(application_id, 'application_id') == cfg['application_id']
+                and snowflake(user_id, 'owner_user_id') == cfg['owner_user_id'])
     except (KeyError, TypeError, ValueError):
         return False
 
@@ -379,7 +379,7 @@ class Store:
             salt_file.chmod(0o600)
         self.salt = salt_file.read_text().strip()
 
-    def add_names(self, *names, vocab=frozenset()):
+    def _add_names(self, names, vocab):
         """Display and user names, so the privacy guard can block them from public issues.
 
         Triage blocks these words in every issue it writes, so a name made only of ordinary
@@ -390,10 +390,9 @@ class Store:
         for n in names:
             n = (n or '').strip()
             words = tokens(n)
-            if len(n) >= 4 and words and not all(w in vocab or w in STOP for w in words):
+            if len(n) >= 4 and (not n.isascii() or any(w not in vocab and w not in STOP for w in words)):
                 keep.append((n,))
-        with self.lock, self.db:
-            self.db.executemany('INSERT OR IGNORE INTO names VALUES (?)', keep)
+        self.db.executemany('INSERT OR IGNORE INTO names VALUES (?)', keep)
 
     def add_report(self, kind, title, text, reporter_id, filed_by_id, names=(), vocab=frozenset()):
         if kind not in ('bug', 'idea', 'question'):
@@ -405,17 +404,17 @@ class Store:
         reporter = reporter_key(reporter_id, self.salt)
         norm = ' '.join(tokens(title + ' ' + text))
         dedupe = 'discord-bot:' + hashlib.sha256(f'{reporter}:{norm}'.encode()).hexdigest()[:16]
-        with self.lock:
+        # Never expose a report before its names are available to the privacy guard.
+        with self.lock, self.db:
+            self._add_names(names, vocab)
             existing = self.db.execute('SELECT id FROM reports WHERE dedupe_key=?', (dedupe,)).fetchone()
             if existing:
                 return existing['id'], False
             rid = 'r-' + hashlib.sha256(f'{time.time_ns()}:{reporter}'.encode()).hexdigest()[:10]
-            with self.db:
-                self.db.execute('INSERT INTO reports VALUES (?,?,?,?,?,?,?,?,?,?)', (
-                    rid, time.time(), kind, title, text, cases.extract_version(f'{title}\n{text}'),
-                    cases.extract_platform(f'{title}\n{text}'), reporter, reporter_key(filed_by_id, self.salt),
-                    dedupe))
-            self.add_names(*names, vocab=vocab)
+            self.db.execute('INSERT INTO reports VALUES (?,?,?,?,?,?,?,?,?,?)', (
+                rid, time.time(), kind, title, text, cases.extract_version(f'{title}\n{text}'),
+                cases.extract_platform(f'{title}\n{text}'), reporter, reporter_key(filed_by_id, self.salt),
+                dedupe))
         return rid, True
 
     def release_posted(self, tag):

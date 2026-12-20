@@ -11,7 +11,9 @@ import stat
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'automation'))
@@ -23,13 +25,22 @@ finally:
 
 class Corpus(unittest.TestCase):
     def test_private_pipeline_docs_stay_out(self):
-        rels = {str(p.relative_to(ROOT)) for p in core.public_docs(ROOT)}
+        rels = {p.relative_to(ROOT).as_posix() for p in core.public_docs(ROOT)}
         self.assertIn('README.md', rels)
         self.assertIn('docs/connection-faq.md', rels)
         for private in ('docs/intake-triage.md', 'docs/bug-intake.md', 'docs/pr-shepherd.md', 'docs/discord-bot.md',
                         'docs/releasing.md'):
             self.assertNotIn(private, rels)
         self.assertFalse(any(r.startswith(('docs/ops/', 'docs/evidence/')) for r in rels))
+
+    def test_windows_docs_have_github_paths(self):
+        doc = Mock(suffix='.md')
+        doc.relative_to.return_value = PureWindowsPath('docs', 'connection-faq.md')
+        doc.read_text.return_value = '# Connections\nUse a data cable and follow the connection guide.'
+        with patch.object(core, 'public_docs', return_value=[doc]):
+            passage, = core.load_corpus(ROOT)
+        self.assertEqual(passage['path'], 'docs/connection-faq.md')
+        self.assertEqual(passage['url'], core.BLOB + passage['path'])
 
     def test_chunks_link_to_heading_anchors(self):
         chunks = core.chunk_markdown('docs/x.md', '# Guide\nintro text that is long enough to keep around.\n'
@@ -186,6 +197,12 @@ class Outbox(unittest.TestCase):
     def test_daily_model_cap(self):
         self.assertEqual([self.store.take_model_call(2) for _ in range(3)], [True, True, False])
 
+    def test_name_guard_and_report_commit_together(self):
+        self.store.db.execute("CREATE TRIGGER fail BEFORE INSERT ON names BEGIN SELECT RAISE(ABORT,'full'); END")
+        with self.assertRaises(core.sqlite3.IntegrityError):
+            self.store.add_report('idea', 'New button', 'add a button', 7, 7, names=['zephyrcat'])
+        self.assertEqual(self.store.stats()['reports'], 0)
+
 
 class Releases(unittest.TestCase):
     def test_first_run_seeds_history_then_posts_only_new_published(self):
@@ -265,6 +282,8 @@ class OwnerPolicy(unittest.TestCase):
             (GUILD, None, APP, True),
             (GUILD, OWNER, None, True),
             (GUILD, OWNER, APP, 1),           # truthy is not verified
+            (GUILD, f'+{OWNER}', APP, True),
+            (GUILD, f' {OWNER}', APP, True),
         ]
         for args in refused:
             self.assertFalse(core.owner_allowed(CFG, *args), args)
@@ -410,6 +429,16 @@ class GlueOwnerGate(unittest.TestCase):
         self.assertEqual(self.pm, [])
         self.assertEqual(self.bot.store.stats()['reports'], 0)
 
+    def test_public_report_rechecks_channel_and_application_on_submit(self):
+        self.bot.file_report = AsyncMock()
+        for app, name in ((APP, 'releases'), (APP + 1, 'bot-test')):
+            inter = FakeInter(user=OWNER + 1, app=app)
+            inter.guild = SimpleNamespace(id=GUILD)
+            inter.channel = Mock(spec=discord.TextChannel)
+            inter.channel.name = name
+            asyncio.run(glue.ReportModal(self.bot, 'idea').on_submit(inter))
+            self.bot.file_report.assert_not_awaited()
+
     def startup(self, app_id, guild_ok=True, owner_ok=True):
         synced = []
 
@@ -419,7 +448,7 @@ class GlueOwnerGate(unittest.TestCase):
         async def fetch_member(uid):
             if not owner_ok:
                 raise discord.NotFound(type('R', (), {'status': 404, 'reason': 'x'})(), 'unknown member')
-            return type('M', (), {'id': uid})()
+            return type('M', (), {'id': uid, 'bot': False})()
 
         async def fetch_guild(gid):
             if not guild_ok:
@@ -449,6 +478,9 @@ class GlueOwnerGate(unittest.TestCase):
         self.assertFalse(self.bot.owner_verified, 'owner not in the guild: privileged paths stay closed')
         self.assertEqual(self.startup(APP), [GUILD])
         self.assertTrue(self.bot.owner_verified)
+        with self.assertRaises(glue.StartupRefused):
+            self.startup(APP + 1)
+        self.assertFalse(self.bot.owner_verified)
 
     def test_owner_improvement_reaches_the_pm_with_the_issue_step(self):
         self.bot.owner_verified = True

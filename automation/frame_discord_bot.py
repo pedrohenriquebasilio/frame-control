@@ -114,6 +114,7 @@ class Bot(discord.Client):
         """Before any command sync: the token must be the configured application and the bot must
         be in the configured guild. The owner must be a member of that guild, or every privileged
         path stays closed."""
+        self.owner_verified = False
         app = await self.application_info()
         if app.id != self.cfg['application_id'] or self.application_id != self.cfg['application_id']:
             raise StartupRefused('token is not for the configured application_id')
@@ -125,7 +126,7 @@ class Bot(discord.Client):
             raise StartupRefused('guild id mismatch')
         try:
             member = await guild.fetch_member(self.cfg['owner_user_id'])
-            self.owner_verified = member.id == self.cfg['owner_user_id']
+            self.owner_verified = member.id == self.cfg['owner_user_id'] and not member.bot
         except discord.HTTPException:
             self.owner_verified = False
         log.info('identity checked: app and guild match; owner %s',
@@ -160,7 +161,8 @@ class Bot(discord.Client):
     def channel_ok(self, inter):
         """Allowed channels by name; a thread counts only through its parent, because any
         member can name a thread."""
-        if inter.guild is None or inter.guild.id != int(self.cfg['guild_id']):
+        if (inter.application_id != self.cfg['application_id'] or inter.guild is None
+                or inter.guild.id != self.cfg['guild_id']):
             return False
         ch = inter.channel
         if isinstance(ch, discord.Thread):
@@ -253,6 +255,8 @@ class ReportModal(discord.ui.Modal):
     async def on_submit(self, inter):
         if self.owner_only and not self.bot.is_owner(inter):
             return await self.bot.refuse_owner(inter)
+        if not self.owner_only and not self.bot.channel_ok(inter):
+            return await self.bot.refuse_channel(inter)
         reporter = self.reporter or inter.user
         names = {getattr(reporter, a, '') for a in ('name', 'global_name', 'display_name', 'nick')}
         await self.bot.file_report(inter, self.kind, self.short.value, self.body.value, reporter, names)

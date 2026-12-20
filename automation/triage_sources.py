@@ -192,6 +192,7 @@ def collect_discord(path=DISCORD_DB):
     reply drafts already reach the PM, so triage adds no Discord reply drafts."""
     db = _ro(path)
     try:
+        db.execute('BEGIN')  # read names and submissions from the same snapshot
         names = [r['name'] for r in db.execute('SELECT name FROM names')]
         out, ideas = [], {}
         for it in db.execute('SELECT * FROM items WHERE kind IS NOT NULL ORDER BY first_sort'):
@@ -235,6 +236,7 @@ def collect_discord_bot(path=DISCORD_BOT_DB):
     """
     db = _ro(path)
     try:
+        db.execute('BEGIN')
         names = [r['name'] for r in db.execute('SELECT name FROM names')]
         out = [{'source': 'discord-bot', 'source_id': r['id'], 'privacy': 'private', 'kind': r['kind'],
                 'title': r['title'], 'text': _cut(f"{r['title']}\n{r['text']}"),

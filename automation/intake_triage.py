@@ -598,7 +598,9 @@ class Triage:
                 if not self.store.done(c['id'], 'write-failed', target, c['triaged_hash']):
                     # Recorded as told only once a message carrying it is delivered (see run_once).
                     self.failures.append((c['id'], target, str(e)[:300], c['triaged_hash']))
-                    self.notes.append(f"- `{c['id']}` GitHub write failed, retried every run: {e}")
+                    # GitHub errors can echo member-controlled text from the rejected issue.
+                    detail = '' if c['source'] in cases.DISCORD_SOURCES else f': {e}'
+                    self.notes.append(f"- `{c['id']}` GitHub write failed, retried every run{detail}")
         return done
 
     def write(self, p, existing, done, dry_run):
@@ -606,6 +608,9 @@ class Triage:
         if p['kind'] == 'create':
             title, body = self.issue_title(c), issue_body(c, self.index, self.store)
             problems = self.guard(c, f'{title}\n{body}')
+            # A private summary must never come back through the public form's fix lane.
+            if src.is_feedback_form({'body': body}):
+                problems.append('reserved website feedback marker')
             if problems:
                 if not dry_run:
                     self.store.update(c['id'], status='held', approved=0,
@@ -613,7 +618,7 @@ class Triage:
                 self.notes.append(f"- `{c['id']}` held by the privacy guard ({', '.join(problems)})")
                 return
             if dry_run:
-                done.append(f"would open [{','.join(p['labels'])}] {title}")
+                done.append(f"would open [{','.join(p['labels'])}] {self.pm_title(c)}")
                 return
             self.ensure_labels(p['labels'], existing)
             number = self.github.find_case_issue(c['id']) or self.github.create_issue(title, body, p['labels'])
