@@ -21,11 +21,23 @@
   };
   let session, token, timer, revision = 0;
 
+  // A modal phone screen makes controls outside the dialog inert, even
+  // when they have a higher z-index. Keep one set of controls and handlers.
+  const phonePanel = byId('phonePanel'), home = panel.nextElementSibling;
+  function placeControls() {
+    const inDialog = phonePanel.open && panel.classList.contains('inCall');
+    if (inDialog && panel.parentNode !== phonePanel) phonePanel.append(panel);
+    if (!inDialog && panel.parentNode === phonePanel) home.before(panel);
+  }
+  new MutationObserver(placeControls).observe(phonePanel, {attributes:true, attributeFilter:['open']});
+
   function show(result) {
     const state = result.state;
     session = result.session;
     token = result.token;
     panel.classList.toggle('ringing', state === 'incoming');
+    panel.classList.toggle('inCall', ['incoming', 'requested', 'active'].includes(state));
+    placeControls();
     const label = state === 'active' ? 'In call · ' + audio[result.audio] : result.message || labels[state];
     if (status.textContent !== label) status.textContent = label;
     buttons.enable.hidden = !!session;

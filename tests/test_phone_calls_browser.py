@@ -50,11 +50,18 @@ class CallPanel(unittest.TestCase):
             await wait(1600);
             check(!actions.length && !visible('Answer'), 'started without opt-in');
             await click('Enable');
+            const phonePanel = byId('phonePanel');
+            phonePanel.showModal();
             nextState = 'incoming';
             window.scrollTo(0, document.body.scrollHeight);
             await wait(1600);
             check(visible('Decline') && !visible('Hangup') && byId('callStatus').textContent === 'Incoming call'
               && getComputedStyle(byId('calls')).position === 'fixed', 'incoming indicator');
+            const reachable = id => {
+              const b = byId(id).getBoundingClientRect();
+              return document.elementFromPoint(b.x+b.width/2, b.y+b.height/2) === byId(id);
+            };
+            check(reachable('callAnswer') && reachable('callDecline'), 'phone screen obscures incoming call');
             await click('Decline');
             await wait(650);
             nextState = 'active';
@@ -65,6 +72,10 @@ class CallPanel(unittest.TestCase):
             await click('Audio');
             await wait(650);
             check(!visible('Audio') && byId('callStatus').textContent.includes('speakers connected'), 'audio status');
+            check(reachable('callHangup'), 'phone screen obscures hangup');
+            phonePanel.close();
+            await wait(5);
+            check(!phonePanel.contains(byId('calls')), 'call controls left inside closed dialog');
             nextState = 'ready';
             await click('Hangup');
             await wait(650);
