@@ -13,6 +13,13 @@ of screens, and it can't start a session with the Frame. The only route around
 that is a one-time root change to the Frame's networking, which Frame Control
 doesn't make today.
 
+There is now an **experimental companion route** (see
+[Experimental companion receiver](#experimental-companion-receiver)). A
+separate Linux machine with a dedicated Wi-Fi radio does the Wi-Fi Direct and
+Miracast work. The cast then shows in the Frame's existing panel viewer.
+Only simulated senders have been tested. No phone or Windows PC has cast to
+it yet.
+
 ## What works on the Frame
 
 | Piece | Status | Evidence |
@@ -89,6 +96,110 @@ doesn't change the verdict.
 For the user who asked: at home, **PC in the headset** already puts a Windows
 desktop in a panel. For the phone, scrcpy is the next route that works
 without changing the Frame's networking.
+
+## Experimental companion receiver
+
+This route keeps the Frame's own networking untouched. A Linux machine near
+you (a laptop, a small board) acts as the receiver, and Frame Control shows
+the cast as a panel in the headset. It's an opt-in command: the app never
+starts it, and the whole thing stops with Ctrl-C. Tracked in
+[issue #1021](https://github.com/saphid/frame-control/issues/1021).
+
+### What it has
+
+| Piece | File | What it does |
+|---|---|---|
+| Discovery and approval | `ui/frame_miracast_p2p.py` | Drives a `wpa_supplicant` on a *dedicated* radio over its control socket. Advertises the radio as a Miracast primary sink. Asks you on the controlling terminal (sender names shown with control characters removed) before accepting any sender, unless you named its P2P address with `--allow`. Joins as a group client, or joins the sender's group when it sends an invitation (the Samsung DeX pattern). Gets an address with busybox `udhcpc`, then writes the sender's RTSP address to a handoff file that only you can read |
+| Session | `ui/frame_wfd.py` | Pure-Python sink: RTSP M1–M7, M16 keep-alive, IDR request, teardown, RTP/MPEG-TS to H.264 access units, UIBC pointer and scroll |
+| Receiver | `ui/frame_miracast_agent.py` | Connects out to the sender, takes RTP only from that sender's address, and serves the existing viewer protocol on 127.0.0.1 behind Frame Control's token and one-use tickets |
+| Panel | `ui/frame_miracastview.py` | Reuses Mac in the headset's SSH tunnel, panel launcher and `ui/mac-view.html` |
+
+### Why it's written here, not borrowed
+
+The Miracast session layer is small, and the Wi-Fi Alliance's revision table
+lists only editorial changes since v2.0 (2017). Version 1.1 (2014) added HDCP
+2.2, and 2.0 (2017) added Release 2. Wi-Fi Direct itself is left to
+`wpa_supplicant`, which ships on almost every Linux system. The receiver
+libraries we compared (checked 2026-12-20):
+
+| Option | Role | Activity | Why not |
+|---|---|---|---|
+| MiracleCast | Sink and source, C, LGPL | Last push 2026-03-10, 99 open issues | Replaces the radio's whole supplicant setup with its own daemons and DHCP, as root. Samsung's invitation needs an out-of-tree patch. Its player is its own, so the video would still have to be rerouted to the Frame |
+| lazycast | Sink, Raspberry Pi | Last push 2025-04-14 | Tied to the Pi's video player |
+| GNOME Network Displays | Source only | Active | Sends, doesn't receive |
+| fluxcast | Source only | Active | Sends, doesn't receive |
+
+### Set it up (dedicated radio only)
+
+Use a Wi-Fi radio that nothing else uses, such as a USB adapter whose
+`iw list` shows `P2P-client` and `P2P-GO`. The helper refuses a radio that
+is connected to a network or already has a Wi-Fi Direct group. Don't point
+it at your main Wi-Fi.
+
+Two steps need root, and both act on that radio only. Step 1 starts its own
+`wpa_supplicant`. Step 2 gives the Wi-Fi Direct group interface an address.
+
+1. Start a separate `wpa_supplicant` on that radio, with a control directory
+   of its own. The config sets the display device type and push-button
+   pairing. The helper doesn't set these two over the control socket,
+   because `wpa_supplicant` can't read them back for restoring:
+
+   ```sh
+   cat > /tmp/frame-p2p.conf <<'EOF'
+   ctrl_interface=DIR=/run/frame-p2p
+   update_config=0
+   device_name=Frame
+   device_type=7-0050F204-1
+   config_methods=virtual_push_button
+   EOF
+   sudo wpa_supplicant -B -Dnl80211 -i wlan1 -c /tmp/frame-p2p.conf
+   ```
+
+2. Run the approval helper:
+
+   ```sh
+   sudo python3 ui/frame_miracast_p2p.py --ctrl /run/frame-p2p/p2p-dev-wlan1 \
+     --name "Frame" --handoff /run/user/$(id -u)/frame-miracast.json
+   ```
+
+3. In another terminal, as yourself, show casts in the headset:
+
+   ```sh
+   python3 ui/frame_miracastview.py --experimental --frame frame \
+     --source-file /run/user/$(id -u)/frame-miracast.json
+   ```
+
+4. On the phone or PC, pick **Frame** in the cast list, then answer `y` in the
+   helper's terminal.
+
+To undo, press Ctrl-C in both terminals, then stop only that radio's
+`wpa_supplicant` through its own control directory:
+
+```sh
+sudo wpa_cli -p /run/frame-p2p -i wlan1 terminate
+```
+
+On exit the helper stops advertising. It removes only the groups it started
+and restores the settings it changed, even when setup failed part way.
+
+### Tested so far
+
+| Check | Result | Evidence |
+|---|---|---|
+| Real Frame shows a cast as its own panel | **Verified 2026-12-20**, Frame build `20261103.6153824`. A simulated sender on lxso2 sent ffmpeg's 1080p30 H.264 over RTP/MPEG-TS. The panel opened 2.3 s after **Show**, and the headset's viewer reported 612 frames decoded in 20 s. Afterwards no viewer process was left. The headset was in standby, so the screenshot was blank and isn't used as evidence | [companion evidence](evidence/miracast-companion-2026-12-20.md) |
+| Discovery, approval, refusal and cleanup with real `wpa_supplicant` 2.10 on two simulated radios (`mac80211_hwsim`) in a throwaway VM | See the evidence file for which scenarios passed | [companion evidence](evidence/miracast-companion-2026-12-20.md) |
+| Real radio control and cleanup (spare Intel radio on lxso2, dedicated `wpa_supplicant` 2.10, helper without root) | **Verified 2026-12-20**: advertising set, `P2P_LISTEN` accepted, every saved value restored and the WFD IE cleared. No phone or PC took part | [companion evidence](evidence/miracast-companion-2026-12-20.md#physical-radio-control-and-cleanup-no-over-the-air-sender) |
+| Protocol, demuxer, UIBC, approval policy and the control-socket boundary | 43 unit, loopback and pseudo-terminal tests, `tests/test_miracast.py` | — |
+
+### Limits
+
+- **No real sender yet.** No phone, Samsung DeX or Windows **Connect** has cast to it. DeX and Win+K are **not** claimed.
+- **Push-button pairing only.** PIN requests are ignored, and some Windows PCs ask for a PIN. Anyone nearby can try to connect, but nothing is accepted without your `y` or `--allow`. A P2P address can be spoofed, so `--allow` trusts any device that claims that address.
+- **Group client only.** If the sender makes the receiver the group owner, the helper drops the group, because that would need a DHCP server.
+- **No audio.** LPCM is advertised, as the spec requires, and then dropped.
+- **Input:** left click, drag and scroll go back over UIBC when the sender offers it. Keys aren't sent. How phones interpret UIBC scroll units is untested.
+- **No HDCP.** Protected video stays black.
+- **Latency:** each frame is handed on when the next one starts, which adds one frame.
 
 ## What would change the verdict
 
