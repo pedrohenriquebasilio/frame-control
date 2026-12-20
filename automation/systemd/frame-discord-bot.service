@@ -5,12 +5,11 @@ After=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%h/services/frame-discord-bot
-# Fast-forward the checkout on every start; a failed pull keeps the current code.
-ExecStartPre=-/usr/bin/git -C %h/services/frame-discord-bot pull --ff-only --quiet
+# Only run the revision installed by the operator.
 ExecStart=%h/services/frame-discord-bot/.venv/bin/python3 automation/frame_discord_bot.py
 Restart=always
 RestartSec=30
-# Restart daily so docs, the compat summary and code changes are picked up.
+# Restart daily to refresh the compatibility summary.
 RuntimeMaxSec=1d
 UMask=0077
 NoNewPrivileges=true

@@ -438,9 +438,9 @@ class Store:
                                    "ORDER BY posted DESC LIMIT 1", (SEEDED,)).fetchone()
         return {'model_calls': calls, 'reports': reports, 'last_release': last[0] if last else None}
 
-    def log_owner_request(self, kind, title, sent):
+    def log_owner_request(self, kind, title, sent, rid=None):
         """Audit trail of owner handoffs and improvement requests (title only)."""
-        rid = 'o-' + hashlib.sha256(f'{time.time_ns()}:{title}'.encode()).hexdigest()[:10]
+        rid = rid or owner_request_id(title)
         with self.lock, self.db:
             self.db.execute('INSERT INTO owner_requests VALUES (?,?,?,?,?)',
                             (rid, time.time(), kind, title[:REPORT_TITLE_MAX], int(bool(sent))))
@@ -510,15 +510,19 @@ def release_message(rel, limit=1700):
 
 
 # ------------------------------------------------------------------ handoff
+def owner_request_id(title):
+    return 'o-' + hashlib.sha256(f'{time.time_ns()}:{title}'.encode()).hexdigest()[:10]
+
+
 def search_issues(text, fetch=fetch_json, k=5):
-    """Public, unauthenticated issue search (open and closed) for an owner request."""
-    words = sorted(set(tokens(text)), key=lambda w: (-len(w), w))[:6]
-    if not words:
+    """Rank recent issues locally. Never send owner request text to GitHub search."""
+    if not tokens(text):
         return []
-    q = urllib.parse.quote(f'repo:{cases.REPO} is:issue ' + ' '.join(words), safe='')
-    items = fetch(f'https://api.github.com/search/issues?q={q}&per_page={k}').get('items') or []
-    return [{'number': i['number'], 'title': i['title'], 'state': i.get('state', ''), 'url': i['html_url']}
-            for i in items[:k]]
+    q = urllib.parse.quote(f'repo:{cases.REPO} is:issue', safe='')
+    items = fetch(f'https://api.github.com/search/issues?q={q}&sort=updated&per_page=100').get('items') or []
+    docs = [{'number': i['number'], 'title': i['title'], 'state': i['state'], 'url': i['html_url'],
+             'text': (i.get('body') or '')[:1500]} for i in items]
+    return Index(docs).search(text, k=k)
 
 
 def _unfence(text):
@@ -545,7 +549,8 @@ def improvement_message(title, details, related, rid):
     ]
     if related:
         lines.append('Possibly related issues (public search, may be incomplete):')
-        lines += [f"- #{i['number']} [{i['state']}] {i['title'][:100]} {i['url']}" for i in related]
+        # Issue titles can be arbitrary member text. Only pass issue references into the PM prompt.
+        lines += [f"- #{int(i['number'])} [{i['state']}]" for i in related]
     else:
         lines.append('Issue lookup found nothing (or GitHub search was unavailable); search again before filing.')
     return '\n'.join(lines)

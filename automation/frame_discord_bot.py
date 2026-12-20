@@ -48,10 +48,12 @@ DEFAULTS = {
 }
 
 
-def load_config(path=CONFIG_FILE):
+def load_config(path=CONFIG_FILE, *, offline=False):
     cfg = dict(DEFAULTS)
     if Path(path).exists():
         cfg.update(json.loads(Path(path).read_text()))
+    if offline:
+        return cfg
     if not cfg['pm_thread']:
         cfg['pm_thread'] = intake_triage.load_config().get('pm_thread', '')
     try:
@@ -84,7 +86,7 @@ class StartupRefused(RuntimeError):
 
 class Bot(discord.Client):
     def __init__(self, cfg):
-        super().__init__(intents=discord.Intents.default())   # guilds etc.; no message content
+        super().__init__(intents=discord.Intents(guilds=True))
         self.cfg = cfg
         self.tree = app_commands.CommandTree(self)
         self.guild_obj = discord.Object(id=int(cfg['guild_id']))
@@ -296,10 +298,10 @@ class ImproveModal(discord.ui.Modal, title='Suggest a bot improvement'):   # own
         except Exception as e:  # noqa: BLE001 - the PM searches again anyway
             log.warning('issue search failed: %s', type(e).__name__)
             related = []
-        rid = 'o-pending'
+        rid = core.owner_request_id(self.short.value)
         text = core.improvement_message(self.short.value, self.details.value, related, rid)
         sent = await self.bot.send_pm(text)
-        rid = await asyncio.to_thread(self.bot.store.log_owner_request, 'improve', self.short.value, sent)
+        await asyncio.to_thread(self.bot.store.log_owner_request, 'improve', self.short.value, sent, rid)
         lines = [f'Sent to the PM for review ({rid}). It files or updates a GitHub issue before any work.'
                  if sent else f'Could not reach the PM thread ({rid}); nothing was sent.']
         if related:
@@ -394,7 +396,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format='%(levelname)s %(name)s: %(message)s')
     logging.getLogger('discord').setLevel(logging.WARNING)
-    cfg = load_config()
+    cfg = load_config(offline=bool(args.ask))
     if args.ask:
         chunks = core.load_corpus(cfg['repo_dir']) + core.compat_summary()
         judge = None if args.no_model else intake_triage.Judge(cfg['model'], cfg['effort'], cfg['model_url'],

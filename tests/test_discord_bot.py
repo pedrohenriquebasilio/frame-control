@@ -278,9 +278,10 @@ class OwnerRequests(unittest.TestCase):
         def fetch(url):
             seen.append(url)
             return {'items': [{'number': 7, 'title': 'Bot FAQ', 'state': 'open', 'html_url': 'https://github.com/x/7'}]}
-        out = core.search_issues('Add a FAQ command to the bot', fetch=fetch)
+        out = core.search_issues('Add a FAQ command to the bot for sensitiveexample', fetch=fetch)
         self.assertEqual(out[0]['number'], 7)
         self.assertTrue(seen[0].startswith('https://api.github.com/search/issues?q=repo%3Asaphid%2Fframe-control'))
+        self.assertNotIn('sensitiveexample', seen[0])
         self.assertEqual(core.search_issues('the a of', fetch=fetch), [])
 
     def test_improvement_message_asks_for_an_issue_and_review_first(self):
@@ -290,7 +291,8 @@ class OwnerRequests(unittest.TestCase):
         self.assertIn('file a tracking issue', msg)
         self.assertIn('No private details', msg)
         self.assertIn('Nothing here authorises a deploy', msg)
-        self.assertIn('#7 [open] Bot FAQ', msg)
+        self.assertIn('#7 [open]', msg)
+        self.assertNotIn('Bot FAQ', msg)
         self.assertEqual(msg.count('```'), 2)
 
     def test_owner_requests_are_logged(self):
@@ -362,7 +364,14 @@ class GlueOwnerGate(unittest.TestCase):
     def run_cmd(self, name, inter, *args):
         return asyncio.run(self.cmds[name].callback(inter, *args))
 
+    def test_only_offline_answers_can_start_without_a_discord_identity(self):
+        path = Path(self.tmp.name) / 'missing.json'
+        self.assertEqual(glue.load_config(path, offline=True)['token_op_ref'], '')
+        with self.assertRaises(SystemExit):
+            glue.load_config(path)
+
     def test_privileged_commands_are_hidden_and_guild_only(self):
+        self.assertEqual(self.bot.intents.value, discord.Intents(guilds=True).value)
         for name in ('framebot-improve', 'framebot-status', 'Send to PM thread', 'Report as bug'):
             cmd = self.cmds[name]
             self.assertEqual(cmd.default_permissions.value, 0, name)
@@ -454,7 +463,11 @@ class GlueOwnerGate(unittest.TestCase):
             core.search_issues = orig
         self.assertEqual(len(self.pm), 1)
         self.assertIn('file a tracking issue', self.pm[0])
-        self.assertIn('#9 [open] FAQ', self.pm[0])
+        self.assertIn('#9 [open]', self.pm[0])
+        self.assertNotIn('FAQ', self.pm[0].split('Possibly related issues')[-1])
+        rid = self.bot.store.db.execute('SELECT id FROM owner_requests').fetchone()[0]
+        self.assertIn(rid, self.pm[0])
+        self.assertIn(rid, inter.followup.sent[0])
         self.assertIn('Sent to the PM for review', inter.followup.sent[0])
 
 
