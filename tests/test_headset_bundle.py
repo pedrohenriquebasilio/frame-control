@@ -49,6 +49,7 @@ LOCAL = {
 }
 PANEL = LOCAL | {
     'ui/frame_headset.py', 'ui/frame_headset_runtime.py', 'ui/headset.html',
+    'ui/frame_phone_screen.py', 'ui/frame_phone_adb.py', 'ui/frame_scrcpy.py', 'ui/phone-screen.js',
     'ui/frame_miracast_headset.py', 'ui/frame_miracast_radio.py', 'ui/frame_miracast_agent.py',
     'ui/frame_miracastview.py', 'ui/frame_wfd.py', 'ui/frame_macview.py',
     'ui/frame_pc_agent.py', 'ui/frame_pc_capture.py', 'ui/frame_stream_stats.py',

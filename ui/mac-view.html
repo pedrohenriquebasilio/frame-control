@@ -35,7 +35,8 @@
 const q = new URLSearchParams(location.search);
 // t: a single-use ticket from Frame Control. After the first connection the
 // Mac sends a reconnect key, kept only in memory.
-const src = q.get("src") || "test", ticket = q.get("t") || "", tag = q.get("tag") || "", host = q.get("host") || "";
+const src = q.get("src") || "test", tag = q.get("tag") || "", host = q.get("host") || "";
+const ticket = host === "phone" ? location.hash.slice(1) : q.get("t") || "";
 document.title = host === "miracast" ? "Wireless display" : host === "windows" ? "PC" : "Mac";
 if (host === "miracast") document.getElementById("note").textContent = "Connecting to the sender…";
 let reconnectKey = "";
@@ -275,6 +276,7 @@ async function connect() {
     ws = null;
     clearInterval(pingTimer);
     if (closing) return;
+    if (host === "phone") { ctx.clearRect(0, 0, c.width, c.height); return show("Phone disconnected."); }
     // Refused before ever getting a key: the ticket expired or was revoked,
     // and retrying can't help.
     if (!reconnectKey && ++failedStarts >= 3) {
@@ -446,7 +448,7 @@ addEventListener("keydown", e => onKey(e, true));
 addEventListener("keyup", e => onKey(e, false));
 addEventListener("blur", () => { dropWheelCarry(); send({ t: "release" }); });
 
-show("Connecting to your computer…");
+show(host === "phone" ? "Connecting to your phone…" : "Connecting to your computer…");
 connect();
 </script>
 </body>
