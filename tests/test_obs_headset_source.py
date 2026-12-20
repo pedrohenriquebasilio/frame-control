@@ -1,4 +1,4 @@
-"""The OBS relay must preserve transport packets and keep its output local."""
+"""The OBS relay must preserve transport packets and default to loopback."""
 import importlib.util
 import io
 import json
@@ -205,12 +205,10 @@ class ObsSourceTests(unittest.TestCase):
         proc = mock.Mock()
         proc.stdout = io.BytesIO(bytes(range(188)) * 7)
         proc.poll.return_value = proc.wait.return_value = 0
-        # These are the actual Python Winsock control and subprocess constants.
-        signal_pair = socket.socketpair() if os.name == 'nt' else None
-        with mock.patch.object(obs.socket, 'socketpair', return_value=signal_pair), \
+        socket_factory = mock.MagicMock()
+        with mock.patch.object(obs, 'socket', wraps=socket, socket=socket_factory), \
              mock.patch.object(obs.sys, 'platform', 'win32'), \
              mock.patch.object(obs.subprocess, 'CREATE_NO_WINDOW', 0x08000000, create=True), \
-             mock.patch.object(obs.socket, 'socket') as socket_factory, \
              mock.patch.object(obs.subprocess, 'Popen', return_value=proc) as popen:
             self.assertEqual(obs.main(['--frame', 'test-frame']), 0)
         udp = socket_factory.return_value.__enter__.return_value
@@ -247,7 +245,10 @@ class ObsSourceTests(unittest.TestCase):
         proc.stdout = io.BytesIO(bytes(range(188)) * 7)
         proc.poll.return_value = proc.wait.return_value = 0
         err = io.StringIO()
-        with mock.patch.object(obs.socket, 'socket') as socket_factory, \
+        # Windows socketpair() builds real TCP sockets in the stdlib. Replace
+        # only the relay's socket constructor, leaving that module untouched.
+        socket_factory = mock.MagicMock()
+        with mock.patch.object(obs, 'socket', wraps=socket, socket=socket_factory), \
              mock.patch.object(obs.subprocess, 'Popen', return_value=proc) as popen, \
              mock.patch('sys.stderr', err):
             code = obs.main(argv)
