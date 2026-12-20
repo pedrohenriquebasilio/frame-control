@@ -47,7 +47,13 @@ LOCAL = {
     'ui/vendor/psutil-7.2.2/LICENSE.txt', 'ui/vendor/psutil-7.2.2/README.md',
     WRAPPER,
 }
-PANEL = LOCAL | {'ui/frame_headset.py', 'ui/frame_headset_runtime.py', 'ui/headset.html'}
+PANEL = LOCAL | {
+    'ui/frame_headset.py', 'ui/frame_headset_runtime.py', 'ui/headset.html',
+    'ui/frame_miracast_headset.py', 'ui/frame_miracast_radio.py', 'ui/frame_miracast_agent.py',
+    'ui/frame_miracastview.py', 'ui/frame_wfd.py', 'ui/frame_macview.py',
+    'ui/frame_pc_agent.py', 'ui/frame_pc_capture.py', 'ui/frame_stream_stats.py',
+    'ui/mac-view.html',
+}
 SYNTHETIC_BINARIES = {name for name in PANEL if name.startswith('ui/vendor/') and name.endswith(('.gz', '.whl'))}
 
 

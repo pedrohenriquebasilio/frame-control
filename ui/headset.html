@@ -18,6 +18,11 @@ iframe{display:block;width:100%;height:560px;background:#0d1925;border:1px solid
 #statusScreen .card{min-height:170px}#statusScreen .value{font-size:clamp(40px,6vw,76px)}
 #statusScreen .value.warn{color:#ffd27a}#statusScreen .value.bad{color:#ff9585}
 #statusScreen .meta{font-size:20px;margin-top:22px;color:#b9c9d6}
+#castPassword{font:inherit;background:#0d1925;color:inherit;border:1px solid #8aa7bc;border-radius:10px;padding:14px;width:min(100%,360px)}
+#cast [hidden]{display:none}#cast p{margin:0 0 12px}#castHeading{margin-top:0}
+#cast.playing{position:fixed;inset:0;z-index:12;background:#080e15;display:flex;flex-direction:column;padding:10px;border:0;border-radius:0}
+#cast.playing h2,#cast.playing .intro{display:none}#cast.playing #castStatus{margin:0 auto 0 10px}
+#castViewer{flex:1;min-height:0;height:auto;border:0;margin:8px 0 0}
 @media(max-width:720px){.cards,#statusScreen .cards{grid-template-columns:1fr}body{padding:18px}.game{display:block}.game button{margin-top:12px}}
 </style></head><body>
 <h1>Frame Control</h1><p>Your Frame, from inside SteamVR. Select this panel again from the dashboard after switching away.</p>
@@ -40,6 +45,27 @@ iframe{display:block;width:100%;height:560px;background:#0d1925;border:1px solid
     <div class="card"><span class="label">Frame OS</span><span class="value" id="bigOs">…</span></div>
   </div>
   <p id="bigStatusMessage" class="meta" role="status" aria-live="polite">Read-only status. This view does not diagnose a crash.</p>
+</section>
+<section class="block" id="cast" aria-labelledby="castHeading">
+  <h2 id="castHeading">Wireless display <small>Experimental</small></h2>
+  <p class="intro">Cast a Miracast screen directly to this Frame. Video only. Wi-Fi may briefly slow down.</p>
+  <div class="row">
+    <p id="castStatus" role="status" aria-live="polite"></p>
+    <button id="castEnable">Set up casting</button>
+    <button id="castStop" class="danger" hidden>Stop casting</button>
+  </div>
+  <div id="castSetup" hidden>
+    <p>The Wi-Fi helper needs administrator access for this session. Your password isn’t saved. You approve the device before it connects.</p>
+    <div class="row">
+      <input type="password" id="castPassword" aria-label="Developer Mode password" placeholder="Developer Mode password" autocomplete="off" maxlength="512">
+      <button id="castStart">Start listening</button><button id="castCancel" class="secondary">Cancel</button>
+    </div>
+  </div>
+  <div id="castApproval" hidden>
+    <p>Only accept if you just started casting from this device. Nearby devices can choose any name.</p>
+    <div class="row"><button id="castDecline" class="secondary">Decline</button><button id="castAccept">Accept cast</button></div>
+  </div>
+  <iframe id="castViewer" hidden title="Wireless display" referrerpolicy="no-referrer" sandbox="allow-scripts"></iframe>
 </section>
 <h2>Running games</h2><div class="row"><button id="gamesRefresh" class="secondary">Refresh games</button></div>
 <div id="games" class="stack" style="margin-top:12px">Loading…</div>
@@ -558,7 +584,65 @@ window.addEventListener('message',event=>{if(!activeExtension||event.source!==by
     os:{version:latestStatus?.os?.version||null,build:latestStatus?.os?.build||null},
     battery:{percent:latestStatus?.battery?.percent??null},steamvr:!!latestStatus?.services?.steamvr};
   else return;event.source.postMessage({type:'frame-control:response',id:request.id,value},'*');});
+function wirelessDisplay(){
+  const panel=byId('cast'), viewer=byId('castViewer'), status=byId('castStatus');
+  const setup=byId('castSetup'), password=byId('castPassword'), enable=byId('castEnable');
+  const stop=byId('castStop'), approval=byId('castApproval');
+  const request=body=>api('/api/headset/cast',body);
+  let timer, version=0, pending=null;
+  const messages={
+    off:'', starting:'Authorizing Wi-Fi Direct…',
+    listening:'Choose Steam Frame on your device within two minutes. On a Galaxy, open Smart View or wireless DeX.',
+    connecting:'Pairing with the sender…',connected:'Waiting for video…',stopping:'Restoring Wi-Fi settings…'
+  };
+  function closeSetup(){
+    password.value='';setup.hidden=true;enable.hidden=false;
+  }
+  async function update(action,extra={}){
+    clearTimeout(timer);
+    const current=++version;
+    if(action!=='status'){
+      closeSetup();enable.hidden=approval.hidden=true;stop.hidden=false;
+      status.textContent=action==='start'?messages.starting:action==='accept'?messages.connecting:messages.stopping;
+    }
+    try{
+      const s=await request({action,...extra});
+      if(current!==version)return;
+      const idle=s.state==='off'||s.state==='error', playing=s.state==='playing';
+      pending=s.request;
+      enable.hidden=!idle||!setup.hidden;
+      stop.hidden=idle;
+      approval.hidden=s.state!=='approval';
+      if(!idle){setup.hidden=true;password.value='';}
+      status.textContent=s.state==='approval'?('Allow '+s.name+' ('+s.address+') to cast?'):
+        playing?('Miracast · '+s.mode+(s.input?' · Pointer enabled':' · View only')):
+        s.message||messages[s.state]||'';
+      if(playing&&viewer.hidden){
+        const {url}=await request({action:'view'});
+        if(current!==version)return;
+        viewer.src=url;
+      }
+      viewer.hidden=!playing;
+      if(!playing)viewer.removeAttribute('src');
+      panel.classList.toggle('playing',playing);
+      if(!idle)timer=setTimeout(()=>update('status'),playing?1200:600);
+    }catch(e){
+      if(current!==version)return;
+      status.textContent=e.message;
+      if(action==='start'){stop.hidden=true;enable.hidden=false;}
+      else timer=setTimeout(()=>update('status'),2000);
+    }
+  }
+  enable.onclick=()=>{setup.hidden=false;enable.hidden=true;password.focus();};
+  byId('castCancel').onclick=closeSetup;
+  byId('castStart').onclick=()=>update('start',{password:password.value});
+  stop.onclick=()=>update('stop');
+  byId('castAccept').onclick=()=>update('accept',{request:pending});
+  byId('castDecline').onclick=()=>update('decline',{request:pending});
+  update('status');
+}
 refresh();refreshGames();refreshRecord();refreshExtensions();refreshDecky();
+wirelessDisplay();
 checkDeckyJob();
 setInterval(()=>{if(!document.hidden){if(!statusInFlight)refresh();refreshRecord();}},15000);
 </script></body></html>

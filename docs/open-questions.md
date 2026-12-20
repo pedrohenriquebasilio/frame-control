@@ -173,6 +173,13 @@ no backend in the Frame's device config, and the battery node is a
 on the real Frame confirmed this on 0.5.6 beta; no charge setting was written.
 See [charge-limit.md](charge-limit.md).
 
+## Miracast receiver (2026-12-20)
+
+A physical Frame received 1080p test video from an incoming Linux sender
+using the built-in radio, a temporary privileged helper and an in-memory
+NetworkManager profile. Galaxy Smart View, wireless DeX, Windows Connect
+and worn input still need testing. See [the hardware checks](evidence/miracast-headset-2026-12-20.md).
+
 ## Unconfirmed claims made in these docs
 
 - `/home` and `/etc` persist across Frame OS updates. This is inferred from

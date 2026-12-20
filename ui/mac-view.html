@@ -36,7 +36,8 @@ const q = new URLSearchParams(location.search);
 // t: a single-use ticket from Frame Control. After the first connection the
 // Mac sends a reconnect key, kept only in memory.
 const src = q.get("src") || "test", ticket = q.get("t") || "", tag = q.get("tag") || "", host = q.get("host") || "";
-document.title = host === "windows" ? "PC" : "Mac";
+document.title = host === "miracast" ? "Wireless display" : host === "windows" ? "PC" : "Mac";
+if (host === "miracast") document.getElementById("note").textContent = "Connecting to the sender…";
 let reconnectKey = "";
 const c = document.getElementById("c"), ctx = c.getContext("2d", { alpha: false, desynchronized: true });
 const note = document.getElementById("note");
@@ -313,7 +314,7 @@ function control(m) {
     closing = true;
     if (ws) ws.close();
     show(m.reason ? `Stopped: ${m.reason}.` : "Stopped.");
-    window.close();
+    if (window === window.top) window.close();
   }
 }
 
