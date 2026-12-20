@@ -39,7 +39,9 @@ class Keeper(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         for patch in (mock.patch.object(travel, 'ROOT', Path(tmp.name) / 'travel'),
-                      mock.patch.object(travel, 'boot', return_value='boot-1')):
+                      mock.patch.object(travel, 'boot', return_value='boot-1'),
+                      # CLOCK_BOOTTIME is Linux-only (the headset); CI also runs on macOS.
+                      mock.patch.object(travel, 'clock', return_value=1000.0)):
             patch.start()
             self.addCleanup(patch.stop)
         self.vr, self.started = FakeSteamVR(), []
