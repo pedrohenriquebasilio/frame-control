@@ -276,3 +276,34 @@ test('a public or named receiver cannot spawn a relay', async () => {
   assert.equal(f.children.length, 0);
   assert.equal(f.source.status().state, 'idle');
 });
+
+test('direct SRT sends the passphrase only to stdin, has no shared preview and fails closed', async () => {
+  const f = fixture();
+  const receiver = '192.168.1.30', key = 'ab'.repeat(32);
+  for (const invalid of [undefined, '', key + '\n', key + 'a', '0'.repeat(63), ['a'.repeat(64)]]) {
+    await assert.rejects(f.source.start('frame', 15099, receiver, 'srt', invalid), /SRT/);
+  }
+  await assert.rejects(f.source.start('frame', 15099, '127.0.0.1', 'srt', key), /private IPv4/);
+  await assert.rejects(f.source.start('frame', 15099, receiver, 'udp', key), /transport/);
+  await assert.rejects(f.source.start('frame', 15099, receiver, 'other'), /transport/);
+  assert.equal(f.children.length, 0);
+  await f.source.start('frame', 15099, receiver, 'srt', key);
+  const { child, args, options } = f.children[0];
+  assert.ok(args.includes('--srt'));
+  assert.ok(!args.includes('--preview-stdout'));
+  assert.ok(!JSON.stringify([args, options]).includes(key));
+  assert.deepEqual(child.commands, [key + '\n']);
+  child.stderr.emit('data', Buffer.from('Frame Control OBS stream is ready\n'));
+  assert.equal(f.source.status().state, 'running');
+  assert.equal(f.source.status().transport, 'srt');
+  assert.equal(f.source.openPreview(), null);
+  child.stderr.emit('data', Buffer.from('error ' + key));
+  child.emit('close', 1, null);
+  assert.equal(f.source.status().state, 'failed');
+  assert.match(f.source.status().error, /SRT/);
+  assert.ok(!JSON.stringify(f.states).includes(key));
+  assert.equal(f.children.length, 1);
+  await f.source.start('frame');
+  assert.equal(f.source.status().transport, 'udp');
+  assert.equal(f.source.status().receiver, '127.0.0.1');
+});

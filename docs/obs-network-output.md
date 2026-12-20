@@ -8,16 +8,18 @@ shipped.
 
 | Option | What it is | Licence | Security | Status |
 |---|---|---|---|---|
-| (a) LAN receiver | The existing MPEG-TS relay sends to one private IPv4 address instead of 127.0.0.1 | No new code or dependencies (MIT) | Opt-in; plain UDP, unencrypted, one named receiver; Frame Control opens no listening port | **Shipped** |
+| (a) LAN receiver | The existing MPEG-TS relay sends to one private IPv4 address instead of 127.0.0.1 | No new code or dependencies (MIT) | Opt-in; plain UDP, unencrypted, one named receiver; Frame Control opens no listening port | **Opt-in** |
 | (b) NDI output | Frame Control or the headset publishes an NDI source | Proprietary SDK; conflicts with an MIT/GPL distribution, see below | NDI discovery and streams are unauthenticated by default | **Not feasible now** |
-| (c) Headset sends directly | The Frame's own `ffmpeg` sends SRT straight to OBS | Already on the Frame (`--enable-libsrt`) | AES with a passphrase | **Prototyped, recommended next** |
+| (c) Headset sends directly | The Frame's own `ffmpeg` sends SRT straight to OBS | Already on the Frame (`--enable-libsrt`) | AES with a passphrase | **Default for remote receivers** |
 
-## (a) What shipped: a LAN receiver for the existing source
+## (a) Optional LAN receiver for the UDP relay
 
 **Capture & Live → OBS setup → Send to → Another computer on my network**
 asks for the OBS computer's private IPv4 address (10.x, 172.16–31.x, 192.168.x,
 169.254.x, or a 100.64/10 Tailscale address). Public addresses, hostnames,
-multicast and broadcast addresses are refused. Loopback stays the default.
+and multicast addresses are refused. Use a single host address. The UDP socket
+does not enable broadcast. Loopback stays the default for a fresh install.
+Select **Unencrypted UDP from this computer** to use the relay on a LAN.
 
 Frame Control still only forwards the packets the headset encoded. It does not
 decode or render them unless you also turn on **Live**. OBS on the receiving
@@ -78,28 +80,71 @@ route is an optional, separately installed runtime that is loaded dynamically
 and never bundled. Even then, the free SDK still forces a decode on the
 computer.
 
-## (c) Recommended next: encrypted SRT from the headset
+## (c) Direct encrypted SRT from the headset
 
 The Frame's `ffmpeg` is built with `--enable-libsrt` and lists `srt` as an
-output protocol. On 19 Dec 2026 the headset (SteamOS, aarch64, Wi-Fi
-192.168.1.237) ran the same capture and encode as the OBS helper and sent
+output protocol. On 19 Dec 2026 the headset (SteamOS, aarch64, Wi-Fi) ran the same capture and encode as the OBS helper and sent
 MPEG-TS over SRT, as the caller, with a 32-byte passphrase key, to an FFmpeg
-6.1 listener on a separate Linux x86_64 computer on the LAN (lxso1). The
+6.1 listener on another Linux x86_64 computer on the LAN. The
 computer received H.264 1280×720 and AAC 48 kHz. The headset was idle, so the
 picture was a still standby mirror (140 KB over 8 seconds). With a wrong
 passphrase the connection was refused before any media flowed. Video quality,
 latency, Wi-Fi loss, OBS itself and long runs were **not** tested.
 
-This removes the relaying computer, encrypts the stream and needs a password,
-and OBS's Media Source already accepts `srt://` URLs. Before shipping it:
+### Current implementation
 
-- The app must generate and show a passphrase, and keep it out of logs and
-  process listings where it can. FFmpeg takes it in the URL.
-- Choose who calls whom. If OBS listens and the headset calls, the headset
-  opens no port. But OBS must be running first, and a retry loop is needed.
-- The Live preview in the app currently reads the same stream through SSH.
-  It would need FFmpeg's `tee` output or a second stream.
-- Real tests with OBS on Windows and macOS, a moving picture, and Wi-Fi loss.
+[Set up the OBS listener](obs-headset-source.md#encrypted-srt-from-the-headset)
+before starting the sender. The headset calls that listener. It opens no
+listening port. The desktop manages the session over the existing verified
+SSH route and receives FFmpeg progress. Only the OBS computer receives the
+SRT media. Live, if enabled, uses a separate capture.
+
+The app generates 32 random bytes for the passphrase and copies a listener
+URL only on request. The passphrase travels over stdin to the helper and
+through SSH to Bash on the headset. FFmpeg reads a preset from a private file
+descriptor. The passphrase stays out of sender command arguments,
+environment, saved preferences and status messages. OBS can retain the
+listener URL in its scene configuration and logs. Protect these and the
+clipboard. Both endpoints request 32-byte keys and enforce encryption.
+A failed connection never enables a UDP relay.
+
+An advancing FFmpeg frame count triggers a reply over the SSH pipe.
+On pipe closure or ten seconds without a reply the remote shell terminates
+its encoder. This matters because the SRT output can outlive the control
+connection. Stop and restart manually after reconnecting.
+
+### Synthetic checks on 20 Dec 2026
+
+- The Frame's FFmpeg 8.0.1 generated test video and a tone in place of the
+  mirror and monitor. A second FFmpeg on the same headset decoded three
+  seconds of H.264 and AAC over encrypted loopback SRT. A mismatched
+  passphrase was refused before any frames. No FFmpeg processes remained.
+  A separate connection from the Frame to the Linux host timed out, as did a
+  test UDP datagram. The new helper's cross-machine SRT path remains
+  unverified. The earlier LAN prototype above used a different receiver.
+- In a network-isolated Linux container, OBS 32.2.0 ran under Xvfb with
+  software rendering. The helper used a local Bash stand-in for SSH, the
+  same FFmpeg output settings, and loopback for both transports. The inputs
+  were a generated 440 Hz tone and 30 fps grayscale frames fed through a
+  FIFO. The encoder scaled to 720p. The OBS Media Source used `mpegts`,
+  software decoding and default buffering. For SRT it listened before Start.
+  For UDP it opened about 650 ms after Start.
+- Timings below run from writing a changed frame into the FIFO to detection
+  in a 16×9 OBS Media Source screenshot using the
+  [latency measurement helpers](evidence/obs-latency-2026-12-19/measure.py).
+  Each row is one run with nine randomly spaced transitions. They include
+  encode, transport, OBS buffering and screenshot polling. They exclude
+  headset capture, a physical network, display and streaming-service delay.
+
+| Transport | Transitions seen | Median | Range |
+|---|---:|---:|---:|
+| UDP | 9/9 | 944 ms | 897–1001 ms |
+| Encrypted SRT | 9/9 | 1048 ms | 962–1068 ms |
+
+A separate SRT run saw 9/9 transitions with a 1067 ms median. These short
+runs establish playback with the integrated sender. They do not establish a
+fixed latency difference. Windows, macOS, Wi-Fi loss and packaged app
+interaction remain untested for direct SRT.
 
 ## Test record for (a)
 
@@ -120,8 +165,7 @@ Also checked:
 
 **Not tested:**
 
-- OBS's GUI as the receiver. OBS's Media Source uses the same FFmpeg UDP
-  input, but no OBS window was driven.
+- OBS as a receiver on a separate computer in this LAN check.
 - Any Windows sender or receiver, including the Windows Firewall prompt.
 - A macOS receiver and its firewall.
 - Wi-Fi between the two computers, A/V sync, and runs longer than 20 seconds.

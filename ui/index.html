@@ -262,19 +262,27 @@
         <div>You can turn Live off without interrupting the OBS Media Source.</div>
         <details style="margin-top:8px">
           <summary>OBS setup</summary>
-          <p>Start the source here, then add a Media Source in OBS and clear <strong>Local File</strong>. OBS stays blank until the status above says <strong>Sending</strong>. Use a Media Source, not a Browser Source.</p>
+          <p>Use a Media Source, not a Browser Source. Clear <strong>Local File</strong>. OBS stays blank until the status above says <strong>Sending</strong>.</p>
           <p role="radiogroup" aria-label="Send to">Send to:
             <label><input type="radio" name="obsDest" id="obsDestLocal" value="local" checked> This computer</label>
             <label><input type="radio" name="obsDest" id="obsDestLan" value="lan"> Another computer on my network</label>
           </p>
-          <p id="obsReceiverRow" hidden><label>Receiver IP address <input id="obsReceiver" type="text" inputmode="decimal" placeholder="192.168.1.20" autocomplete="off" spellcheck="false" style="width:140px"></label></p>
+          <p id="obsReceiverRow" hidden>
+            <label>Receiver IP address <input id="obsReceiver" type="text" inputmode="decimal" placeholder="192.168.1.20" autocomplete="off" spellcheck="false" style="width:140px"></label>
+            <label>Transport <select id="obsTransport">
+              <option value="srt">Encrypted SRT from headset</option>
+              <option value="udp">Unencrypted UDP from this computer</option>
+            </select></label>
+          </p>
+          <p id="obsSrtHint" hidden>Copy the private URL and open it in OBS <strong>before</strong> starting here. The URL includes a passphrase. Share it privately and protect OBS logs and scene files. Copy again after reloading Frame Control. Allow inbound UDP from the headset. Live uses a separate stream.</p>
           <p id="obsLanWarning" hidden>The stream is not encrypted or password-protected. Use it only on a home or private network you trust, preferably wired. The receiving computer's firewall must allow OBS to receive UDP on this port. On Wi-Fi, expect occasional picture glitches.</p>
-          <label>UDP port <input id="obsPort" type="number" min="1024" max="65535" step="1" value="15099" style="width:100px"></label>
+          <p id="obsUdpHint">Start the source here, then open it in OBS.</p>
+          <label>Port <input id="obsPort" type="number" required min="1024" max="65535" step="1" value="15099" style="width:100px"></label>
           <p>Input: <input id="obsUrl" readonly value="udp://127.0.0.1:15099" aria-label="OBS input URL" style="width:260px"> <button class="small" id="obsCopyUrl">Copy URL</button> <span id="obsUrlNote" hidden>Enter this in OBS on the receiving computer.</span></p>
           <p>Input Format: <code>mpegts</code> <button class="small" id="obsCopyFormat">Copy format</button></p>
           <p>Use one receiver. If another program uses this port, choose a different port here and in OBS, then restart the source. Sending does not confirm OBS is receiving.</p>
           <p>If OBS stays blank after Start or a restart, hide and show its Media Source, or reopen its properties and click OK. The stream includes output sound and may show your room through passthrough. OBS Virtual Camera carries video only.</p>
-          <p>The headset view reaches OBS about 0.9 seconds late, with its sound in step. To line up a camera, add its <strong>Video Delay (Async)</strong> filter at about 900 ms; give a microphone the same <strong>Sync Offset</strong> in Advanced Audio Properties. Check with a test recording after OBS opens the source.</p>
+          <p>Local UDP took about 0.9 seconds to reach OBS on Linux. To line up a camera, start its <strong>Video Delay (Async)</strong> filter at 900 ms and give a microphone the same <strong>Sync Offset</strong> in Advanced Audio Properties. SRT and other setups can differ. Check with a test recording.</p>
         </details>
       </div>
       <p class="sub"><a href="https://github.com/saphid/frame-control/blob/main/docs/obs-headset-source.md" target="_blank" rel="noopener noreferrer">Set up the headset view and sound in OBS →</a></p>

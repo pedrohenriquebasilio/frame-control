@@ -4,10 +4,12 @@
 By default the MPEG-TS packets go to this computer's loopback, where OBS opens
 udp://127.0.0.1:15099 with input format mpegts. --receiver sends them instead
 to one private-network IPv4 address, such as a streaming PC on the same LAN;
-OBS on that computer opens udp://0.0.0.0:15099. That stream is not encrypted.
+OBS on that computer opens udp://0.0.0.0:15099. UDP is not encrypted.
+With --srt the Frame sends encrypted MPEG-TS straight to an OBS listener.
 This process never binds a listening socket.
 """
 import argparse
+from contextlib import nullcontext
 import ipaddress
 import os
 import queue
@@ -187,7 +189,7 @@ def build_ssh_command(frame, command, ssh_options=(), ssh_port=None):
             *route_args, frame, 'bash', '-lc', shlex.quote(command)]
 
 
-def remote_command(height=720, fps=30, audio=True):
+def remote_command(height=720, fps=30, audio=True, srt_target=None):
     if height not in (720, 1080) or fps not in (30, 60):
         raise ValueError('height must be 720 or 1080; fps must be 30 or 60')
     rate = 3 if height == 720 else 6
@@ -212,10 +214,59 @@ def remote_command(height=720, fps=30, audio=True):
     # current picture without waiting for the next one to start. With the
     # default 0.7 s mux delay, MPEG-TS holds AAC for up to 0.35 s to fill PES
     # packets, and OBS waits for that audio before it shows the picture.
-    return ("export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}; "
-            "test -e /dev/video99 || { echo 'SteamVR mirror /dev/video99 is missing' >&2; exit 3; }; "
-            f'ffmpeg -hide_banner -loglevel warning -nostdin -filter_threads 2 {sound}{video} '
-            f'{maps} {encode} -f mpegts -muxdelay 0 -omit_video_pes_length 0 -flush_packets 1 -')
+    setup = ("export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}; "
+             "test -e /dev/video99 || { echo 'SteamVR mirror /dev/video99 is missing' >&2; exit 3; }; ")
+    ffmpeg = (f'ffmpeg -hide_banner -loglevel warning -nostdin -filter_threads 2 {sound}{video} '
+              f'{maps} {encode} -f mpegts -muxdelay 0 -omit_video_pes_length 0 -flush_packets 1')
+    if srt_target is None:
+        return setup + ffmpeg + ' -'
+    host, port = srt_target
+    url = (f'srt://{validate_receiver(host)}:{port}?mode=caller&pbkeylen=32'
+           '&enforced_encryption=1&pkt_size=1316')
+    # A short Bash here-string gives FFmpeg a preset on a private descriptor.
+    # Never put the key in argv, the environment, progress, or diagnostics.
+    # Unlike a pipe output, direct SRT can outlive SSH. Require acknowledgements
+    # from the helper and stop just this encoder on EOF or a lost connection.
+    return setup + f"""
+set +x
+unset FFREPORT
+IFS= read -r key && [[ $key =~ ^[0-9a-f]{{64}}$ ]] || exit 4
+{ffmpeg} -nostats -progress pipe:1 -fpre /dev/fd/3 {shlex.quote(url)} 3<<<"passphrase=$key" </dev/null 2>/dev/null &
+encoder=$!
+unset key
+trap 'kill -KILL "$encoder" 2>/dev/null || :; wait "$encoder" 2>/dev/null || :' EXIT
+SECONDS=0
+while kill -0 "$encoder" 2>/dev/null; do
+    if IFS= read -r -t 1; then
+        SECONDS=0
+    elif (( $? <= 128 || SECONDS >= {STREAM_STALL} )); then
+        exit 5
+    fi
+done
+trap - EXIT
+wait "$encoder"
+"""
+
+
+def monitor_srt(proc, key, watchdog):
+    """SSH carries only the key, progress and acknowledgements in direct mode."""
+    frames = 0
+    try:
+        proc.stdin.write(key)
+        proc.stdin.flush()
+        for line in proc.stdout:
+            match = re.fullmatch(rb'frame=\s*(\d+)\s*', line)
+            if not match or int(match[1]) <= frames:
+                continue
+            proc.stdin.write(b'\n')
+            proc.stdin.flush()
+            if not frames:
+                print('Frame Control OBS stream is ready', file=sys.stderr, flush=True)
+            frames = int(match[1])
+            watchdog.packet()
+    except BrokenPipeError:
+        pass  # SSH ended. The caller reports its exit or an intentional Stop.
+    return frames
 
 
 def relay(source, destination, on_packet=None, preview=None):
@@ -429,9 +480,11 @@ class SignalStop:
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--frame', default='frame', help='SSH host or alias (default: frame)')
-    parser.add_argument('--port', type=int, default=15099, help='OBS UDP port (default: 15099)')
+    parser.add_argument('--port', type=int, default=15099, help='OBS port (default: 15099)')
     parser.add_argument('--receiver', default='127.0.0.1', metavar='IPV4',
                         help='private IPv4 address of the computer running OBS (default: 127.0.0.1)')
+    parser.add_argument('--srt', action='store_true',
+                        help='direct encrypted SRT to --receiver, read 64 lowercase hex digits and a newline from stdin')
     parser.add_argument('--height', type=int, choices=(720, 1080), default=720)
     parser.add_argument('--fps', type=int, choices=(30, 60), default=30)
     parser.add_argument('--no-audio', action='store_true', help='video only when the Frame audio monitor is unavailable')
@@ -450,21 +503,31 @@ def main(argv=None):
         validate_receiver(args.receiver)
     except ValueError as exc:
         parser.error(str(exc))
-    command = remote_command(args.height, args.fps, not args.no_audio)
+    target = (args.receiver, args.port)
+    if args.srt:
+        if ipaddress.IPv4Address(args.receiver).is_loopback or args.preview_stdout:
+            parser.error('direct SRT requires a LAN receiver and cannot relay a preview')
+        if sys.stdin.isatty():
+            parser.error('pipe the generated SRT passphrase to stdin')
+        key = sys.stdin.buffer.readline(66)
+        if not re.fullmatch(rb'[0-9a-f]{64}\n', key):
+            parser.error('invalid SRT passphrase on stdin')
+    command = remote_command(args.height, args.fps, not args.no_audio, target if args.srt else None)
     try:
         ssh = build_ssh_command(args.frame, command, args.ssh_option, args.ssh_port)
     except ValueError as exc:
         parser.error(str(exc))
-    target = (args.receiver, args.port)
-    print(f'Sending Frame view to udp://{args.receiver}:{args.port} for OBS; press Ctrl+C to stop.', file=sys.stderr)
-    if not ipaddress.IPv4Address(args.receiver).is_loopback:
+    protocol = 'srt' if args.srt else 'udp'
+    print(f'Sending Frame view to {protocol}://{args.receiver}:{args.port} for OBS; press Ctrl+C to stop.', file=sys.stderr)
+    if not args.srt and not ipaddress.IPv4Address(args.receiver).is_loopback:
         print('This stream is not encrypted: anyone on the network path can watch and hear it.', file=sys.stderr)
     # The signal handler must return normally, including when delivered inside
     # a packet/I/O callback. The watchdog terminates SSH to unblock the reader.
     with SignalStop() as shutdown:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        with (nullcontext() if args.srt else socket.socket(socket.AF_INET, socket.SOCK_DGRAM)) as udp:
             options = {'creationflags': subprocess.CREATE_NO_WINDOW} if sys.platform == 'win32' else {}
-            proc = subprocess.Popen(ssh, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, **options)
+            proc = subprocess.Popen(ssh, stdin=subprocess.PIPE if args.srt else subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, **options)
             stopped = threading.Event()
             watchdog = None
             try:
@@ -472,7 +535,10 @@ def main(argv=None):
                 preview = Preview(sys.stdout.fileno()) if args.control_stdin and args.preview_stdout else None
                 if args.control_stdin:
                     threading.Thread(target=watch_control, args=(sys.stdin.fileno(), proc, stopped, preview), daemon=True).start()
-                amount = relay(proc.stdout, _Sender(udp, target), watchdog.packet, preview)
+                if args.srt:
+                    amount = monitor_srt(proc, key, watchdog)
+                else:
+                    amount = relay(proc.stdout, _Sender(udp, target), watchdog.packet, preview)
                 try:
                     code = proc.wait(timeout=10)
                 except subprocess.TimeoutExpired as exc:
@@ -483,6 +549,9 @@ def main(argv=None):
                     return 0
                 if watchdog.reason:
                     raise RuntimeError(watchdog.reason)
+                if args.srt and (code or not amount):
+                    raise RuntimeError(f'Encrypted SRT stopped (SSH exit {code}). Check SteamVR and SRT support. '
+                                       'Open the private URL in OBS first, check the firewall, then start again.')
                 if code or not amount:
                     raise RuntimeError(f'Frame stream stopped (SSH exit {code}; {amount} bytes). '
                                        'Check SteamVR and the audio monitor; try --no-audio if needed.')
@@ -493,6 +562,11 @@ def main(argv=None):
                 if watchdog is not None:
                     watchdog.close()
                 stop_child(proc)
+                if args.srt:
+                    try:
+                        proc.stdin.close()
+                    except OSError:
+                        pass
                 if proc.stdout is not None:
                     try:
                         proc.stdout.close()

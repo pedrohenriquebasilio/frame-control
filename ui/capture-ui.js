@@ -333,7 +333,7 @@
         ts += 1e6 / STREAM_FPS;
       };
       const obs = win.frameApp?.obs;
-      if (view === "headset" && obsState.state === "running" && obs?.openPreview) {
+      if (view === "headset" && obsState.state === "running" && obsState.transport !== "srt" && obs?.openPreview) {
         // The desktop relay already has this image. Pull one complete video
         // frame at a time and leave the audio and OBS receiver untouched.
         video.shared = true;
@@ -953,6 +953,11 @@
         let revision = 0;
         const port = $("obsPort"), input = $("obsUrl");
         const destLan = $("obsDestLan"), destLocal = $("obsDestLocal"), receiver = $("obsReceiver");
+        const transport = $("obsTransport"), copyUrl = $("obsCopyUrl");
+        const direct = () => destLan.checked && transport.value !== "udp";
+        // Restore the destination, but never opt back into cleartext LAN output.
+        transport.value = "srt";
+        let key;
         // Remember where the streamer sends so they need not retype the IP.
         const RECEIVER_KEY = "frameControl.obsReceiver";
         let storage = null;
@@ -963,26 +968,46 @@
           if (saved?.mode === "lan") { destLan.checked = true; destLocal.checked = false; }
         } catch { /* storage unavailable or corrupt: start from defaults */ }
         const saveReceiver = () => {
-          try { storage?.setItem(RECEIVER_KEY, JSON.stringify({ mode: destLan.checked ? "lan" : "local", ip: receiver.value.trim() })); } catch { /* ignore */ }
+          const ip = receiver.value.trim();
+          if (!/^[0-9.]{0,15}$/.test(ip)) return;
+          try { storage?.setItem(RECEIVER_KEY, JSON.stringify({ mode: destLan.checked ? "lan" : "local", ip })); } catch { /* ignore */ }
         };
-        // OBS's UDP input listens on every interface, so 0.0.0.0 is the
-        // honest URL to type on the receiving computer.
         port.oninput = () => {
           const lan = destLan.checked;
-          input.value = `udp://${lan ? "0.0.0.0" : "127.0.0.1"}:${port.value}`;
-          for (const id of ["obsReceiverRow", "obsLanWarning", "obsUrlNote"]) if ($(id)) $(id).hidden = !lan;
+          input.hidden = direct();
+          input.value = direct() ? "" : `udp://${lan ? "0.0.0.0" : "127.0.0.1"}:${port.value}`;
+          copyUrl.textContent = direct() ? "Copy private SRT URL" : "Copy URL";
+          copyUrl.disabled = direct() && port.disabled && !key;
+          $("obsReceiverRow").hidden = $("obsUrlNote").hidden = !lan;
+          $("obsLanWarning").hidden = !lan || direct();
+          $("obsSrtHint").hidden = !direct();
+          $("obsUdpHint").hidden = direct();
         };
-        destLan.onchange = destLocal.onchange = () => { port.oninput(); saveReceiver(); };
-        receiver.onchange = saveReceiver;
+        destLan.onchange = destLocal.onchange = transport.onchange = () => {
+          key = undefined;
+          if (!destLan.checked) transport.value = "srt";
+          port.oninput();
+          saveReceiver();
+        };
+        receiver.onchange = () => { key = undefined; saveReceiver(); };
+        port.onchange = () => { key = undefined; };
         port.oninput();
-        $("obsCopyUrl").onclick = e => act("Copy OBS URL", () => copyText(input.value), e.currentTarget);
+        copyUrl.onclick = e => act("Copy OBS URL", async () => {
+          if (!port.reportValidity()) return;
+          if (!direct()) return copyText(input.value);
+          // Keep the private URL out of the DOM, storage, status and telemetry.
+          const passphrase = key || Array.from(win.crypto.getRandomValues(new Uint8Array(32)),
+            b => b.toString(16).padStart(2, "0")).join("");
+          await copyText(`srt://0.0.0.0:${port.value}?mode=listener&pbkeylen=32&enforced_encryption=1&passphrase=${passphrase}`);
+          key = passphrase;
+        }, e.currentTarget);
         $("obsCopyFormat").onclick = e => act("Copy OBS format", () => copyText("mpegts"), e.currentTarget);
         const showObs = next => {
           if (!next) return;
           revision++;
-          const wasRunning = obsState.state === "running";
+          const wasRunning = obsState.state === "running" && obsState.transport !== "srt";
           obsState = next;
-          const running = next.state === "running";
+          const running = next.state === "running" && next.transport !== "srt";
           if (live && video.ctl && view === "headset" && obs.openPreview &&
               wasRunning !== running && video.shared !== running) {
             toggleLive(true);
@@ -991,17 +1016,21 @@
           const active = next.state === "starting" || next.state === "running";
           button.textContent = active ? "Stop OBS source" : "Start OBS source";
           button.disabled = next.state === "stopping";
-          port.disabled = destLan.disabled = destLocal.disabled = receiver.disabled = active || next.state === "stopping";
+          transport.disabled = port.disabled = destLan.disabled = destLocal.disabled = receiver.disabled = active || next.state === "stopping";
           if (port.disabled && next.port) {
             port.value = next.port;
             if (next.receiver) {
               const lan = next.receiver !== "127.0.0.1";
               destLan.checked = lan; destLocal.checked = !lan;
-              if (lan) receiver.value = next.receiver;
+              if (lan) {
+                receiver.value = next.receiver;
+                transport.value = next.transport || "udp";
+              }
             }
-            port.oninput();
           }
+          port.oninput();
           status.textContent = next.state === "starting" ? "Connecting to the Frame and waiting for video…"
+            : next.state === "running" && next.transport === "srt" ? `Sending ${next.alias} view and sound directly to ${next.receiver}:${next.port} over encrypted SRT`
             : next.state === "running" ? `Sending ${next.alias} view and sound to udp://${next.receiver || "127.0.0.1"}:${next.port || 15099}`
             : next.state === "stopping" ? "Stopping the OBS source…"
             : next.state === "failed" ? next.error : "";
@@ -1014,8 +1043,13 @@
           if (!stopping && !port.reportValidity()) return;
           const target = destLan.checked ? receiver.value.trim() : "127.0.0.1";
           if (!stopping && destLan.checked) { receiver.value = target; saveReceiver(); }
+          if (!stopping && direct() && !key) {
+            status.textContent = "In OBS setup, copy the private SRT URL and open it in OBS first.";
+            return;
+          }
           const result = await act(stopping ? "Stop OBS source" : "Start OBS source",
-            () => stopping ? obs.stop() : obs.start(Number(port.value), target), e.currentTarget);
+            () => stopping ? obs.stop() : direct() ? obs.start(Number(port.value), target, "srt", key)
+              : obs.start(Number(port.value), target), e.currentTarget);
           if (result && revision === before) showObs(result);
         };
       }
