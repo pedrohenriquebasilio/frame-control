@@ -37,6 +37,14 @@ idle transport and a real read-only PipeWire graph it identified both
 default endpoints. Battery was 100% before and after. No actual call object
 was inspected or changed.
 
+On the installed 0.4.75 candidate `4e79045945864c84`, an isolated loopback
+server loaded the shipped bundle with a fresh panel key under the headset
+lock. The calls endpoint rejected an incorrect key with HTTP 403. After a
+read-only check confirmed zero Bluetooth gateways, an authenticated enable
+request returned the pairing instructions and kept the controls off. The
+offline browser test also confirmed that Answer, Decline and Hang up were
+reachable while the Android phone dialog was open.
+
 In the container the [phone simulator](../../tests/phone_hfp_sim.py)
 exercised the headset HTTP handler, system and user bus calls via `busctl`,
 and the native HFP implementation. Both bus addresses pointed to the same

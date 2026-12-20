@@ -125,9 +125,30 @@ point during each cast and after cleanup. Declining a request produced no
 handoff. The receiver cleared its display advertisement and removed its
 group in all three cases.
 
+## Stereo and keyboard retest on the physical Frame
+
+The installed 0.4.75 candidate bundle `4e79045945864c84` used the same
+radio setup with a 1080p30 H.264 clip and 48 kHz stereo LPCM. A temporary
+Chromium XR viewer registered with SteamVR. Browser automation pressed
+**Play audio** and **Enable pointer and keyboard**, sent A and Right Arrow,
+then pressed Escape. The sender counted four 18-byte input reports on the
+ordinary connection. Control started off and was off again after Escape.
+Audio blocks started at zero and the Web Audio context closed on mute.
+Browser speaker output was muted for the test.
+
+| Connection | Decoded pictures in ten seconds | 10 ms audio blocks in ten seconds | Reordered RTP packets over the session |
+|---|---:|---:|---:|
+| Ordinary connection | 190 | 997 | 0 |
+| Invitation with deliberate packet drops and swaps | 189 | 989 | 34 |
+
+Both sessions lost video packets. The receiver discarded incomplete
+pictures and resumed playback. Regular Wi-Fi remained connected and the
+Wi-Fi Direct interface returned to idle. These checks demonstrate recovery
+and do not establish sustained 30 fps or audible speaker quality.
+
 ## Still unverified
 
 No physical Galaxy or Windows source was available. Test Smart View,
 wireless DeX and Windows Connect with those devices before claiming
 compatibility. The tests did not involve a wearer or physical laser input.
-Audio, keyboard input, PIN pairing and protected video are unsupported.
+PIN pairing and protected video are unsupported.

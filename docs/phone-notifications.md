@@ -87,9 +87,9 @@ You can always remove the Frame from the phone's KDE Connect app instead.
 
 ## Limits
 
-- **Calls can't be answered or declined** through KDE Connect, and **the ringer
-  can't be muted** from the Frame: the Frame's KDE Connect (24.02) doesn't offer
-  that. Answer on the phone.
+- KDE Connect (24.02) shows call alerts only. To answer or decline in VR,
+  enable the separate experimental [Bluetooth call controls](headset-app.md#phone-calls-experimental).
+  Ringer muting is unavailable.
 - **Android only.** KDE Connect on iPhone can't send notifications or calls.
 - Windows Phone Link and Samsung DeX aren't involved. KDE Connect works alongside
   them.

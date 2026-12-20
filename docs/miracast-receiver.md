@@ -3,7 +3,9 @@
 **Experimental.** Frame Control can run a Miracast receiver on the Frame's
 own Wi-Fi radio. The headset handles pairing, playback and the panel locally.
 After installation, casting needs no USB accessory or companion computer.
-A Linux test sender discovered a physical Frame and streamed 1080p video to it.
+A Linux test sender discovered a physical Frame and streamed 1080p video and
+stereo audio to it. The sender received keyboard reports after opt-in.
+Some video frames were lost during playback.
 We have not verified a cast from a Galaxy phone or Windows PC. See the
 [on-headset checks](evidence/miracast-headset-2026-12-20.md) and
 [tracking issue](https://github.com/saphid/frame-control/issues/1021).

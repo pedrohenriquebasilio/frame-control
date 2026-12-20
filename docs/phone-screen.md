@@ -89,6 +89,11 @@ computer on the phone. The computer manages its own debugging key.
 
 ## Checks on 2026-12-20
 
+- The installed 0.4.75 candidate on the Frame served the phone controls.
+  A separate loopback test server using the installed bundle and a fresh
+  profile rejected an invalid key, downloaded and checked the tools,
+  reached the pairing form's ready state and stopped with no temporary
+  Android session left behind.
 - On a physical Frame, the isolated ARM64 ADB helper started with a fresh
   key and zero devices. It handled refused pairing and reached a simulated
   Android service over a loopback TLS connection. The helper exited and its

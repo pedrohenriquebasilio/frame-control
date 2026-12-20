@@ -13,7 +13,8 @@ and grants broad access to the phone. Prepare the tools before travelling.
 The optional [Wireless display](miracast-receiver.md) receiver starts off.
 It asks for the Developer Mode password each time you start listening.
 Only its Wi-Fi Direct helper needs `sudo`. Video stays on the headset.
-A physical Frame accepted video from a Linux test sender. A real Galaxy remains unverified.
+A physical Frame accepted video and stereo audio from a Linux test sender.
+Sound and input start off. A real Galaxy remains unverified.
 
 The companion copies its bundled UI over the existing trusted SSH connection.
 On the Frame, `frame-control-headset.service` runs a loopback server and one

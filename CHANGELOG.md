@@ -2,11 +2,20 @@
 
 ## Unreleased
 
-- **Wireless display** in Frame Control in VR can receive a Miracast stream
-  directly on the headset. Start a session with your Developer Mode password
-  and approve the sender in the panel. Experimental, video only. A Linux test
-  sender worked on a physical Frame. Real Galaxy and Windows senders still
-  need testing.
+- **Wireless display** in Frame Control in VR can receive video and stereo
+  audio directly on the headset. After approving a sender, you can enable
+  sound and supported pointer or USB keyboard controls separately. The
+  receiver reorders packets and skips damaged pictures. A Linux test sender
+  worked on a physical Frame with some frame loss. Real Galaxy and Windows
+  senders still need testing.
+
+- The experimental [Android phone screen](docs/phone-screen.md) in VR
+  mirrors an Android 11+ device over trusted Wi-Fi, with optional touch
+  control. Wireless debugging grants broad access to the phone.
+- The VR panel adds [Bluetooth call controls](docs/headset-app.md#phone-calls-experimental)
+  for one hands-free phone. Answer, decline, hang up or request Frame audio
+  for the current call. Tested with a simulated phone. Live calls and audio
+  on a physical phone remain unverified.
 
 - **Send to Frame** shows copy progress again, and **Cancel** works during the
   copy, on Linux computers with rsync 3.5 (for example Ubuntu 26.04). rsync 3.5
@@ -16,7 +25,7 @@
   running the KDE Connect app in **Tools → Phone notifications** and see its
   notifications, incoming and missed calls in SteamVR. Choose **App name only**
   while streaming. A paired phone can't control the Frame's pointer, clipboard
-  or files. Calls can't be answered from the headset.
+  or files. Call controls use the separate Bluetooth connection.
   [How it works](docs/phone-notifications.md).
 
 - **Travel mode** for planes, trains and cars (Tools → Travel mode, or search
