@@ -6,6 +6,10 @@ the headset, independent of Decky's Quick Access Menu. The panel starts only
 after you opt in; its server binds to `127.0.0.1` and it uses a normal user
 service. Installation leaves the root filesystem and Steam client unchanged.
 
+[Android phone screen](phone-screen.md) mirrors an Android 11+ phone over
+trusted Wi-Fi with optional touch control. Pairing uses Wireless debugging
+and grants broad access to the phone. Prepare the tools before travelling.
+
 The optional [Wireless display](miracast-receiver.md) receiver starts off.
 It asks for the Developer Mode password each time you start listening.
 Only its Wi-Fi Direct helper needs `sudo`. Video stays on the headset.

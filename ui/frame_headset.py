@@ -49,6 +49,7 @@ ARCHIVE_DIRS = {
 PANEL_REQUIRED = (
     'ui/frame_phone.py', 'ui/frame_travel.py', 'ui/frame_input_agent.py', 'ui/phone-ui.js', 'ui/travel-ui.js',
     'ui/frame_phone_calls.py', 'ui/phone-calls.js',
+    'ui/frame_phone_screen.py', 'ui/frame_phone_adb.py', 'ui/frame_scrcpy.py', 'ui/phone-screen.js',
     'ui/frame_miracast_headset.py', 'ui/frame_miracast_radio.py', 'ui/frame_miracast_agent.py',
     'ui/frame_miracastview.py', 'ui/frame_wfd.py', 'ui/frame_macview.py',
     'ui/frame_pc_agent.py', 'ui/frame_pc_capture.py', 'ui/frame_stream_stats.py',

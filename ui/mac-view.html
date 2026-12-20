@@ -42,7 +42,8 @@
 const q = new URLSearchParams(location.search);
 // t: a single-use ticket from Frame Control. After the first connection the
 // Mac sends a reconnect key, kept only in memory.
-const src = q.get("src") || "test", ticket = q.get("t") || "", tag = q.get("tag") || "", host = q.get("host") || "";
+const src = q.get("src") || "test", tag = q.get("tag") || "", host = q.get("host") || "";
+const ticket = host === "phone" ? location.hash.slice(1) : q.get("t") || "";
 const casting = host === "miracast" || src === "display:miracast";
 let reconnectKey = "";
 const c = document.getElementById("c"), ctx = c.getContext("2d", { alpha: false, desynchronized: true });
@@ -132,7 +133,7 @@ function onStats(m) {
 }
 showHud(q.get("stats") === "1");
 // Frame Control finds this window on the Frame by the tag in its title.
-const title = casting ? "Wireless display" : host === "windows" ? "PC" : "Mac";
+const title = casting ? "Wireless display" : host === "phone" ? "Android phone" : host === "windows" ? "PC" : "Mac";
 document.title = tag ? `${title} [${tag}]` : title;
 let failedStarts = 0;
 let ws = null, dec = null, codecString = "", needKey = true, closing = false, retry = 0, noteTimer = 0, lastError = "";
@@ -376,6 +377,7 @@ async function connect() {
     }
     clearInterval(pingTimer);
     if (closing) return;
+    if (host === "phone") { ctx.clearRect(0, 0, c.width, c.height); return show("Phone disconnected."); }
     // Refused before ever getting a key: the ticket expired or was revoked,
     // and retrying can't help.
     if (!reconnectKey && ++failedStarts >= 3) {
@@ -584,7 +586,7 @@ if (casting) {
   c.addEventListener("blur", () => { if (controlling) send({ t: "release" }); });
 }
 
-show(casting ? "Connecting to the sender…" : "Connecting to your computer…");
+show(casting ? "Connecting to the sender…" : host === "phone" ? "Connecting to your phone…" : "Connecting to your computer…");
 connect();
 </script>
 </body>

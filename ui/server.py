@@ -878,6 +878,24 @@ def record(body):
         raise Failure(str(e), e.status)
 
 
+_phone_screen = None
+_phone_lock = threading.Lock()
+
+
+def headset_phone_screen(body):
+    global _phone_screen
+    if not HEADSET_RUNTIME or UI_KEY == '1':
+        raise Failure('Phone screen is available only in the local VR panel.', 403)
+    with _phone_lock:
+        if _phone_screen is None:
+            import frame_phone_screen
+            _phone_screen = frame_phone_screen.Receiver()
+    try:
+        return _phone_screen.action(body)
+    except ValueError as exc:
+        raise Failure(str(exc), 400) from None
+
+
 _cast = None
 _cast_lock = threading.Lock()
 
@@ -2916,6 +2934,7 @@ POST = {
     "/api/headset/quick": headset_quick,
     "/api/headset/calls": headset_calls,
     "/api/headset/cast": headset_cast,
+    "/api/headset/phone-screen": headset_phone_screen,
     "/api/vr": vr,
     "/api/comfort": comfort, "/api/phone": phone, "/api/travel": travel, "/api/media": media, "/api/agent/call": agent_call,
     "/api/agent/approval": agent_approval, "/api/assistant/chat": assistant_chat,
@@ -3022,6 +3041,8 @@ class Handler(BaseHTTPRequestHandler):
     timeout = 60  # per socket operation, so a stalled client can't hold a thread
 
     def log_message(self, fmt, *args):
+        if getattr(self, 'path', '').partition('?')[0] == '/api/headset/phone-screen':
+            return
         sys.stderr.write("%s %s\n" % (self.command, fmt % args))
 
     def local_request(self):
@@ -3157,6 +3178,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_bytes(*custom_artwork_image(url.query))
             elif path == "/app.css":
                 self.send_bytes((HERE / 'app.css').read_bytes(), 'text/css; charset=utf-8')
+            elif path == "/phone-screen.js":
+                self.send_bytes((HERE / 'phone-screen.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/connection-ui.js":
                 self.send_bytes((HERE / 'connection-ui.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/capture-ui.js":
@@ -3792,6 +3815,8 @@ def main():
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
         _power.shutdown()
         if HEADSET_RUNTIME:
+            if _phone_screen:
+                _phone_screen.shutdown()
             if _cast:
                 _cast.shutdown()
             headset_recorder.shutdown(timeout=30)
