@@ -1,4 +1,4 @@
-"""The OBS relay must preserve transport packets and keep its output local."""
+"""The OBS relay must preserve transport packets and default to loopback."""
 import importlib.util
 import io
 import json
@@ -96,6 +96,12 @@ class ObsSourceTests(unittest.TestCase):
         self.assertIn('-c:v libx264 -threads:v 2', with_audio)
         self.assertIn('-f mpegts', with_audio)
         self.assertIn('-omit_video_pes_length 0', with_audio)
+        self.assertIn('-muxdelay 0 ', with_audio)
+        for height, fps in ((720, 30), (1080, 60)):
+            with self.subTest(fps=fps):
+                args = shlex.split(obs.remote_command(height, fps))
+                # OBS waits for a keyframe when the source opens and keeps that delay.
+                self.assertEqual(int(args[args.index('-g') + 1]) / fps, 0.5)
         without_audio = obs.remote_command(audio=False)
         self.assertNotIn('@DEFAULT_MONITOR@', without_audio)
         self.assertIn('-filter_threads 2', without_audio)
@@ -199,12 +205,10 @@ class ObsSourceTests(unittest.TestCase):
         proc = mock.Mock()
         proc.stdout = io.BytesIO(bytes(range(188)) * 7)
         proc.poll.return_value = proc.wait.return_value = 0
-        # These are the actual Python Winsock control and subprocess constants.
-        signal_pair = socket.socketpair() if os.name == 'nt' else None
-        with mock.patch.object(obs.socket, 'socketpair', return_value=signal_pair), \
+        socket_factory = mock.MagicMock()
+        with mock.patch.object(obs, 'socket', wraps=socket, socket=socket_factory), \
              mock.patch.object(obs.sys, 'platform', 'win32'), \
              mock.patch.object(obs.subprocess, 'CREATE_NO_WINDOW', 0x08000000, create=True), \
-             mock.patch.object(obs.socket, 'socket') as socket_factory, \
              mock.patch.object(obs.subprocess, 'Popen', return_value=proc) as popen:
             self.assertEqual(obs.main(['--frame', 'test-frame']), 0)
         udp = socket_factory.return_value.__enter__.return_value
@@ -221,6 +225,128 @@ class ObsSourceTests(unittest.TestCase):
             sender.send(b'G' * 188)
             self.assertTrue(sender.ready)
         self.assertEqual(udp.sendto.call_count, 2)
+
+    def test_receiver_accepts_only_canonical_private_ipv4(self):
+        for value in ('127.0.0.1', '127.8.9.10', '10.0.0.1', '172.16.0.1', '172.31.255.254',
+                      '192.168.1.221', '169.254.10.20', '100.64.0.1', '100.127.255.254'):
+            with self.subTest(value=value):
+                self.assertEqual(obs.validate_receiver(value), value)
+        for value in ('8.8.8.8', '1.1.1.1', '172.15.0.1', '172.32.0.1', '100.63.255.255',
+                      '100.128.0.1', '0.0.0.0', '224.0.0.1', '239.255.255.250', '255.255.255.255',
+                      '192.168.001.5', '010.0.0.1', '10.1', '192.168.1.5 ', ' 192.168.1.5',
+                      '192.168.1.5/24', 'localhost', 'obs-pc.local', '::1', 'fe80::1',
+                      '::ffff:192.168.1.5', '', None, 3232235781):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, 'private IPv4 address, e.g. 192.168.1.20'):
+                    obs.validate_receiver(value)
+
+    def _run_main(self, argv):
+        proc = mock.Mock()
+        proc.stdout = io.BytesIO(bytes(range(188)) * 7)
+        proc.poll.return_value = proc.wait.return_value = 0
+        err = io.StringIO()
+        # Windows socketpair() builds real TCP sockets in the stdlib. Replace
+        # only the relay's socket constructor, leaving that module untouched.
+        socket_factory = mock.MagicMock()
+        with mock.patch.object(obs, 'socket', wraps=socket, socket=socket_factory), \
+             mock.patch.object(obs.subprocess, 'Popen', return_value=proc) as popen, \
+             mock.patch('sys.stderr', err):
+            code = obs.main(argv)
+        udp = socket_factory.return_value.__enter__.return_value
+        return code, udp, popen, err.getvalue()
+
+    def test_default_receiver_stays_on_loopback(self):
+        code, udp, _popen, err = self._run_main(['--frame', 'fake-frame', '--port', '15120'])
+        self.assertEqual(code, 0)
+        self.assertEqual(udp.sendto.call_args.args[1], ('127.0.0.1', 15120))
+        self.assertIn('udp://127.0.0.1:15120', err)
+        self.assertNotIn('not encrypted', err)
+        self.assertIn('Frame Control OBS stream is ready', err)
+
+    def test_lan_receiver_gets_the_stream_with_an_unencrypted_warning(self):
+        code, udp, _popen, err = self._run_main(['--frame', 'fake-frame', '--receiver', '192.168.1.20'])
+        self.assertEqual(code, 0)
+        self.assertEqual(udp.sendto.call_args.args[1], ('192.168.1.20', 15099))
+        self.assertIn('udp://192.168.1.20:15099', err)
+        self.assertIn('not encrypted', err)
+        self.assertIn('Frame Control OBS stream is ready', err)
+
+    def test_direct_srt_requires_private_lan_target_and_well_formed_stdin(self):
+        key = b'ab' * 32 + b'\n'
+        for receiver, data in [('127.0.0.1', key), ('8.8.8.8', key), ('obs.local', key),
+                               ('10.1.2.3', b''), ('10.1.2.3', key[:-1]), ('10.1.2.3', b'&' * 64 + b'\n')]:
+            with self.subTest(receiver=receiver), \
+                 mock.patch('sys.stdin', io.TextIOWrapper(io.BytesIO(data))), \
+                 mock.patch('sys.stderr', io.StringIO()) as errors, \
+                 mock.patch.object(obs.subprocess, 'Popen') as popen:
+                with self.assertRaises(SystemExit):
+                    obs.main(['--srt', '--receiver', receiver])
+                popen.assert_not_called()
+                self.assertNotIn(key.decode().strip(), errors.getvalue())
+
+    def test_direct_srt_uses_ssh_stdin_and_only_acknowledges_advancing_frames(self):
+        key = b'ab' * 32 + b'\n'
+        proc = mock.Mock()
+        proc.stdout = io.BytesIO(b'frame=0\nprogress=continue\nframe=3\nframe=3\nframe=17\n')
+        proc.wait.return_value = proc.poll.return_value = 0
+        with mock.patch('sys.stdin', io.TextIOWrapper(io.BytesIO(key))), \
+             mock.patch('sys.stderr', io.StringIO()) as errors, \
+             mock.patch.object(obs.subprocess, 'Popen', return_value=proc) as popen, \
+             mock.patch.object(obs, 'relay') as relay:
+            self.assertEqual(obs.main(['--srt', '--receiver', '10.1.2.3', '--port', '15100']), 0)
+        relay.assert_not_called()
+        self.assertEqual(popen.call_args.kwargs['stdin'], subprocess.PIPE)
+        self.assertEqual(proc.stdin.write.call_args_list, [mock.call(key), mock.call(b'\n'), mock.call(b'\n')])
+        command = popen.call_args.args[0][-1]
+        self.assertIn('srt://10.1.2.3:15100?mode=caller&pbkeylen=32&enforced_encryption=1', command)
+        self.assertIn('-muxdelay 0', command)
+        self.assertIn('-g 15', command)
+        self.assertEqual(errors.getvalue().count('stream is ready'), 1)
+        self.assertNotIn(key.decode().strip(), str(popen.call_args) + errors.getvalue())
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'the headset runs Bash on Linux')
+    def test_direct_sender_exits_on_control_eof_and_lost_acknowledgements(self):
+        # Exercise the actual remote Bash supervisor. The stand-in takes the
+        # preset through fd 3, writes one frame, then stays alive until stopped.
+        with mock.patch.object(obs, 'STREAM_STALL', 1):
+            command = obs.remote_command(srt_target=('192.168.1.20', 15099))
+        command = command.replace('test -e /dev/video99', 'true')
+        fake = """
+ffmpeg() {
+    IFS= read -r preset <&3
+    [[ $preset =~ ^passphrase=[a-f0-9]{64}$ ]] || return 9
+    echo "frame=1"
+    exec sleep 20
+}
+"""
+        for eof in (True, False):
+            with self.subTest(eof=eof), subprocess.Popen(
+                    ['bash', '-c', fake + command], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+                proc.stdin.write(b'ab' * 32 + b'\n')
+                proc.stdin.flush()
+                if eof:
+                    proc.stdin.close()
+                self.assertEqual(proc.wait(timeout=5), 5)
+                if not eof:
+                    self.assertEqual(proc.stdout.read(), b'frame=1\n')
+
+    def test_public_or_named_receiver_is_refused_before_ssh_starts(self):
+        for value in ('8.8.8.8', 'obs-pc.local', '192.168.001.20'):
+            with self.subTest(value=value), \
+                 mock.patch.object(obs.subprocess, 'Popen') as popen, \
+                 mock.patch('sys.stderr', io.StringIO()) as err:
+                with self.assertRaises(SystemExit) as cm:
+                    obs.main(['--frame', 'fake-frame', '--receiver', value])
+                self.assertEqual(cm.exception.code, 2)
+                self.assertIn('192.168.1.20', err.getvalue())
+                popen.assert_not_called()
+
+    def test_refused_broadcast_send_is_a_clear_error(self):
+        udp = mock.Mock()
+        udp.sendto.side_effect = PermissionError(13, 'Permission denied')
+        sender = obs._Sender(udp, ('192.168.1.255', 15099))
+        with self.assertRaisesRegex(RuntimeError, r'udp://192\.168\.1\.255:15099: Permission denied\. .*broadcast'):
+            sender.send(b'G' * 188)
 
     @unittest.skipIf(sys.platform == 'win32', 'the fake SSH executable uses a POSIX shebang')
     def test_stall_exits_cleanly_even_while_app_control_pipe_stays_open(self):

@@ -354,8 +354,17 @@ class BlankSourceGuidanceTests(unittest.TestCase):
         self.assertIn('OBS stays blank until the status above says <strong>Sending</strong>', setup)
         self.assertIn('Use a Media Source, not a Browser Source.', setup)
         # The status text the guidance points at.
-        self.assertIn('`Sending ${next.alias} view and sound to udp://127.0.0.1:',
+        self.assertIn('`Sending ${next.alias} view and sound to udp://${next.receiver || "127.0.0.1"}:',
                       (ROOT / 'ui' / 'capture-ui.js').read_text(encoding='utf-8'))
+
+    def test_app_obs_setup_offers_another_computer_with_a_warning(self):
+        html = (ROOT / 'ui' / 'index.html').read_text(encoding='utf-8')
+        setup = html[html.index('<summary>OBS setup</summary>'):html.index('</details>', html.index('<summary>OBS setup</summary>'))]
+        self.assertIn('id="obsDestLocal" value="local" checked> This computer', setup)
+        self.assertIn('id="obsDestLan" value="lan"> Another computer on my network', setup)
+        self.assertIn('Receiver IP address <input id="obsReceiver"', setup)
+        self.assertIn('The stream is not encrypted or password-protected.', setup)
+        self.assertIn('Enter this in OBS on the receiving computer.', setup)
 
 
 if __name__ == '__main__':

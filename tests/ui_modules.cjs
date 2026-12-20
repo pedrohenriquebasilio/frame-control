@@ -206,6 +206,92 @@ function obsFixture() {
   return { ui, obs, state, streams, chunks, closed, readers };
 }
 
+test('OBS can send to a remembered LAN receiver and locks the choice while running', async () => {
+  const { doc, win, el } = mockDom();
+  const saved = new Map([['frameControl.obsReceiver', JSON.stringify({ mode: 'lan', ip: '192.168.1.20' })]]);
+  const localStorage = { getItem: k => saved.get(k) ?? null, setItem: (k, v) => saved.set(k, v) };
+  const starts = [];
+  let update;
+  win.frameApp = { obs: {
+    status: async () => ({ state: 'idle', supported: true }),
+    onState(fn) { update = fn; },
+    async start(port, receiver) { starts.push([port, receiver]); return { state: 'starting', supported: true, port, receiver, alias: 'frame' }; },
+  } };
+  el('obsPort').value = '15099';
+  el('obsPort').reportValidity = () => true;
+  const ui = CaptureUI.mount({ document: doc, window: win, $: el, startPolling: false, localStorage });
+  await new Promise(setImmediate);
+  assert.equal(el('obsDestLan').checked, true);
+  assert.equal(el('obsReceiver').value, '192.168.1.20');
+  assert.equal(el('obsTransport').value, 'srt');
+  assert.equal(el('obsLanWarning').hidden, true);
+  el('obsTransport').value = 'udp';
+  el('obsTransport').onchange();
+  assert.equal(el('obsUrl').value, 'udp://0.0.0.0:15099');
+  assert.equal(el('obsLanWarning').hidden, false);
+  await el('obsBtn').onclick({ currentTarget: el('obsBtn') });
+  assert.deepEqual(starts, [[15099, '192.168.1.20']]);
+  assert.equal(el('obsReceiver').disabled, true);
+  assert.equal(el('obsDestLocal').disabled, true);
+  update({ state: 'running', supported: true, port: 15099, receiver: '192.168.1.20', alias: 'frame' });
+  assert.equal(el('obsStatus').textContent, 'Sending frame view and sound to udp://192.168.1.20:15099');
+  update({ state: 'idle', supported: true, port: 15099, receiver: '192.168.1.20', alias: 'frame' });
+  el('obsDestLan').checked = false; el('obsDestLocal').checked = true;
+  el('obsDestLocal').onchange();
+  assert.equal(el('obsUrl').value, 'udp://127.0.0.1:15099');
+  assert.equal(el('obsLanWarning').hidden, true);
+  assert.deepEqual(JSON.parse(saved.get('frameControl.obsReceiver')), { mode: 'local', ip: '192.168.1.20' });
+  await el('obsBtn').onclick({ currentTarget: el('obsBtn') });
+  assert.deepEqual(starts[1], [15099, '127.0.0.1']);
+  ui.destroy();
+});
+
+test('SRT copies a private listener URL, keeps its passphrase out of the DOM and storage, and starts explicitly', async () => {
+  const { doc, win, el } = mockDom();
+  win.crypto = webcrypto;
+  const starts = [], copies = [], saved = [];
+  win.frameApp = { obs: {
+    status: async () => ({ state: 'idle', supported: true }),
+    onState() {},
+    async start(port, receiver, transport, key) {
+      starts.push([port, receiver, transport, key]);
+      return { state: 'running', supported: true, port, receiver, transport, alias: 'frame' };
+    },
+  } };
+  el('obsPort').value = '15111';
+  el('obsPort').reportValidity = () => true;
+  const ui = CaptureUI.mount({ document: doc, window: win, $: el, startPolling: false,
+    navigator: { clipboard: { writeText: async value => copies.push(value) } },
+    localStorage: { getItem: () => null, setItem: (_, value) => saved.push(value) },
+  });
+  await new Promise(setImmediate);
+  assert.equal(el('obsUrl').value, 'udp://127.0.0.1:15111');
+  el('obsDestLan').checked = true;
+  el('obsDestLan').onchange();
+  el('obsReceiver').value = '192.168.1.30';
+  el('obsReceiver').onchange();
+  assert.equal(el('obsSrtHint').hidden, false);
+  assert.equal(el('obsUrl').hidden, true);
+  const click = id => el(id).onclick({ currentTarget: el(id) });
+  await click('obsBtn');
+  assert.equal(starts.length, 0);
+  await click('obsCopyUrl');
+  const url = new URL(copies[0]);
+  assert.equal(url.protocol, 'srt:');
+  assert.equal(url.host, '0.0.0.0:15111');
+  assert.equal(url.searchParams.get('mode'), 'listener');
+  assert.equal(url.searchParams.get('pbkeylen'), '32');
+  assert.equal(url.searchParams.get('enforced_encryption'), '1');
+  const key = url.searchParams.get('passphrase');
+  assert.match(key, /^[a-f0-9]{64}$/);
+  await click('obsBtn');
+  assert.deepEqual(starts, [[15111, '192.168.1.30', 'srt', key]]);
+  assert.equal(el('obsTransport').disabled, true);
+  assert.match(el('obsStatus').textContent, /encrypted SRT/);
+  assert.ok(!JSON.stringify([el('obsUrl').value, el('obsStatus').textContent, saved]).includes(key));
+  ui.destroy();
+});
+
 test('Live joins a running OBS source without opening SSH and detaches independently', async () => {
   const f = obsFixture();
   f.state('running');

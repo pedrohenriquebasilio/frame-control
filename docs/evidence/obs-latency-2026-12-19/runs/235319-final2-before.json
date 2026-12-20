@@ -1,0 +1,619 @@
+{
+ "label": "final2-before",
+ "when": "2026-12-19T23:53:19+0000",
+ "helper_args": [],
+ "decoder_threads": 1,
+ "first_packet_s": 0.904,
+ "clock": {
+  "before": {
+   "rtt_ms": 3.9501190185546875,
+   "offset_s": 0.0027887821197509766
+  },
+  "after": {
+   "rtt_ms": 3.297567367553711,
+   "offset_s": 0.0027718544006347656
+  },
+  "drift_ms": -0.016927719116210938
+ },
+ "flips": 17,
+ "busy": 0,
+ "open_after_idr": null,
+ "idr_interval_s": 2.0,
+ "stats": {
+  "datagrams": 6805,
+  "bytes": 8411120,
+  "obs_polls": 7272,
+  "obs_errors": 0,
+  "obs_poll_median_ms": 0.8
+ },
+ "latency": {
+  "flip_to_mirror": {
+   "n": 15,
+   "missing": 2,
+   "median_ms": 79.4,
+   "min_ms": 51.2,
+   "max_ms": 103.6
+  },
+  "flip_to_arrived": {
+   "n": 15,
+   "missing": 2,
+   "median_ms": 85.0,
+   "min_ms": 56.5,
+   "max_ms": 122.5
+  },
+  "flip_to_decoded": {
+   "n": 15,
+   "missing": 2,
+   "median_ms": 201.0,
+   "min_ms": 168.3,
+   "max_ms": 230.2
+  },
+  "flip_to_obs": {
+   "n": 15,
+   "missing": 2,
+   "median_ms": 1157.5,
+   "min_ms": 1145.9,
+   "max_ms": 1177.4
+  }
+ },
+ "per_flip_ms": {
+  "mirror": [
+   null,
+   null,
+   92.11015701293945,
+   77.12602615356445,
+   80.34944534301758,
+   75.17766952514648,
+   79.44297790527344,
+   52.460670471191406,
+   103.64103317260742,
+   51.22566223144531,
+   63.228607177734375,
+   65.08970260620117,
+   82.0159912109375,
+   68.88055801391602,
+   89.08939361572266,
+   80.99079132080078,
+   94.35558319091797
+  ],
+  "decoded": [
+   null,
+   null,
+   203.779935836792,
+   192.58666038513184,
+   202.7568817138672,
+   213.30642700195312,
+   206.1457633972168,
+   168.26868057250977,
+   190.37294387817383,
+   202.07452774047852,
+   197.01576232910156,
+   185.79673767089844,
+   230.21388053894043,
+   200.98876953125,
+   221.06671333312988,
+   194.3657398223877,
+   196.63095474243164
+  ],
+  "obs": [
+   null,
+   null,
+   1157.3185920715332,
+   1169.7239875793457,
+   1145.909309387207,
+   1171.7467308044434,
+   1167.273998260498,
+   1151.0415077209473,
+   1157.6366424560547,
+   1147.7394104003906,
+   1156.3663482666016,
+   1156.1803817749023,
+   1174.7667789459229,
+   1164.2975807189941,
+   1177.4342060089111,
+   1149.1708755493164,
+   1157.5140953063965
+  ]
+ },
+ "events": {
+  "arrived": [
+   {
+    "t": 1797724368.9512362,
+    "white": false,
+    "level": 29.0,
+    "frame": 0
+   },
+   {
+    "t": 1797724379.1500404,
+    "white": true,
+    "level": 255.0,
+    "frame": 306
+   },
+   {
+    "t": 1797724380.2983043,
+    "white": false,
+    "level": 0.0,
+    "frame": 341
+   },
+   {
+    "t": 1797724381.2596395,
+    "white": true,
+    "level": 255.0,
+    "frame": 370
+   },
+   {
+    "t": 1797724382.5504553,
+    "white": false,
+    "level": 0.0,
+    "frame": 408
+   },
+   {
+    "t": 1797724383.4620554,
+    "white": true,
+    "level": 255.0,
+    "frame": 436
+   },
+   {
+    "t": 1797724384.4007123,
+    "white": false,
+    "level": 26.3,
+    "frame": 463
+   },
+   {
+    "t": 1797724385.4002657,
+    "white": true,
+    "level": 255.0,
+    "frame": 494
+   },
+   {
+    "t": 1797724386.6583884,
+    "white": false,
+    "level": 0.0,
+    "frame": 532
+   },
+   {
+    "t": 1797724388.0518017,
+    "white": true,
+    "level": 255.0,
+    "frame": 573
+   },
+   {
+    "t": 1797724389.2966714,
+    "white": false,
+    "level": 0.0,
+    "frame": 611
+   },
+   {
+    "t": 1797724390.4981177,
+    "white": true,
+    "level": 255.0,
+    "frame": 646
+   },
+   {
+    "t": 1797724391.4495397,
+    "white": false,
+    "level": 0.0,
+    "frame": 675
+   },
+   {
+    "t": 1797724392.3515916,
+    "white": true,
+    "level": 255.0,
+    "frame": 702
+   },
+   {
+    "t": 1797724393.250926,
+    "white": false,
+    "level": 0.0,
+    "frame": 729
+   },
+   {
+    "t": 1797724394.548995,
+    "white": true,
+    "level": 255.0,
+    "frame": 768
+   },
+   {
+    "t": 1797724395.7985437,
+    "white": false,
+    "level": 28.7,
+    "frame": 805
+   }
+  ],
+  "flips": [
+   {
+    "kind": "flip",
+    "t": 1797724377.1326675,
+    "done": 1797724377.1359606,
+    "white": true
+   },
+   {
+    "kind": "flip",
+    "t": 1797724378.077869,
+    "done": 1797724378.0811338,
+    "white": false
+   },
+   {
+    "kind": "flip",
+    "t": 1797724379.065033,
+    "done": 1797724379.0682817,
+    "white": true
+   },
+   {
+    "kind": "flip",
+    "t": 1797724380.2140179,
+    "done": 1797724380.2171948,
+    "white": false
+   },
+   {
+    "kind": "flip",
+    "t": 1797724381.2031603,
+    "done": 1797724381.2065437,
+    "white": true
+   },
+   {
+    "kind": "flip",
+    "t": 1797724382.4451017,
+    "done": 1797724382.4481041,
+    "white": false
+   },
+   {
+    "kind": "flip",
+    "t": 1797724383.4004807,
+    "done": 1797724383.403493,
+    "white": true
+   },
+   {
+    "kind": "flip",
+    "t": 1797724384.2997994,
+    "done": 1797724384.3029234,
+    "white": false
+   },
+   {
+    "kind": "flip",
+    "t": 1797724385.324779,
+    "done": 1797724385.3278208,
+    "white": true
+   },
+   {
+    "kind": "flip",
+    "t": 1797724386.6017437,
+    "done": 1797724386.604711,
+    "white": false
+   },
+   {
+    "kind": "flip",
+    "t": 1797724387.9597888,
+    "done": 1797724387.9630198,
+    "white": true
+   },
+   {
+    "kind": "flip",
+    "t": 1797724389.2262826,
+    "done": 1797724389.22956,
+    "white": false
+   },
+   {
+    "kind": "flip",
+    "t": 1797724390.3756595,
+    "done": 1797724390.3790705,
+    "white": true
+   },
+   {
+    "kind": "flip",
+    "t": 1797724391.3518543,
+    "done": 1797724391.3549945,
+    "white": false
+   },
+   {
+    "kind": "flip",
+    "t": 1797724392.2386441,
+    "done": 1797724392.2418425,
+    "white": true
+   },
+   {
+    "kind": "flip",
+    "t": 1797724393.166769,
+    "done": 1797724393.170134,
+    "white": false
+   },
+   {
+    "kind": "flip",
+    "t": 1797724394.460359,
+    "done": 1797724394.4636192,
+    "white": true
+   }
+  ],
+  "mirror": [
+   {
+    "kind": "mirror",
+    "t": 1797724375.1214852,
+    "white": false,
+    "level": 30.0
+   },
+   {
+    "kind": "mirror",
+    "t": 1797724379.157143,
+    "white": true,
+    "level": 255.0
+   },
+   {
+    "kind": "mirror",
+    "t": 1797724380.291144,
+    "white": false,
+    "level": 0.0
+   },
+   {
+    "kind": "mirror",
+    "t": 1797724381.2835097,
+    "white": true,
+    "level": 255.0
+   },
+   {
+    "kind": "mirror",
+    "t": 1797724382.5202794,
+    "white": false,
+    "level": 0.0
+   },
+   {
+    "kind": "mirror",
+    "t": 1797724383.4799237,
+    "white": true,
+    "level": 255.0
+   },
+   {
+    "kind": "mirror",
+    "t": 1797724384.35226,
+    "white": false,
+    "level": 26.5
+   },
+   {
+    "kind": "mirror",
+    "t": 1797724385.42842,
+    "white": true,
+    "level": 255.0
+   },
+   {
+    "kind": "mirror",
+    "t": 1797724386.6529694,
+    "white": false,
+    "level": 27.2
+   },
+   {
+    "kind": "mirror",
+    "t": 1797724388.0230174,
+    "white": true,
+    "level": 255.0
+   },
+   {
+    "kind": "mirror",
+    "t": 1797724389.2913723,
+    "white": false,
+    "level": 27.8
+   },
+   {
+    "kind": "mirror",
+    "t": 1797724390.4576755,
+    "white": true,
+    "level": 255.0
+   },
+   {
+    "kind": "mirror",
+    "t": 1797724391.420735,
+    "white": false,
+    "level": 0.0
+   },
+   {
+    "kind": "mirror",
+    "t": 1797724392.3277335,
+    "white": true,
+    "level": 255.0
+   },
+   {
+    "kind": "mirror",
+    "t": 1797724393.2477598,
+    "white": false,
+    "level": 0.0
+   },
+   {
+    "kind": "mirror",
+    "t": 1797724394.5547147,
+    "white": true,
+    "level": 255.0
+   }
+  ],
+  "decoded": [
+   {
+    "t": 1797724369.0273135,
+    "white": false,
+    "level": 29.0,
+    "frame": 0
+   },
+   {
+    "t": 1797724379.268813,
+    "white": true,
+    "level": 255.0,
+    "frame": 306
+   },
+   {
+    "t": 1797724380.4066045,
+    "white": false,
+    "level": 0.0,
+    "frame": 341
+   },
+   {
+    "t": 1797724381.4059172,
+    "white": true,
+    "level": 255.0,
+    "frame": 370
+   },
+   {
+    "t": 1797724382.6584082,
+    "white": false,
+    "level": 0.0,
+    "frame": 408
+   },
+   {
+    "t": 1797724383.6066265,
+    "white": true,
+    "level": 255.0,
+    "frame": 436
+   },
+   {
+    "t": 1797724384.4680681,
+    "white": false,
+    "level": 26.3,
+    "frame": 463
+   },
+   {
+    "t": 1797724385.515152,
+    "white": true,
+    "level": 255.0,
+    "frame": 494
+   },
+   {
+    "t": 1797724386.8038182,
+    "white": false,
+    "level": 0.0,
+    "frame": 532
+   },
+   {
+    "t": 1797724388.1568046,
+    "white": true,
+    "level": 255.0,
+    "frame": 573
+   },
+   {
+    "t": 1797724389.4120793,
+    "white": false,
+    "level": 0.0,
+    "frame": 611
+   },
+   {
+    "t": 1797724390.6058733,
+    "white": true,
+    "level": 255.0,
+    "frame": 646
+   },
+   {
+    "t": 1797724391.552843,
+    "white": false,
+    "level": 0.0,
+    "frame": 675
+   },
+   {
+    "t": 1797724392.4597108,
+    "white": true,
+    "level": 255.0,
+    "frame": 702
+   },
+   {
+    "t": 1797724393.3611348,
+    "white": false,
+    "level": 0.0,
+    "frame": 729
+   },
+   {
+    "t": 1797724394.65699,
+    "white": true,
+    "level": 255.0,
+    "frame": 768
+   },
+   {
+    "t": 1797724395.9034345,
+    "white": false,
+    "level": 28.7,
+    "frame": 805
+   }
+  ],
+  "obs": [
+   {
+    "t": 1797724374.7972355,
+    "white": false,
+    "level": 35.0
+   },
+   {
+    "t": 1797724380.2223516,
+    "white": true,
+    "level": 255.0
+   },
+   {
+    "t": 1797724381.3837419,
+    "white": false,
+    "level": 0.0
+   },
+   {
+    "t": 1797724382.3490696,
+    "white": true,
+    "level": 255.0
+   },
+   {
+    "t": 1797724383.6168485,
+    "white": false,
+    "level": 0.0
+   },
+   {
+    "t": 1797724384.5677547,
+    "white": true,
+    "level": 255.0
+   },
+   {
+    "t": 1797724385.450841,
+    "white": false,
+    "level": 25.7
+   },
+   {
+    "t": 1797724386.4824157,
+    "white": true,
+    "level": 255.0
+   },
+   {
+    "t": 1797724387.749483,
+    "white": false,
+    "level": 0.0
+   },
+   {
+    "t": 1797724389.1161551,
+    "white": true,
+    "level": 255.0
+   },
+   {
+    "t": 1797724390.382463,
+    "white": false,
+    "level": 0.0
+   },
+   {
+    "t": 1797724391.5504262,
+    "white": true,
+    "level": 255.0
+   },
+   {
+    "t": 1797724392.516152,
+    "white": false,
+    "level": 0.0
+   },
+   {
+    "t": 1797724393.4160783,
+    "white": true,
+    "level": 255.0
+   },
+   {
+    "t": 1797724394.31594,
+    "white": false,
+    "level": 0.0
+   },
+   {
+    "t": 1797724395.6178732,
+    "white": true,
+    "level": 255.0
+   },
+   {
+    "t": 1797724396.8496199,
+    "white": false,
+    "level": 25.0
+   }
+  ]
+ },
+ "marker_stderr": "[vost#0:0/rawvideo @ 0xaaaae2a63c70] Error submitting a packet to the muxer: Broken pipe\n    Last message repeated 1 times\n[out#0/rawvideo @ 0xaaaae2a638c0] Error muxing a packet\n[out#0/rawvideo @ 0xaaaae2a638c0] Task finished with error code: -32 (Broken pipe)\n[out#0/rawvideo @ 0xaaaae2a638c0] Terminating thread with return code -32 (Broken pipe)\n[out#0/rawvideo @ 0xaaaae2a638c0] Error writing trailer: Broken pipe\n[out#0/rawvideo @ 0xaaaae2a638c0] Error closing file: Broken pipe\n",
+ "helper_stderr": "Sending Frame view to udp://127.0.0.1:15199 for OBS; press Ctrl+C to stop.\n[aist#0:0/pcm_s16le @ 0xaaaaed10afa0] Guessed Channel Layout: stereo\nFrame Control OBS stream is ready\n"
+}

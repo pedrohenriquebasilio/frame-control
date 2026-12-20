@@ -341,8 +341,8 @@ ipcMain.handle("voice:mic-access", async (e) => {
   return status === "granted";
 });
 
-// The OBS source is local to this computer. Closing the Python relay's control
-// pipe lets it stop SSH on every platform, including Windows where SIGTERM
+// Closing the OBS helper's control pipe lets it stop SSH on every platform,
+// including Windows where SIGTERM
 // terminates Python without running its cleanup block.
 const OBS_SCRIPT = path.join(SCRIPTS, "obs-headset-source.py");
 const { createObsSource } = require("./obs-source");
@@ -369,7 +369,8 @@ const obsSource = createObsSource({
 const publicObs = () => obsSource.status();
 const stopObs = () => obsSource.stop();
 ipcMain.handle("obs:status", e => fromUi(e) ? publicObs() : null);
-ipcMain.handle("obs:start", (e, port) => fromUi(e) ? obsSource.start(activeAlias(), port) : null);
+ipcMain.handle("obs:start", (e, port, receiver, transport, key) =>
+  fromUi(e) ? obsSource.start(activeAlias(), port, receiver, transport, key) : null);
 ipcMain.handle("obs:stop", e => fromUi(e) ? stopObs() : null);
 const canPreviewObs = e => fromUi(e) && publicObs().alias === activeAlias();
 ipcMain.handle("obs:preview-open", e => canPreviewObs(e) ? obsSource.openPreview() : null);

@@ -28,6 +28,22 @@
   `internal.enableTravelMode` command shared online doesn't switch the live
   tracking on current SteamVR; see [Travel mode](docs/travel-mode.md).
 
+- **OBS on another computer** now supports encrypted SRT directly from the
+  headset. In **OBS setup**, choose **Another computer on my network**, enter
+  the receiver's private IPv4 address, and open the private URL in OBS before
+  starting. For trusted networks you can also choose an unencrypted UDP relay.
+  This computer remains the default. Neither path needs Frame Control to
+  decode video when Live is off. See the [OBS guide](docs/obs-headset-source.md).
+
+- The local OBS headset view now arrives in about 0.9 seconds instead of 0.9–2.4
+  (median 1.35 s). The Frame sends a keyframe every half second instead of
+  every two, and its muxer no longer holds back sound. Measured on a real Frame
+  into OBS 32.2 on Linux, 8 runs per side. Smoothness from 0.4.73 is unchanged.
+  The OBS guide, website guide and the app's **OBS setup** explain how to line
+  up a camera (**Video Delay (Async)**) and microphone (**Sync Offset**).
+  Windows and macOS OBS were not measured.
+  [Latency measurements](docs/evidence/obs-latency-2026-12-19/README.md).
+
 - After your headset first connects, the desktop app suggests what to do next:
   install a game or app, send a file, or get help on Discord (or Report a
   problem). It shows once, never on top of Set Up Connection, and not at all
