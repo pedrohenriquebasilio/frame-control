@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Travel mode** for planes, trains and cars (Tools → Travel mode, or search
+  "plane" in Control Center; desktop, iPhone and Android). One button turns on
+  SteamVR's own vehicle tracking, so screens drift less while the vehicle moves.
+  It stays on when the headset sleeps (SteamVR would otherwise switch it off on
+  every wake), until you turn it off or restart the headset. Tested on a real
+  Frame sitting still, not yet in a moving vehicle. The
+  `internal.enableTravelMode` command shared online doesn't switch the live
+  tracking on current SteamVR; see [Travel mode](docs/travel-mode.md).
+
 - **Wireless display** in Frame Control in VR can receive a Miracast stream
   directly on the headset. Start a session with your Developer Mode password
   and approve the sender in the panel. Experimental, video only. A Linux test

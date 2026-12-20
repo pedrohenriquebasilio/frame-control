@@ -11,7 +11,7 @@
   const SECONDARY_PAGES = ["home", "capture", "devices", "control"];
   const SECTION_PAGE = {
     library: "games", discover: "apps", android: "apps", view: "capture", shots: "capture", device: "home",
-    steamPipewire: "tools", vrTools: "tools", comfort: "tools", assistant: "tools", pad: "tools",
+    steamPipewire: "tools", vrTools: "tools", travel: "tools", comfort: "tools", assistant: "tools", pad: "tools",
     sideloaded: "games", getgames: "games", steamStore: "games", androidLibrary: "apps", appStore: "apps", linuxApps: "apps",
     display: "settings", androidSettings: "settings", transfer: "tools", media: "tools",
     artworkSettings: "settings", autoSync: "settings", power: "settings", macview: "tools", privacy: "settings",
@@ -22,7 +22,7 @@
     steamPipewire: "Steam desktop sharing", transfer: "Send to Frame", media: "Media player",
     artworkSettings: "Library artwork", autoSync: "Copy to this computer",
     pad: "Type on the headset", panels: "Panel switcher", vrTools: "VR tools",
-    comfort: "Family & comfort", androidSettings: "App display & reports",
+    travel: "Travel mode", comfort: "Family & comfort", androidSettings: "App display & reports",
     power: "Remote & power", macview: "Mac in the headset", privacy: "Privacy & updates",
     storage: "Game storage", wireless: "Wireless Adapter doctor", powerReport: "Power & heat report",
     backup: "Backup & recovery", extensions: "Extensions", decky: "Decky Loader",
