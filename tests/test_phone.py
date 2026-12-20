@@ -328,6 +328,19 @@ class Display(unittest.TestCase):
         self.finish()
         self.assertEqual(self.display.shown, 1)
 
+    def test_privacy_change_discards_queued_details_and_a_busy_retry(self):
+        self.display.add(False, "Private text")
+        self.display.poll()
+        self.display.add(True, "Incoming call: Sam")
+        self.display.add(False, "More private text")
+        self.display.discard_pending()
+        self.display.add(False, "Notification from Messages")
+        self.finish("Notification overlay creation failed: VROverlayError_KeyInUse")
+        self.now[0] += phone.Display.RETRY
+        self.display.poll()
+        self.assertEqual(self.started, ["Private text", "Notification from Messages"])
+        self.assertEqual(self.display.skipped, 3)
+
     def test_a_failure_is_reported_without_the_message(self):
         self.display.add(False, "Chat: secret")
         self.display.poll()

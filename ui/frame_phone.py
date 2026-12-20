@@ -365,6 +365,24 @@ class Display:
     def busy(self):
         return self.proc is not None or bool(self.urgent) or self.latest is not None
 
+    def discard_pending(self):
+        """Queued strings have already been formatted with the old privacy setting."""
+        self.skipped += len(self.urgent) + int(self.latest is not None)
+        self.urgent.clear()
+        self.more, self.latest = 0, None
+        # An in-flight command may report KeyInUse. Don't retry its old text.
+        self.message = None
+
+    def stop(self):
+        self.discard_pending()
+        if self.proc is not None:
+            try:
+                self.proc.wait(timeout=.5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+            self.poll()
+
     def poll(self):
         """Reap the message showing, start the next. The error to report, or None."""
         error = None
@@ -373,7 +391,9 @@ class Display:
                 return None
             result = vrcmd_result(self.proc)
             self.proc, message = None, self.message
-            if result == "busy":
+            if result == "busy" and message is None:
+                self.skipped += 1
+            elif result == "busy":
                 self.urgent.insert(0, message)  # taken by another message: same turn, next time
                 self.wait_until = self.clock() + self.RETRY
             elif result == "failed":
@@ -509,8 +529,11 @@ def forward(call, display, monitor):
     while True:
         config = read_config()
         if not config["enabled"]:
+            display.stop()
             save(force=True)
             return
+        if config["privacy"] != fwd.privacy:
+            display.discard_pending()
         fwd.privacy = config["privacy"]
         try:
             start_kdeconnect()
@@ -553,6 +576,16 @@ def pump(proc, fwd, display, call, save):
             else:
                 cut = len(held)
             ready, held = held[:cut], held[cut:]
+            # An action can change the setting while we're waiting on D-Bus
+            # or while a previous SteamVR overlay owns the notification slot.
+            if ready or display.busy():
+                config = read_config()
+                if not config["enabled"]:
+                    return False
+                if config["privacy"] != fwd.privacy:
+                    display.discard_pending()
+                    fwd.privacy = config["privacy"]
+                    save()
             for sig in parse_monitor(ready):
                 deliver(sig, fwd, display, call, save)
             shown = display.shown
@@ -566,7 +599,6 @@ def pump(proc, fwd, display, call, save):
                 config = read_config()
                 if not config["enabled"] or not agent.listening():
                     return False
-                fwd.privacy = config["privacy"]
                 save()
     finally:
         sel.close()

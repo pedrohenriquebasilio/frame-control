@@ -888,6 +888,10 @@ def headset_cast(body):
         raise Failure("Wireless display is available only in the local VR panel.", 403)
     with _cast_lock:
         if _cast is None:
+            # The panel checks this at cold start alongside Decky and games.
+            # No session can exist in this server before the first Start.
+            if body.get("action") in ("status", "stop"):
+                return {"state": "off"}
             import frame_miracast_headset
             _cast = frame_miracast_headset.Receiver()
     try:
