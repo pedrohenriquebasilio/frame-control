@@ -52,7 +52,7 @@ iframe{display:block;width:100%;height:560px;background:#0d1925;border:1px solid
 </section>
 <section class="block" id="cast" aria-labelledby="castHeading">
   <h2 id="castHeading">Wireless display <small>Experimental</small></h2>
-  <p class="intro">Cast a Miracast screen directly to this Frame. Video only. Wi-Fi may briefly slow down.</p>
+  <p class="intro">Cast a Miracast screen directly to this Frame. Sound and control start off. Wi-Fi may briefly slow down.</p>
   <div class="row">
     <p id="castStatus" role="status" aria-live="polite"></p>
     <button id="castEnable">Set up casting</button>
@@ -631,7 +631,7 @@ function wirelessDisplay(){
       approval.hidden=s.state!=='approval';
       if(!idle){setup.hidden=true;password.value='';}
       status.textContent=s.state==='approval'?('Allow '+s.name+' ('+s.address+') to cast?'):
-        playing?('Miracast · '+s.mode+(s.input?' · Pointer enabled':' · View only')):
+        playing?('Miracast · '+s.mode+(s.control?' · Control on':' · View only')):
         s.message||messages[s.state]||'';
       if(playing&&viewer.hidden){
         const {url}=await request({action:'view'});

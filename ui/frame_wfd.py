@@ -1,5 +1,5 @@
 """Wi-Fi Display (Miracast) sink protocol: RTSP negotiation, RTP/MPEG-TS to
-H.264 access units, and UIBC input. No sockets here; frame_miracast_agent.py
+H.264 and LPCM, and UIBC input. No sockets here. frame_miracast_agent.py
 does the I/O. Section numbers refer to the Miracast Specification v2.3. Its
 revision table lists only editorial changes since v2.0 (2017).
 
@@ -8,6 +8,7 @@ receiver never listens on TCP.
 """
 from dataclasses import dataclass, field
 import re
+import time
 
 MAX_HEADER = 16 * 1024
 MAX_BODY = 64 * 1024
@@ -22,10 +23,32 @@ CEA_MASK = sum(1 << i for i in CEA)
 VIDEO_FORMATS = ', '.join('%02X 10 %08X 00000000 00000000 00 0000 0000 00 none none' % (profile, CEA_MASK)
                           for profile in (0x01, 0x02))
 VIDEO_FORMATS = '00 00 ' + VIDEO_FORMATS
-# LPCM 48 kHz 16-bit stereo is mandatory for a primary sink (3.4.1). Audio is
-# accepted and dropped for now.
+# LPCM 48 kHz 16-bit stereo is mandatory for a primary sink (3.4.1).
 AUDIO_CODECS = 'LPCM 00000002 00'
-UIBC_CAPABILITY = 'input_category_list=GENERIC;generic_cap_list=Mouse, SingleTouch;hidc_cap_list=none;port=none'
+UIBC_CAPABILITY = ('input_category_list=GENERIC, HIDC;generic_cap_list=Mouse, SingleTouch;'
+                   'hidc_cap_list=Keyboard/USB;port=none')
+
+
+def uibc_capabilities(value):
+    """Only accept input paths in both our M3 and the sender's M4/M14."""
+    fields = {}
+    for part in value.lower().split(';'):
+        name, _, items = part.partition('=')
+        fields[name.strip()] = items.strip()
+
+    def entries(name):
+        return {s.strip() for s in fields.get(name, '').split(',')}
+
+    categories = entries('input_category_list')
+    devices = set()
+    if 'generic' in categories:
+        devices.update(entries('generic_cap_list') & {'mouse', 'singletouch'})
+    if 'hidc' in categories and 'keyboard/usb' in entries('hidc_cap_list'):
+        devices.add('keyboard')
+    port = fields.get('port', '')
+    if not devices or not re.fullmatch('[0-9]{1,5}', port) or not 0 < int(port) <= 65535:
+        return 0, frozenset()
+    return int(port), frozenset(devices)
 
 
 class ProtocolError(Exception):
@@ -136,8 +159,10 @@ class Negotiated:
     url: str = ''
     session: str = ''
     timeout: int = 60
+    lpcm: bool = False
     uibc_port: int = 0
     uibc_enabled: bool = False
+    devices: frozenset = frozenset()
 
 
 @dataclass
@@ -211,9 +236,15 @@ class SinkSession:
                 return [self._reply(msg, 406, 'Not Acceptable')]
         if 'wfd_presentation_url' in params:
             n.url = params['wfd_presentation_url'].split()[0]
+        if 'wfd_audio_codecs' in params:
+            # A single selected mode, never a capability mask or a fallback
+            # guess based on the PMT. Other formats leave video playable.
+            lpcm = bool(re.fullmatch(r'LPCM\s+00000002\s+[0-9a-f]{2}', params['wfd_audio_codecs'], re.I))
+            if self.state == 'playing' and lpcm != n.lpcm:
+                self.events.append(('lpcm', lpcm))
+            n.lpcm = lpcm
         if 'wfd_uibc_capability' in params:
-            port = re.search(r'port=(\d+)', params['wfd_uibc_capability'])
-            n.uibc_port = int(port.group(1)) if port and 0 < int(port.group(1)) < 65536 else 0
+            n.uibc_port, n.devices = uibc_capabilities(params['wfd_uibc_capability'])
         if 'wfd_uibc_setting' in params:
             n.uibc_enabled = params['wfd_uibc_setting'].lower() == 'enable'
         if {'wfd_uibc_capability', 'wfd_uibc_setting'} & params.keys():
@@ -266,7 +297,8 @@ class SinkSession:
         """M13 (6.4.13). Only while playing."""
         if self.state != 'playing':
             return b''
-        return self._request('SET_PARAMETER', 'rtsp://localhost/wfd1.0', 'idr', body='wfd_idr_request\r\n')
+        return self._request('SET_PARAMETER', 'rtsp://localhost/wfd1.0', 'idr',
+                             [('Session', self.negotiated.session)], body='wfd_idr_request\r\n')
 
     def teardown(self):
         n = self.negotiated
@@ -286,6 +318,16 @@ class AccessUnit:
     pts: int
 
 
+@dataclass
+class AudioBlock:
+    data: bytes  # 480 interleaved stereo frames, signed 16-bit big-endian
+    pts: int
+
+
+def _pts(b):
+    return (b[0] >> 1 & 7) << 30 | b[1] << 22 | (b[2] >> 1) << 15 | b[3] << 7 | b[4] >> 1
+
+
 def nal_types(au):
     i, out = 0, []
     while True:
@@ -297,42 +339,81 @@ def nal_types(au):
 
 
 class Demuxer:
-    """RTP (payload type 33, RFC 3551) carrying MPEG-TS; finds the H.264
-    stream through PAT/PMT and returns one access unit per PES packet.
-    `lost` turns true on an RTP or TS gap until the next keyframe."""
+    """RTP (payload type 33, RFC 3551) carrying H.264 and WFD LPCM.
+    Reorder briefly only at a hole. TS continuity tells us which stream
+    was damaged, so e.g. a missed audio packet doesn't stall the picture."""
+    REORDER_PACKETS = 8
+    REORDER_SECONDS = .012
+
     def __init__(self):
         self.rtp_seq = None
-        self.pmt_pid = self.video_pid = None
+        self.pending = {}
+        self.pmt_pid = self.video_pid = self.audio_pid = None
         self.cc = {}
         self.pes = bytearray()
+        self.audio = bytearray()
         self.pts = 0
         self.lost = False
         self.sps = self.pps = b''
-        self.gaps = 0
+        self.gaps = self.missing = self.reordered = self.late = 0
+        self.video_gaps = self.audio_gaps = self.discarded = 0
 
-    def push(self, datagram):
-        if len(datagram) < 12 or datagram[0] >> 6 != 2:
-            return []
-        pt = datagram[1] & 0x7f
-        if pt != 33:
+    def push(self, datagram, now=None):
+        if len(datagram) < 12 or datagram[0] >> 6 != 2 or datagram[1] & 0x7f != 33:
             return []
         seq = int.from_bytes(datagram[2:4], 'big')
-        if self.rtp_seq is not None and seq != (self.rtp_seq + 1) & 0xffff:
-            self._gap()
-        self.rtp_seq = seq
         start = 12 + 4 * (datagram[0] & 0x0f)
         if datagram[0] & 0x10:
             if len(datagram) < start + 4:
                 return []
             start += 4 + 4 * int.from_bytes(datagram[start + 2:start + 4], 'big')
         end = len(datagram) - (datagram[-1] if datagram[0] & 0x20 else 0)
+        if end <= start or (end - start) % 188:
+            return []
+        if self.rtp_seq is None:
+            self.rtp_seq = (seq - 1) & 0xffff
+        distance = (seq - self.rtp_seq) & 0xffff
+        if distance == 1 and not self.pending:
+            self.rtp_seq = seq
+            return self._payload(datagram[start:end])
+        if not 0 < distance < 0x8000 or seq in self.pending:
+            self.late += 1
+            return []
+        if now is None:
+            now = time.monotonic()
+        self.pending[seq] = (now, datagram[start:end])
+        return self.drain(now)
+
+    def drain(self, now=None):
+        """Expire a hole even when the sender goes quiet after a burst."""
+        if now is None:
+            now = time.monotonic()
         out = []
-        for i in range(start, end - 187, 188):
-            out += self._ts(datagram[i:i + 188])
+        while self.pending:
+            seq = (self.rtp_seq + 1) & 0xffff
+            if seq not in self.pending:
+                if (len(self.pending) < self.REORDER_PACKETS and
+                        now - min(t for t, _ in self.pending.values()) < self.REORDER_SECONDS):
+                    break
+                nearest = min(self.pending, key=lambda n: (n - seq) & 0xffff)
+                self.missing += (nearest - seq) & 0xffff
+                self.gaps += 1
+                seq = nearest
+            elif len(self.pending) > 1 and seq != next(iter(self.pending)):
+                self.reordered += 1
+            self.rtp_seq = seq
+            out += self._payload(self.pending.pop(seq)[1])
         return out
 
-    def _gap(self):
-        self.gaps += 1
+    def _payload(self, data):
+        out = []
+        for i in range(0, len(data), 188):
+            out += self._ts(data[i:i + 188])
+        return out
+
+    def _video_gap(self):
+        self.video_gaps += 1
+        self.pes.clear()
         self.lost = True
 
     def _ts(self, p):
@@ -341,15 +422,22 @@ class Demuxer:
         pid = (p[1] & 0x1f) << 8 | p[2]
         pusi = bool(p[1] & 0x40)
         afc = p[3] >> 4 & 3
-        if pid == 0x1fff or not afc & 1:
+        if pid == 0x1fff or not afc & 1 or pid not in (0, self.pmt_pid, self.video_pid, self.audio_pid):
             return []
         cc = p[3] & 0x0f
-        prev = self.cc.get(pid)
-        if prev is not None and cc != (prev + 1) & 0x0f and cc != prev:
-            self._gap()
-        self.cc[pid] = cc
         i = 4 + (1 + p[4] if afc & 2 else 0)
-        if i >= 188:
+        damaged = i >= 188 or p[1] & 0x80 or p[3] & 0xc0
+        prev = self.cc.get(pid)
+        if prev == p:
+            return []  # exact duplicate TS packet
+        self.cc[pid] = p
+        if damaged or (prev and cc != (prev[3] + 1) & 0x0f):
+            if pid == self.video_pid:
+                self._video_gap()
+            elif pid == self.audio_pid:
+                self.audio.clear()
+                self.audio_gaps += 1
+        if damaged:
             return []
         payload = p[i:]
         if pid == 0:
@@ -358,6 +446,8 @@ class Demuxer:
             self._pmt(payload, pusi)
         elif pid == self.video_pid:
             return self._video(payload, pusi)
+        elif pid == self.audio_pid:
+            return self._audio(payload, pusi)
         return []
 
     @staticmethod
@@ -387,30 +477,64 @@ class Demuxer:
         if s is None or len(s) < 16 or s[0] != 2:
             return
         i = 12 + ((s[10] & 0x0f) << 8 | s[11])
+        video = audio = None
         while i + 5 <= len(s) - 4:
             stream_type, pid = s[i], (s[i + 1] & 0x1f) << 8 | s[i + 2]
-            if stream_type == 0x1b:
-                self.video_pid = pid
-                return
+            if stream_type == 0x1b and video is None:
+                video = pid
+            elif stream_type == 0x83 and audio is None:
+                audio = pid
             i += 5 + ((s[i + 3] & 0x0f) << 8 | s[i + 4])
+        if i != len(s) - 4:
+            return
+        if video != self.video_pid:
+            self.pes.clear()
+            self.sps = self.pps = b''
+            self.video_pid = video
+        if audio != self.audio_pid:
+            self.audio.clear()
+            self.audio_pid = audio
+
+    def _audio(self, payload, pusi):
+        # Table 106. A complete private_stream_1 PES carries six 80-sample
+        # AUs. Use its declared length so no following packet is needed.
+        if pusi:
+            self.audio.clear()
+        elif not self.audio:
+            return []
+        self.audio += payload
+        b = self.audio
+        if len(b) < 9:
+            return []
+        header = 9 + b[8]
+        size = 6 + int.from_bytes(b[4:6], 'big')
+        if (b[:4] != b'\x00\x00\x01\xbd' or b[6] & 0xf0 != 0x80 or b[7] != 0x80 or
+                header < 14 or size != header + 4 + 1920 or len(b) > size):
+            b.clear()
+            return []
+        if len(b) < size:
+            return []
+        self.audio = bytearray()
+        if b[header:header + 4] != b'\xa0\x06\x00\x11':
+            return []
+        return [AudioBlock(bytes(b[header + 4:]), _pts(b[9:14]))]
 
     def _video(self, payload, pusi):
         out = []
         if pusi:
             out = self.flush()
-            if len(payload) < 9 or payload[:3] != b'\x00\x00\x01':
+            if len(payload) < 9 or payload[:3] != b'\x00\x00\x01' or 9 + payload[8] > len(payload):
+                self._video_gap()
                 return out
             flags, header = payload[7], payload[8]
             if flags & 0x80 and len(payload) >= 14:
-                b = payload[9:14]
-                self.pts = ((b[0] >> 1 & 7) << 30 | b[1] << 22 | (b[2] >> 1) << 15 | b[3] << 7 | b[4] >> 1)
+                self.pts = _pts(payload[9:14])
             payload = payload[9 + header:]
         elif not self.pes:
             return out  # joined mid-PES
         self.pes += payload
         if len(self.pes) > 8 * 1024 * 1024:
-            self.pes.clear()
-            self._gap()
+            self._video_gap()
         return out
 
     def flush(self):
@@ -428,11 +552,15 @@ class Demuxer:
                     self.pps = b'\x00' + unit
         key = any(t == 5 for t, _ in types)
         if key:
-            if not any(t == 7 for t, _ in types):
+            if not {7, 8}.issubset(t for t, _ in types):
                 if not (self.sps and self.pps):
+                    self.lost = True
                     return []
                 au = self.sps + self.pps + au
             self.lost = False
+        elif self.lost:
+            self.discarded += 1
+            return []
         return [AccessUnit(au, key, self.pts)]
 
 
@@ -461,13 +589,38 @@ def uibc_scroll(type_id, notches):
     return uibc_generic(type_id, value.to_bytes(2, 'big'))
 
 
+# USB HID Usage Tables, page 0x07. Only physical key positions, never text,
+# clipboard contents, system keys or shortcuts involving Ctrl/Alt/Meta.
+KEYS = {
+    **{'Key' + chr(65 + i): 4 + i for i in range(26)},
+    **{'Digit' + digit: 30 + i for i, digit in enumerate('1234567890')},
+    'Enter': 40, 'Backspace': 42, 'Tab': 43, 'Space': 44, 'Minus': 45, 'Equal': 46,
+    'BracketLeft': 47, 'BracketRight': 48, 'Backslash': 49, 'Semicolon': 51, 'Quote': 52,
+    'Backquote': 53, 'Comma': 54, 'Period': 55, 'Slash': 56, 'Home': 74, 'PageUp': 75,
+    'Delete': 76, 'End': 77, 'PageDown': 78, 'ArrowRight': 79, 'ArrowLeft': 80,
+    'ArrowDown': 81, 'ArrowUp': 82,
+}
+SHIFT = {'ShiftLeft': 2, 'ShiftRight': 32}
+
+
+def uibc_keyboard(held):
+    # Tables 22–24: HIDC, USB keyboard, input report, 8-byte default
+    # descriptor (modifiers, reserved, six usages), one byte of padding.
+    modifiers = sum(SHIFT.get(code, 0) for code in held)
+    keys = bytes(sorted(KEYS[code] for code in held if code in KEYS))
+    return (b'\x00\x01\x00\x12\x01\x00\x00\x00\x08' + bytes([modifiers, 0]) +
+            keys.ljust(6, b'\x00') + b'\x00')
+
+
 class InputMapper:
     """Viewer events (ui/mac-view.html) to UIBC packets. x and y arrive as
     0..1 of the picture and leave as pixels of the negotiated mode."""
     WHEEL_PIXELS = 48
 
-    def __init__(self, width, height):
+    def __init__(self, width, height, devices=('mouse',)):
         self.width, self.height = width, height
+        self.devices = devices
+        self.held = set()
         self.pressed = None
         self.carry = [0.0, 0.0]
 
@@ -481,7 +634,22 @@ class InputMapper:
         t = m.get('t')
         if t == 'release':
             return self.release()
-        if t == 'm':
+        if t == 'k' and 'keyboard' in self.devices:
+            if m.keys() - {'t', 'e', 'code'}:
+                return []
+            code = m.get('code')
+            if code not in KEYS and code not in SHIFT:
+                return []
+            if m.get('e') == 'down' and code not in self.held:
+                if code in KEYS and len(self.held.intersection(KEYS)) >= 6:
+                    return []
+                self.held.add(code)
+            elif m.get('e') == 'up' and code in self.held:
+                self.held.remove(code)
+            else:
+                return []
+            return [uibc_keyboard(self.held)]
+        if t == 'm' and ('mouse' in self.devices or 'singletouch' in self.devices):
             point = self._point(m)
             if m.get('e') == 'down' and m.get('b', 0) == 0 and point:
                 self.pressed = point
@@ -490,9 +658,9 @@ class InputMapper:
                 self.pressed = point
                 return [uibc_pointer(MOVE, *point)]
             if m.get('e') == 'up' and self.pressed:
-                return self.release(point)
+                return self._pointer_up(point)
             return []
-        if t == 'wheel':
+        if t == 'wheel' and 'mouse' in self.devices:
             out = []
             for axis, key, type_id in ((0, 'dx', HSCROLL), (1, 'dy', VSCROLL)):
                 self.carry[axis] += float(m.get(key, 0))
@@ -503,8 +671,16 @@ class InputMapper:
             return out
         return []
 
-    def release(self, point=None):
+    def _pointer_up(self, point=None):
         if not self.pressed:
             return []
         point, self.pressed = point or self.pressed, None
         return [uibc_pointer(UP, *point)]
+
+    def release(self):
+        out = self._pointer_up()
+        self.carry = [0.0, 0.0]
+        if self.held:
+            self.held.clear()
+            out.append(uibc_keyboard(self.held))
+        return out

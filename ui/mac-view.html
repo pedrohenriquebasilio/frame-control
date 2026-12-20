@@ -18,16 +18,23 @@
   #note[hidden] { display: block; opacity: 0; }
   #hud { position: fixed; left: 8px; top: 8px; font: 12px/1.35 ui-monospace, monospace; color: #dfe;
          background: rgba(0,0,0,.72); padding: 6px 9px; border-radius: 6px; pointer-events: none; white-space: pre; }
-  #switchWindow { position: fixed; right: 12px; bottom: 12px; z-index: 2; min-height: 44px;
+  #switchWindow, #castTools { position: fixed; right: 12px; bottom: 12px; z-index: 2; }
+  button { min-height: 44px;
           padding: 8px 14px; border: 1px solid #a8c8d9; border-radius: 7px;
           background: rgba(19,35,48,.9); color: #fff; font: 15px system-ui, sans-serif; cursor: pointer; }
-  #switchWindow:focus-visible { outline: 3px solid #66c0f4; outline-offset: 3px; }
-  #switchWindow:disabled { opacity: .5; cursor: default; }
+  button:focus-visible { outline: 3px solid #66c0f4; outline-offset: 3px; }
+  button:disabled { opacity: .5; cursor: default; }
+  #castTools button[aria-pressed=true] { background: #145477; border-color: #8cd8ff; }
+  #castTools #castControl[aria-pressed=true] { background: #873523; border-color: #ffb59d; }
 </style>
 </head>
 <body>
 <canvas id="c" width="16" height="9"></canvas>
 <button id="switchWindow" type="button" hidden>Switch window</button>
+<div id="castTools" hidden>
+  <button id="castSound" type="button" hidden>Play audio</button>
+  <button id="castControl" type="button" hidden>Enable control</button>
+</div>
 <div id="note">Connecting to your computer…</div>
 <div id="hud" hidden></div>
 <script>
@@ -36,8 +43,7 @@ const q = new URLSearchParams(location.search);
 // t: a single-use ticket from Frame Control. After the first connection the
 // Mac sends a reconnect key, kept only in memory.
 const src = q.get("src") || "test", ticket = q.get("t") || "", tag = q.get("tag") || "", host = q.get("host") || "";
-document.title = host === "miracast" ? "Wireless display" : host === "windows" ? "PC" : "Mac";
-if (host === "miracast") document.getElementById("note").textContent = "Connecting to the sender…";
+const casting = host === "miracast" || src === "display:miracast";
 let reconnectKey = "";
 const c = document.getElementById("c"), ctx = c.getContext("2d", { alpha: false, desynchronized: true });
 const note = document.getElementById("note");
@@ -126,7 +132,8 @@ function onStats(m) {
 }
 showHud(q.get("stats") === "1");
 // Frame Control finds this window on the Frame by the tag in its title.
-document.title = tag ? `Mac [${tag}]` : "Mac";
+const title = casting ? "Wireless display" : host === "windows" ? "PC" : "Mac";
+document.title = tag ? `${title} [${tag}]` : title;
 let failedStarts = 0;
 let ws = null, dec = null, codecString = "", needKey = true, closing = false, retry = 0, noteTimer = 0, lastError = "";
 
@@ -138,6 +145,94 @@ function show(text, ms) {
 }
 
 function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+
+// Control belongs to one viewer connection. A new offer, lost focus or
+// reconnect always requires a fresh click inside this viewer.
+const castTools = document.getElementById("castTools"), castControl = document.getElementById("castControl");
+const castSound = document.getElementById("castSound");
+let devices = [], generation = 0, controlling = false, requested = false;
+function displayControl(on) {
+  controlling = on;
+  castControl.setAttribute("aria-pressed", String(on));
+  const kinds = [];
+  if (devices.includes("mouse") || devices.includes("singletouch")) kinds.push("pointer");
+  if (devices.includes("keyboard")) kinds.push("keyboard");
+  castControl.hidden = !kinds.length;
+  castControl.textContent = on ? "Stop control" : "Enable " + kinds.join(" and ");
+}
+function stopControl() {
+  if (!casting) return;
+  if (requested || controlling) send({ t: "control", enabled: false });
+  requested = false;
+  pendingMove = null;
+  dropWheelCarry();
+  displayControl(false);
+}
+function castOffer(m) {
+  stopControl();
+  generation = m.generation;
+  devices = m.devices || [];
+  displayControl(false);
+}
+castControl.addEventListener("click", e => {
+  if (!casting || !e.isTrusted || !devices.length) return;
+  if (requested || controlling) return stopControl();
+  c.tabIndex = -1;
+  c.focus();
+  requested = true;
+  send({ t: "control", enabled: true, generation });
+});
+
+// Each WFD LPCM block contains 10 ms of 48 kHz stereo. Schedule by 33-bit
+// MPEG PTS, leaving silence for holes. Bound the lead and rebase after stalls.
+let audio = null, audioAt = 0, audioPts = null;
+function muteCast() {
+  if (!audio) return;
+  const context = audio;
+  audio = audioPts = null;
+  context.close().catch(() => {});
+  castSound.textContent = "Play audio";
+  castSound.setAttribute("aria-pressed", "false");
+  send({ t: "audio", enabled: false });
+}
+castSound.addEventListener("click", async e => {
+  if (!casting || !e.isTrusted || castSound.hidden) return;
+  if (controlling) c.focus();
+  if (audio) return muteCast();
+  try {
+    const context = audio = new AudioContext({ latencyHint: "interactive" });
+    await context.resume();
+    if (audio !== context) return;
+    castSound.textContent = "Mute audio";
+    castSound.setAttribute("aria-pressed", "true");
+    send({ t: "audio", enabled: true });
+  } catch (err) {
+    muteCast();
+    show("Couldn't start audio. Try Play audio again.", 4000);
+  }
+});
+function onLpcm(view) {
+  if (!audio || audio.state !== "running" || view.byteLength !== 1929) return;
+  const pts = Number(view.getBigUint64(1)), now = audio.currentTime;
+  const delta = (pts - audioPts + 2 ** 33) % (2 ** 33);
+  if (audioPts !== null && !delta) return;
+  let start = audioAt + delta / 90000;
+  if (audioPts === null || start < now) start = now + .04;
+  else if (delta > 9000) start = Math.max(now + .04, audioAt + .01);
+  if (start > now + .15) return;
+  audioAt = start;
+  audioPts = pts;
+  const buffer = audio.createBuffer(2, 480, 48000);
+  for (let channel = 0; channel < 2; channel++) {
+    const samples = buffer.getChannelData(channel);
+    for (let i = 0; i < 480; i++) samples[i] = view.getInt16(9 + i * 4 + channel * 2) / 32768;
+  }
+  const block = audio.createBufferSource();
+  block.buffer = buffer;
+  block.connect(audio.destination);
+  block.start(audioAt);
+  stats.audioBlocks = (stats.audioBlocks || 0) + 1;
+}
 function windowSwitchEvents(hostName) {
   const code = hostName === "mac" ? "MetaLeft" : hostName === "windows" ? "AltLeft" : "";
   if (!code) return [];
@@ -263,6 +358,7 @@ async function connect() {
     if (typeof ev.data === "string") return control(JSON.parse(ev.data));
     const now = performance.now(), b = new Uint8Array(ev.data);
     stats.bytes += b.length;
+    if (casting && b[0] === 2) return onLpcm(new DataView(ev.data));
     if (b.length < 18) return;
     // flags (1 = keyframe), pts µs, sequence number, input echoed; big-endian.
     const v = new DataView(ev.data), isKey = (b[0] & 1) === 1, seq = v.getUint32(9);
@@ -273,6 +369,11 @@ async function connect() {
   ws.onclose = () => {
     dropWheelCarry();
     ws = null;
+    if (casting) {
+      stopControl();
+      muteCast();
+      castTools.hidden = true;
+    }
     clearInterval(pingTimer);
     if (closing) return;
     // Refused before ever getting a key: the ticket expired or was revoked,
@@ -293,12 +394,30 @@ async function connect() {
 function control(m) {
   if (m.t === "pong") return onPong(m);
   if (m.t === "stats") return onStats(m);
-  if (m.t === "bench") return bench(m);
+  if (m.t === "bench" && !casting) return bench(m);
+  if (casting && m.t === "uibc") return castOffer(m);
+  if (casting && m.t === "lpcm") {
+    muteCast();
+    castSound.hidden = !m.enabled;
+    return;
+  }
+  if (casting && m.t === "control") {
+    if (m.generation !== generation || !requested) return;
+    requested = false;
+    displayControl(m.enabled);
+    if (!controlling) show("Control is unavailable. Check the sender or another open view.", 4000);
+    return;
+  }
   if (m.t === "hello") {
     reconnectKey = m.r;
     send({ t: "ack" });  // the ticket is spent only now
   } else if (m.t === "info") {
     stats.info = m;
+    if (casting) {
+      castTools.hidden = false;
+      castSound.hidden = !m.lpcm;
+      castOffer(m);
+    }
     warmMs = Math.max(0, +m.warm || 0);
     const name = m.title && m.app && m.title !== m.app ? `${m.title} — ${m.app}` : (m.title || m.app || "Mac");
     document.title = tag ? `${name} [${tag}]` : name;
@@ -355,8 +474,13 @@ function flushMove() {
   if (pendingMove) { send(pendingMove); lastMove = performance.now(); }
   pendingMove = null;
 }
+function ignorePointer(e) {
+  if (!casting) return e.target === switchButton;
+  return !controlling || !e.isTrusted || e.target !== c ||
+    !(devices.includes("mouse") || devices.includes("singletouch"));
+}
 addEventListener("pointermove", e => {
-  if (e.target === switchButton) return;
+  if (ignorePointer(e)) return;
   const p = toPicture(e);
   if (!p.inside && !e.buttons) return;
   pendingMove = { t: "m", e: "move", x: p.x, y: p.y };
@@ -367,16 +491,17 @@ addEventListener("pointermove", e => {
   setTimeout(flushMove, wait);
 });
 addEventListener("pointerdown", e => {
-  if (e.target === switchButton) return;
+  if (ignorePointer(e)) return;
   const p = toPicture(e);
   if (!p.inside) return;
+  if (casting) c.focus();
   if (e.pointerId !== undefined) try { c.setPointerCapture(e.pointerId); } catch (err) {}
   pendingMove = null;
   send(stamp({ t: "m", e: "down", b: e.button < 0 ? 0 : e.button, x: p.x, y: p.y }, e));
   e.preventDefault();
 });
 addEventListener("pointerup", e => {
-  if (e.target === switchButton) return;
+  if (ignorePointer(e)) return;
   const p = toPicture(e);
   send({ t: "m", e: "up", b: e.button < 0 ? 0 : e.button, x: p.x, y: p.y });
 });
@@ -395,7 +520,7 @@ const wheelCarry = { x: 0, y: 0 };
 // A leftover fraction belongs to the gesture in progress, not the next one.
 function dropWheelCarry() { wheelCarry.x = wheelCarry.y = 0; }
 addEventListener("wheel", e => {
-  if (e.target === switchButton) return;
+  if (ignorePointer(e) || (casting && !devices.includes("mouse"))) return;
   const p = toPicture(e), unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? innerHeight : 1;
   // CGEvent's pixel wheel fields are integers. SteamVR's thumbstick sends
   // smaller smooth deltas, so keep them until they add up to a real pixel.
@@ -409,6 +534,15 @@ function mods(e) {
 }
 function onKey(e, down) {
   if (e.target === switchButton) return;  // let Enter/Space activate the button
+  if (casting) {
+    if (!controlling || !e.isTrusted || e.target !== c || document.activeElement !== c) return;
+    if (e.code === "Escape") return stopControl();
+    if (!devices.includes("keyboard") || e.isComposing) return;
+    if (e.ctrlKey || e.altKey || e.metaKey) return send({ t: "release" });
+    // Never send text, key labels, clipboard data or IME composition.
+    if (!e.repeat) send({ t: "k", e: down ? "down" : "up", code: e.code });
+    return e.preventDefault();
+  }
   // Ctrl+Alt+Shift+S shows the numbers; it isn't sent to the Mac.
   if (e.code === "KeyS" && e.ctrlKey && e.altKey && e.shiftKey) {
     if (down) showHud(hud.hidden);
@@ -444,9 +578,13 @@ function bench(m) {
 }
 addEventListener("keydown", e => onKey(e, true));
 addEventListener("keyup", e => onKey(e, false));
-addEventListener("blur", () => { dropWheelCarry(); send({ t: "release" }); });
+addEventListener("blur", () => { dropWheelCarry(); if (casting) stopControl(); else send({ t: "release" }); });
+if (casting) {
+  document.addEventListener("visibilitychange", () => { if (document.hidden) stopControl(); });
+  c.addEventListener("blur", () => { if (controlling) send({ t: "release" }); });
+}
 
-show("Connecting to your computer…");
+show(casting ? "Connecting to the sender…" : "Connecting to your computer…");
 connect();
 </script>
 </body>

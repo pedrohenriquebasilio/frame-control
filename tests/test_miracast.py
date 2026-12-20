@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import random
+import shutil
 import socket
 import struct
 import subprocess
@@ -138,6 +139,33 @@ class RtspTest(unittest.TestCase):
         s2.receive(req('OPTIONS', 1, headers='Require: org.wfa.wfd1.0\r\n'))
         self.assertEqual(parse_out(s2.receive(req('SET_PARAMETER', 5, 'wfd_trigger_method: SETUP\r\n'))[0]).status, 455)
 
+    def test_audio_requires_single_negotiated_48khz_stereo_mode(self):
+        s = wfd.SinkSession(5000)
+        negotiate(s)
+        self.assertFalse(s.negotiated.lpcm)
+        for selection in ('LPCM 00000002 ff', 'none', 'AAC 00000001 00', 'LPCM 00000003 00',
+                          'LPCM 00000002 00, AAC 00000001 00'):
+            s.receive(req('SET_PARAMETER', 8, 'wfd_audio_codecs: ' + selection))
+            self.assertEqual(s.negotiated.lpcm, selection == 'LPCM 00000002 ff')
+
+    def test_uibc_needs_category_device_port_and_enable(self):
+        s = wfd.SinkSession(5000)
+        negotiate(s)
+        self.assertEqual(s.negotiated.devices, {'mouse'})
+        for cap in ('none', 'input_category_list=GENERIC;hidc_cap_list=Keyboard/USB;port=1234',
+                    'input_category_list=HIDC;hidc_cap_list=Keyboard/BT;port=1234',
+                    'input_category_list=HIDC;hidc_cap_list=Keyboard/USB;port=70000',
+                    'input_category_list=HIDC;hidc_cap_list=Keyboard/USB;support=1234'):
+            s.receive(req('SET_PARAMETER', 7, 'wfd_uibc_capability: ' + cap))
+            self.assertEqual(s.events[-1], ('uibc', 0))
+        s.receive(req('SET_PARAMETER', 8, 'wfd_uibc_setting: disable'))
+        cap = 'input_category_list=HIDC; generic_cap_list=Mouse; hidc_cap_list=Keyboard/USB; port=1234'
+        s.receive(req('SET_PARAMETER', 9, 'wfd_uibc_capability: ' + cap))
+        self.assertEqual(s.events[-1], ('uibc', 0))
+        self.assertEqual(s.negotiated.devices, {'keyboard'})
+        s.receive(req('SET_PARAMETER', 10, 'wfd_uibc_setting: enable'))
+        self.assertEqual(s.events[-1], ('uibc', 1234))
+
     def test_m4_rejects_unsupported_modes_and_wrong_port(self):
         s = wfd.SinkSession(5000)
         bad = M4.replace('00000080 00000000 00000000', '00000004 00000000 00000000')  # 480i
@@ -166,6 +194,7 @@ class RtspTest(unittest.TestCase):
         negotiate(s)
         idr = parse_out(s.request_idr())
         self.assertEqual((idr.method, idr.body), ('SET_PARAMETER', b'wfd_idr_request\r\n'))
+        self.assertEqual(idr.headers['session'], 'abc')
         out = s.receive(req('SET_PARAMETER', 20, 'wfd_trigger_method: TEARDOWN\r\n'))
         td = parse_out(out[1])
         self.assertEqual((td.method, td.headers['session']), ('TEARDOWN', 'abc'))
@@ -179,6 +208,37 @@ class RtspTest(unittest.TestCase):
 
 
 class DemuxTest(unittest.TestCase):
+    def test_four_second_impaired_av_replay(self):
+        # Set WFD_TEST_CLIP to exercise the same loss pattern with a real
+        # 30-frame, single-GOP, Annex B clip and verify FFmpeg decodes it.
+        clip = os.environ.get('WFD_TEST_CLIP')
+        frames = (wfd_sim.read_clip(clip) if clip else
+                  [au + b'x' * 4096 for au, _ in wfd_sim.synthetic_aus(30, gop=30)])
+        self.assertEqual(len(frames), 30)
+        d, units = wfd.Demuxer(), []
+        class Replay:
+            def sendto(self, data, addr):
+                units.extend(d.push(data, now=now))
+
+        for now in wfd_sim.av_stream(wfd_sim.Rtp(Replay(), None), frames, impair=True):
+            if now >= 4:
+                break
+        units.extend(d.flush())
+        video = [u for u in units if isinstance(u, wfd.AccessUnit)]
+        audio = [u for u in units if isinstance(u, wfd.AudioBlock)]
+        self.assertEqual((d.gaps, d.missing, d.reordered), (4, 4, 12))
+        self.assertEqual((d.video_gaps, d.audio_gaps, d.discarded), (2, 2, 8))
+        self.assertEqual([u.pts for u in video], [90000 + i * 3000 for i in range(120) if not 25 <= i % 60 < 30])
+        self.assertTrue(all(u.data == frames[(u.pts - 90000) // 3000 % 30] for u in video))
+        self.assertEqual([u.pts for u in audio], [90000 + i * 900 for i in range(400) if i % 200 != 120])
+        self.assertTrue(all(u.data == wfd_sim.TONE for u in audio))
+        if clip:
+            proc = subprocess.run(['ffmpeg', '-v', 'error', '-xerror', '-threads', '2', '-f', 'h264', '-i', '-',
+                                   '-f', 'framemd5', '-'], input=b''.join(u.data for u in video),
+                                  capture_output=True, check=True, timeout=20)
+            self.assertFalse(proc.stderr)
+            self.assertEqual(len([line for line in proc.stdout.splitlines() if not line.startswith(b'#')]), 110)
+
     def feed(self, aus, faults=(), drop=()):
         mux, d, got, seq = wfd_sim.Muxer(), wfd.Demuxer(), [], 0
         for i, (au, key) in enumerate(aus):
@@ -191,7 +251,8 @@ class DemuxTest(unittest.TestCase):
                 if seq in drop:
                     continue
                 head = bytes([0x80, 33]) + seq.to_bytes(2, 'big') + b'\x00' * 8
-                got += d.push(head + b''.join(packets[j:j + 7]))
+                got += d.push(head + b''.join(packets[j:j + 7]), now=i / 30)
+        got += d.drain(now=len(aus) / 30)
         self.last_seq = seq
         return d, got
 
@@ -218,6 +279,61 @@ class DemuxTest(unittest.TestCase):
         d, got = self.feed(aus, drop={late})
         self.assertFalse(d.lost)  # the IDR at index 20 arrived
 
+    @staticmethod
+    def packet(seq, packets):
+        return b'\x80\x21' + (seq & 0xffff).to_bytes(2, 'big') + bytes(8) + b''.join(packets)
+
+    def test_reordering_wrap_and_duplicates_preserve_exact_stream(self):
+        mux, d = wfd_sim.Muxer(), wfd.Demuxer()
+        aus = wfd_sim.synthetic_aus(5)
+        d.push(self.packet(65533, mux.tables()), now=0)
+        packets = [self.packet(65534 + i, mux.pes(au, i * 3000)) for i, (au, _) in enumerate(aus)]
+        got = []
+        for i in [0, 2, 2, 1, 2, 3, 4]:
+            got += d.push(packets[i], now=.001)
+        self.assertEqual([(a.data, a.key) for a in got], aus[:-1])
+        self.assertEqual((d.gaps, d.reordered, d.late, d.video_gaps), (0, 1, 2, 0))
+
+    def test_damaged_idr_and_dependent_pictures_never_escape(self):
+        mux, d = wfd_sim.Muxer(), wfd.Demuxer()
+        aus = wfd_sim.synthetic_aus(5, gop=3)
+        d.push(self.packet(0, mux.tables()), now=0)
+        broken = mux.pes(aus[0][0] + b'x' * 1024, 0)
+        d.push(self.packet(1, broken[:1]), now=0)
+        self.assertEqual(d.push(self.packet(3, broken[2:]), now=0), [])
+        self.assertEqual(d.drain(now=.02), [])
+        self.assertEqual((d.gaps, d.missing, d.video_gaps, d.lost), (1, 1, 1, True))
+        got = []
+        for i in range(1, 5):
+            got += d.push(self.packet(3 + i, mux.pes(aus[i][0], i * 3000)))
+        self.assertEqual([(a.data, a.key) for a in got], [aus[3]])
+        self.assertEqual(d.discarded, 2)
+        self.assertFalse(d.lost)
+
+    def test_lpcm_endian_pts_and_loss_independent_of_video(self):
+        mux, d = wfd_sim.Muxer(), wfd.Demuxer()
+        aus = wfd_sim.synthetic_aus(2)
+        d.push(self.packet(0, mux.tables() + mux.pes(aus[0][0], 90000)))
+        pts = (1 << 33) - 900
+        packets = mux.lpcm(pts)
+        self.assertEqual(d.push(self.packet(1, packets[:7])), [])
+        self.assertEqual(d.push(self.packet(2, packets[7:])), [wfd.AudioBlock(wfd_sim.TONE, pts)])
+        d.push(self.packet(3, mux.lpcm(0)[:7]))
+        d.push(self.packet(5, mux.lpcm(900)), now=0)
+        self.assertEqual(d.drain(now=.02), [wfd.AudioBlock(wfd_sim.TONE, 900)])
+        got = d.push(self.packet(6, mux.pes(aus[1][0], 93000)))
+        self.assertEqual(got[0].data, aus[0][0])
+        self.assertEqual((d.missing, d.audio_gaps, d.video_gaps, d.lost), (1, 1, 0, False))
+
+    def test_wrong_lpcm_format_and_invalid_lengths_are_discarded(self):
+        mux, d = wfd_sim.Muxer(), wfd.Demuxer()
+        d.push(self.packet(0, mux.tables()))
+        for i, data in enumerate((b'\xa0\x06\x00\x09' + wfd_sim.TONE, b'\xa0\x06\x00\x11' + bytes(1919),
+                                  b'\xa0\x05\x00\x11' + wfd_sim.TONE, bytes(5000))):
+            self.assertEqual(d.push(self.packet(i + 1, mux.pes(data, 0, wfd_sim.AUDIO_PID))), [])
+            self.assertFalse(d.audio)
+        self.assertEqual(d.push(self.packet(5, mux.lpcm(0))), [wfd.AudioBlock(wfd_sim.TONE, 0)])
+
     def test_garbage_is_ignored(self):
         rng = random.Random(7)
         d = wfd.Demuxer()
@@ -237,6 +353,62 @@ class DemuxTest(unittest.TestCase):
 
 
 class UibcTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('node'), 'Node runs the shared viewer scripts')
+    def test_miracast_and_desktop_viewer_events(self):
+        subprocess.run(['node', str(HERE / 'page' / 'miracast_view.mjs')], check=True, timeout=10)
+
+    def test_one_controller_and_no_stale_grant_after_disable(self):
+        agent = agent_mod.Agent('tok', None, None)
+        n = wfd.Negotiated(width=1920, height=1080, uibc_port=7239, devices=frozenset({'keyboard'}))
+        agent.playing(n)
+        agent.link.session = mock.Mock(negotiated=n)
+        agent.link.peer = '127.0.0.1'
+        viewers = [agent_mod.Viewer(agent, mock.Mock(), key) for key in ('a', 'b')]
+        first, second = viewers
+        agent.viewers.update(enumerate(viewers))
+        with mock.patch.object(socket, 'create_connection') as connect:
+            agent.link._uibc(7239)
+            allow = dict(enabled=True, generation=agent.generation)
+            self.assertTrue(agent.control(first, allow)['enabled'])
+            self.assertFalse(agent.control(second, allow)['enabled'])
+            down = dict(t='k', e='down', code='KeyA')
+            agent.handle_input(second, down)
+            connect.return_value.sendall.assert_not_called()
+            agent.handle_input(first, down)
+            agent.link._uibc(0)
+            agent.handle_input(first, down)
+            self.assertEqual(connect.return_value.sendall.call_args_list,
+                             [mock.call(wfd.uibc_keyboard({'KeyA'})), mock.call(wfd.uibc_keyboard(set()))])
+            agent.link._uibc(7239)
+            connect.assert_called_once_with(('127.0.0.1', 7239), timeout=1)
+            self.assertFalse(agent.control(first, allow)['enabled'])
+            self.assertTrue(agent.control(second, dict(enabled=True, generation=agent.generation))['enabled'])
+            agent.handle_input(second, down)
+            agent.release(second)
+            self.assertEqual(connect.return_value.sendall.call_count, 4)
+
+    def test_hid_keyboard_reports_and_release(self):
+        mapper = wfd.InputMapper(1280, 720, {'keyboard'})
+        def down(code):
+            return mapper.handle(dict(t='k', e='down', code=code))
+
+        header = bytes.fromhex('00 01 00 12 01 00 00 00 08')
+        self.assertEqual(down('ControlLeft'), [])
+        self.assertEqual(down('MetaLeft'), [])
+        self.assertEqual(mapper.handle(dict(t='text', s='private')), [])
+        self.assertEqual(mapper.handle(dict(t='k', e='down', code='KeyV', key='v', mods=['ctrl'])), [])
+        self.assertEqual(mapper.handle(dict(t='m', e='down', x=.5, y=.5)), [])
+        self.assertEqual(down('ShiftRight'), [header + b'\x20' + bytes(8)])
+        self.assertEqual(down('KeyA'), [header + b'\x20\x00\x04' + bytes(6)])
+        self.assertEqual(down('KeyA'), [])
+        self.assertEqual(mapper.handle(dict(t='k', e='up', code='ShiftRight')), [header + b'\0\0\x04' + bytes(6)])
+        self.assertEqual(mapper.release(), [header + bytes(9)])
+        self.assertEqual(mapper.release(), [])
+        for code in 'ABCDEF':
+            self.assertEqual(len(down('Key' + code)[0]), 18)
+        self.assertEqual(down('KeyG'), [])
+        self.assertEqual(wfd.InputMapper(1, 1, {'mouse'}).handle(dict(t='k', e='down', code='KeyA')), [])
+
     def test_pointer_packet_layout(self):
         p = wfd.uibc_pointer(wfd.DOWN, 960, 540)
         # header: version 0, no timestamp, generic; length 14 (4 + 9 + pad)
@@ -652,6 +824,7 @@ class AgentEndToEndTest(unittest.TestCase):
 
     def test_cast_reaches_the_viewer_with_input_and_teardown(self):
         sim = wfd_sim.SimSource().start()
+        self.addCleanup(sim.stop)
         port = self.start_agent('127.0.0.1:%d' % sim.port)
         self.assertEqual(self.call(port, '/status', k='wrong')[0], 403)
         st = self.wait_state(port, 'playing')
@@ -670,7 +843,13 @@ class AgentEndToEndTest(unittest.TestCase):
         hello, info = ws.recv(), ws.recv()
         self.assertEqual(hello['t'], 'hello')
         self.assertEqual((info['t'], info['input']), ('info', True))
+        self.assertTrue(info['lpcm'])
+        self.assertIn('Keyboard/USB', sim.m3_reply['wfd_uibc_capability'])
+        self.assertIn('keyboard', info['devices'])
         ws.send({'t': 'ack'})
+        # No user opt-in yet, even though the source negotiated both paths.
+        ws.send(dict(t='k', e='down', code='KeyX'))
+        ws.send(dict(t='m', e='down', x=0, y=0))
         # The first binary frame is a keyframe with SPS; header is !BQII.
         frames = [ws.recv() for _ in range(30)]
         frames = [f for f in frames if isinstance(f, bytes)]
@@ -680,12 +859,26 @@ class AgentEndToEndTest(unittest.TestCase):
         self.assertTrue(all(f[17:] in sent for f in frames))
         seqs = [struct.unpack('!I', f[9:13])[0] for f in frames]
         self.assertEqual(seqs, sorted(seqs))
+        self.assertFalse(sim.uibc_packets)
+        ws.send(dict(t='audio', enabled=True))
+        for _ in range(60):
+            block = ws.recv()
+            if isinstance(block, bytes) and block[0] == 2:
+                break
+        self.assertEqual(block[9:], wfd_sim.TONE)
+        self.assertGreaterEqual(struct.unpack('!Q', block[1:9])[0], 90000)
+        ws.send(dict(t='audio', enabled=False))
         # Viewer input becomes UIBC at the sender.
+        ws.send(dict(t='control', enabled=True, generation=info['generation']))
         ws.send({'t': 'm', 'e': 'down', 'b': 0, 'x': 0.5, 'y': 0.5, 'i': 1})
         ws.send({'t': 'm', 'e': 'up', 'b': 0, 'x': 0.5, 'y': 0.5})
+        ws.send(dict(t='text', s='fixture'))
+        ws.send(dict(t='k', e='down', code='KeyA'))
+        ws.send(dict(t='control', enabled=False))
+        ws.send(dict(t='k', e='down', code='KeyB'))
         ws.send({'t': 'key-frame'})
         deadline = time.monotonic() + 5
-        while len(sim.uibc_packets) < 2 and time.monotonic() < deadline:
+        while len(sim.uibc_packets) < 4 and time.monotonic() < deadline:
             time.sleep(0.05)
         self.assertEqual(sim.uibc_packets[:2], [wfd.uibc_pointer(wfd.DOWN, 960, 540), wfd.uibc_pointer(wfd.UP, 960, 540)])
         self.assertGreaterEqual(sim.idr_requests, 1)
@@ -697,6 +890,8 @@ class AgentEndToEndTest(unittest.TestCase):
         rogue.bind(('127.0.0.2', 0))
         rogue.sendto(b'\x80\x21' + b'\x00' * 200, ('127.0.0.1', rtp_port))
         time.sleep(0.3)
+        self.assertEqual(sim.uibc_packets[2:], [bytes.fromhex('000100120100000008000004000000000000'),
+                                              bytes.fromhex('000100120100000008000000000000000000')])
         self.assertEqual(self.call(port, '/status')[1]['miracast']['foreign'], before['foreign'] + 1)
         # The sender ends the cast: the viewer is told and the receiver waits again.
         sim.teardown_event.set()
@@ -711,7 +906,24 @@ class AgentEndToEndTest(unittest.TestCase):
         self.assertIn('teardown-from-trigger', sim.log)
         self.wait_state(port, 'waiting')
         self.assertEqual(self.call(port, '/displays')[1]['displays'], [])
-        sim.stop()
+
+    def test_video_only_no_input_does_not_forward_unsolicited_audio_or_keys(self):
+        sim = wfd_sim.SimSource(faults=['video-only', 'no-uibc']).start()
+        self.addCleanup(sim.stop)
+        port = self.start_agent('127.0.0.1:%d' % sim.port)
+        self.wait_state(port, 'playing')
+        ticket = self.call(port, '/ticket', 'POST', src=agent_mod.SRC)[1]['ticket']
+        ws = WsClient(port, '/stream?src=display:miracast&t=%s' % ticket)
+        self.addCleanup(ws.sock.close)
+        ws.recv()
+        info = ws.recv()
+        self.assertFalse(info['lpcm'] or info['input'] or info['devices'])
+        ws.send(dict(t='audio', enabled=True))
+        ws.send(dict(t='control', enabled=True, generation=info['generation']))
+        messages = [ws.recv() for _ in range(20)]
+        self.assertIn(dict(t='control', enabled=False, generation=info['generation']), messages)
+        self.assertTrue(all(m[0] in (0, 1) for m in messages if isinstance(m, bytes)))
+        self.assertEqual(self.call(port, '/status')[1]['miracast']['audio_blocks'], 0)
 
     def test_failures_leave_the_receiver_waiting(self):
         for fault, expect in (('refuse-setup', 'refused SETUP'), ('bad-mode', 'closed the connection'),
