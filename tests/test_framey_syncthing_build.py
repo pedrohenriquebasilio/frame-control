@@ -2,6 +2,7 @@
 import sandbox  # noqa: F401
 import ctypes
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,51 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def load_builder():
+    spec = importlib.util.spec_from_file_location('framey_builder',
+        ROOT/'scripts/build-framey-syncthing.py')
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+    return builder
+
+
+class BuilderImagePull(unittest.TestCase):
+    image = 'rust:1.98.1-bookworm'
+    gateway = ('Error response from daemon: unknown: failed to copy: httpReadSeeker: failed open: '
+               'unexpected status from GET request to https://registry-1.docker.io/v2/library/'
+               'rust/manifests/sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e: '
+               '502 Bad Gateway\n')
+
+    def exercise(self, *responses):
+        builder = load_builder()
+        def pull(command, **kwargs):
+            self.assertEqual(command, ['docker', 'pull', self.image])
+            code, error = responses[len(self.calls)]
+            self.calls.append(code)
+            return subprocess.CompletedProcess(command, code, stderr=error)
+        self.calls, self.delays = [], []
+        with patch.object(subprocess, 'run', pull), patch.object(time, 'sleep', self.delays.append), \
+                patch.object(sys, 'stderr', io.StringIO()):
+            builder.pull_builder_image(self.image)
+
+    def test_pull_recovers_from_manifest_gateway_error(self):
+        self.exercise((1, self.gateway), (0, ''))
+        self.assertEqual(self.calls, [1, 0])
+        self.assertEqual(self.delays, [5])
+
+    def test_persistent_outage_fails_after_three_pulls(self):
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            self.exercise((1, self.gateway), (1, '503 Service Unavailable'), (1, '504 Gateway Timeout'))
+        self.assertEqual(self.delays, [5, 15])
+        self.assertEqual(error.exception.stderr, '504 Gateway Timeout')
+
+    def test_non_transient_failures_and_signals_propagate_immediately(self):
+        for result in [(1, 'unauthorized'), (1, 'manifest unknown'), (1, 'digest mismatch'), (-15, self.gateway)]:
+            with self.subTest(result=result), self.assertRaises(subprocess.CalledProcessError):
+                self.exercise(result)
+            self.assertEqual(self.delays, [])
+
+
 @unittest.skipUnless(sys.platform == 'linux' and shutil.which('cargo') and shutil.which('git'),
                      'Fetch process-group controls need Linux, Cargo and Git')
 class LockedCargoFetch(unittest.TestCase):
@@ -30,10 +76,7 @@ class LockedCargoFetch(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix='framey-local-cargo-')
         self.addCleanup(self.temp.cleanup)
         self.folder = Path(self.temp.name)
-        spec = importlib.util.spec_from_file_location('framey_builder',
-            ROOT/'scripts/build-framey-syncthing.py')
-        self.builder = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.builder)
+        self.builder = load_builder()
         dependency = self.folder/'dependency'
         (dependency/'src').mkdir(parents=True)
         (dependency/'Cargo.toml').write_text(

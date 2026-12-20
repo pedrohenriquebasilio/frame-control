@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the uninstalled Syncthing ownership candidate in an isolated container.
 
-Only locked public dependency fetching uses network access. No helper runs.
+Only explicit image and locked dependency fetches use network access. No helper runs.
 The managed installer deliberately continues to reject this official archive.
 """
 import argparse
@@ -14,8 +14,10 @@ import platform
 import shutil
 import signal
 import subprocess
+import sys
 import tarfile
 import tempfile
+import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +28,22 @@ SOURCE_COMMIT = '464fd7ca05ee0bea8daa8d5d125dfc672cf08942'
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def pull_builder_image(image):
+    """Retry transient registry failures only, before inspecting the builder ID."""
+    for delay in (5, 15, None):
+        result = subprocess.run(['docker', 'pull', image], stderr=subprocess.PIPE,
+                                text=True, errors='replace', timeout=300)
+        if result.stderr:
+            print(result.stderr, file=sys.stderr, end='')
+        if result.returncode == 0:
+            return
+        if delay is None or result.returncode < 0 or not any(status in result.stderr for status in (
+                '502 Bad Gateway', '503 Service Unavailable', '504 Gateway Timeout')):
+            result.check_returncode()
+        print(f'Retrying builder image download in {delay}s', file=sys.stderr, flush=True)
+        time.sleep(delay)
 
 
 def fetch_locked_dependencies(manifest, cache):
@@ -111,6 +129,7 @@ def build(folder, image, arch, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--image', required=True, help='Rust 1.98.1 Bookworm image with native/ARM64 compilers and targets')
+    parser.add_argument('--pull', action='store_true', help='Pull the builder image before resolving its ID')
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--architectures', nargs='+', choices=['x86_64', 'aarch64'], default=['x86_64', 'aarch64'])
     dependencies = parser.add_mutually_exclusive_group(required=True)
@@ -118,6 +137,8 @@ def main():
     dependencies.add_argument('--dependency-cache', type=Path, help='Copy only registry/git from a prepared public Cargo cache')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
+    if args.pull:
+        pull_builder_image(args.image)
     image = json.loads(subprocess.check_output(['docker', 'image', 'inspect', args.image]))[0]['Id']
     inputs = {name:sha((ASSETS/name).read_bytes()) for name in ('source.tar.gz', 'watchdog.patch', 'main.py', 'owned_unit.rs')}
     with tempfile.TemporaryDirectory(prefix='framey-syncthing-build-') as temp:

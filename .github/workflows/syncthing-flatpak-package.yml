@@ -151,8 +151,7 @@ jobs:
             -f tests/decky-runtime/Containerfile.flatpak-vm tests/decky-runtime
           docker create --name "$vm_container" --network none --cap-drop ALL --entrypoint /bin/true "$vm_image"
           docker export "$vm_container" > "$RUNNER_TEMP/flatpak-rootfs.tar"
-          docker pull rust:1.98.1-bookworm
-          python3 scripts/build-framey-syncthing.py --image rust:1.98.1-bookworm --fetch \
+          python3 scripts/build-framey-syncthing.py --image rust:1.98.1-bookworm --pull --fetch \
             --architectures "$(uname -m)" --output "$RUNNER_TEMP/signed-package-candidate"
           python3 scripts/framey-test-syncthing-flatpak-package.py "${browser_flags[@]}" "${observer_flags[@]}" \
             --loader "$RUNNER_TEMP/framey-runtime-inputs/loader" \
