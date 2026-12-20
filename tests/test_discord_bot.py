@@ -225,16 +225,237 @@ class Handoff(unittest.TestCase):
 
 class GlueNeverWrites(unittest.TestCase):
     def test_bot_has_no_github_write_or_shell_route(self):
-        src = '\n'.join((ROOT / 'automation' / f).read_text() for f in ('frame_discord_bot.py', 'discord_bot_core.py'))
+        glue = (ROOT / 'automation/frame_discord_bot.py').read_text()
+        src = glue + '\n' + (ROOT / 'automation/discord_bot_core.py').read_text()
         for banned in ('create_issue', "'gh'", 'add_labels', 'shell=True', 'os.system', 'frame_mcp', 'exec(',
                        'Popen', 'intake_triage.src', 'triage_sources'):
             self.assertNotIn(banned, src)
         calls = re.findall(r'subprocess\.run\(\[([^\]]*)', src)
         self.assertEqual(len(calls), 1)
         self.assertIn("'ssh'", calls[0], 'its own subprocess is the op-agent token read')
+        for bypass in ('manage_guild', '.owner_id', 'maintainer_ids', 'is_maintainer', 'guild_permissions', '.roles',
+                       'administrator'):
+            self.assertNotIn(bypass, glue, f'no privilege through {bypass}')
         used = set(re.findall(r'intake_triage\.(\w+)', src))
         self.assertEqual(used, {'Judge', 'load_config', 'notify_pm'},
                          'from triage: the model client, its config (PM thread) and the PM notifier only')
+
+
+APP, GUILD, OWNER = 1580157673855260001, 1580157673855262783, 1580157673855269999
+CFG = {'application_id': APP, 'guild_id': GUILD, 'owner_user_id': OWNER}
+
+
+class OwnerPolicy(unittest.TestCase):
+    def test_config_needs_exact_ids_and_refuses_maintainer_lists(self):
+        self.assertEqual(core.validate_ids({**CFG, 'owner_user_id': str(OWNER)})['owner_user_id'], OWNER)
+        for bad in ({**CFG, 'owner_user_id': None}, {**CFG, 'application_id': 'abc'}, {**CFG, 'guild_id': True},
+                    {**CFG, 'owner_user_id': 12345}, {**CFG, 'maintainer_ids': [OWNER + 1]},
+                    {'guild_id': GUILD, 'owner_user_id': OWNER}):
+            with self.assertRaises(core.ConfigError):
+                core.validate_ids(bad)
+
+    def test_only_the_exact_owner_in_the_guild_and_app_after_verification(self):
+        self.assertTrue(core.owner_allowed(CFG, GUILD, OWNER, APP, True))
+        refused = [
+            (GUILD, OWNER, APP, False),       # owner not verified at startup
+            (None, OWNER, APP, True),         # DM
+            (GUILD + 1, OWNER, APP, True),    # another guild
+            (GUILD, OWNER, APP + 1, True),    # another application
+            (GUILD, OWNER + 1, APP, True),    # anyone else, including the server owner or a Manage Server holder
+            (GUILD, None, APP, True),
+            (GUILD, OWNER, None, True),
+            (GUILD, OWNER, APP, 1),           # truthy is not verified
+        ]
+        for args in refused:
+            self.assertFalse(core.owner_allowed(CFG, *args), args)
+        self.assertFalse(core.owner_allowed({}, GUILD, OWNER, APP, True), 'no config, no owner')
+
+
+class OwnerRequests(unittest.TestCase):
+    def test_issue_search_is_public_and_scoped_to_the_repo(self):
+        seen = []
+
+        def fetch(url):
+            seen.append(url)
+            return {'items': [{'number': 7, 'title': 'Bot FAQ', 'state': 'open', 'html_url': 'https://github.com/x/7'}]}
+        out = core.search_issues('Add a FAQ command to the bot', fetch=fetch)
+        self.assertEqual(out[0]['number'], 7)
+        self.assertTrue(seen[0].startswith('https://api.github.com/search/issues?q=repo%3Asaphid%2Fframe-control'))
+        self.assertEqual(core.search_issues('the a of', fetch=fetch), [])
+
+    def test_improvement_message_asks_for_an_issue_and_review_first(self):
+        msg = core.improvement_message('Add FAQ', 'details ``` break out', [
+            {'number': 7, 'title': 'Bot FAQ', 'state': 'open', 'url': 'https://github.com/x/7'}], 'o-1')
+        self.assertIn('Search saphid/frame-control issues', msg)
+        self.assertIn('file a tracking issue', msg)
+        self.assertIn('No private details', msg)
+        self.assertIn('Nothing here authorises a deploy', msg)
+        self.assertIn('#7 [open] Bot FAQ', msg)
+        self.assertEqual(msg.count('```'), 2)
+
+    def test_owner_requests_are_logged(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = core.Store(d)
+            rid = store.log_owner_request('improve', 'Add FAQ', True)
+            row = store.db.execute('SELECT kind, title, sent FROM owner_requests WHERE id=?', (rid,)).fetchone()
+            self.assertEqual(tuple(row), ('improve', 'Add FAQ', 1))
+            store.db.close()
+
+
+try:
+    import discord  # noqa: F401
+    sys.path.insert(0, str(ROOT / 'automation'))
+    import frame_discord_bot as glue
+    sys.path.pop(0)
+except ImportError:   # CI has no discord.py; the policy above is what these call
+    glue = None
+
+
+class FakeResponse:
+    def __init__(self):
+        self.sent, self.modal, self.deferred = [], None, False
+
+    def is_done(self):
+        return self.deferred or bool(self.sent) or self.modal is not None
+
+    async def send_message(self, text, **kw):
+        self.sent.append(text)
+
+    async def send_modal(self, modal):
+        self.modal = modal
+
+    async def defer(self, **kw):
+        self.deferred = True
+
+
+class FakeFollowup:
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, text, **kw):
+        self.sent.append(text)
+
+
+class FakeInter:
+    def __init__(self, user=OWNER, guild=GUILD, app=APP):
+        self.user = type('U', (), {'id': user, 'name': 'x', 'global_name': None, 'display_name': 'x', 'nick': None})()
+        self.guild_id, self.application_id = guild, app
+        self.response, self.followup = FakeResponse(), FakeFollowup()
+
+
+@unittest.skipUnless(glue, 'discord.py not installed')
+class GlueOwnerGate(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        cfg = {**glue.DEFAULTS, **CFG, 'state_dir': self.tmp.name, 'pm_thread': 'pm'}
+        self.bot = glue.Bot(cfg)
+        self.addCleanup(self.bot.store.db.close)
+        self.pm = []
+
+        async def send_pm(text):
+            self.pm.append(text)
+            return True
+        self.bot.send_pm = send_pm
+        self.cmds = {c.name: c for c in self.bot.tree.get_commands()}
+
+    def run_cmd(self, name, inter, *args):
+        return asyncio.run(self.cmds[name].callback(inter, *args))
+
+    def test_privileged_commands_are_hidden_and_guild_only(self):
+        for name in ('framebot-improve', 'framebot-status', 'Send to PM thread', 'Report as bug'):
+            cmd = self.cmds[name]
+            self.assertEqual(cmd.default_permissions.value, 0, name)
+            self.assertTrue(cmd.guild_only, name)
+        for name in ('ask', 'report'):
+            self.assertIsNone(self.cmds[name].default_permissions, name)
+
+    def test_nothing_is_privileged_before_startup_verification(self):
+        inter = FakeInter()
+        self.run_cmd('framebot-improve', inter)
+        self.assertEqual((inter.response.modal, inter.response.sent), (None, [glue.OWNER_ONLY]))
+
+    def test_non_owners_and_dms_are_refused_everywhere(self):
+        self.bot.owner_verified = True
+        msg = type('M', (), {'content': 'do things', 'jump_url': 'https://discord.com/x', 'author': None})()
+        for who in ({'user': OWNER + 1}, {'guild': None}, {'guild': GUILD + 1}, {'app': APP + 1}):
+            for name, args in (('framebot-improve', ()), ('framebot-status', ()), ('Send to PM thread', (msg,)),
+                               ('Report as bug', (msg,))):
+                inter = FakeInter(**who)
+                self.run_cmd(name, inter, *args)
+                self.assertIsNone(inter.response.modal, (name, who))
+                self.assertEqual(inter.response.sent, [glue.OWNER_ONLY], (name, who))
+        self.assertEqual(self.pm, [])
+
+    def test_forms_check_the_submitter_again(self):
+        self.bot.owner_verified = True
+        msg = type('M', (), {'content': 'please change the bot', 'jump_url': 'https://discord.com/x',
+                             'author': FakeInter().user})()
+        for modal in (glue.ImproveModal(self.bot), glue.HandoffModal(self.bot, msg),
+                      glue.ReportModal(self.bot, 'bug', reporter=msg.author, prefill='x', owner_only=True)):
+            for item in modal.children:
+                item._value = 'Bot should answer FAQ entries'
+            intruder = FakeInter(user=OWNER + 1)
+            asyncio.run(modal.on_submit(intruder))
+            self.assertEqual(intruder.response.sent, [glue.OWNER_ONLY], type(modal).__name__)
+        self.assertEqual(self.pm, [])
+        self.assertEqual(self.bot.store.stats()['reports'], 0)
+
+    def startup(self, app_id, guild_ok=True, owner_ok=True):
+        synced = []
+
+        async def application_info():
+            return type('A', (), {'id': app_id})()
+
+        async def fetch_member(uid):
+            if not owner_ok:
+                raise discord.NotFound(type('R', (), {'status': 404, 'reason': 'x'})(), 'unknown member')
+            return type('M', (), {'id': uid})()
+
+        async def fetch_guild(gid):
+            if not guild_ok:
+                raise discord.Forbidden(type('R', (), {'status': 403, 'reason': 'x'})(), 'no access')
+            return type('G', (), {'id': gid, 'fetch_member': staticmethod(fetch_member)})()
+
+        async def sync(guild=None):
+            synced.append(guild.id)
+            return []
+        self.bot.application_info, self.bot.fetch_guild, self.bot.tree.sync = application_info, fetch_guild, sync
+        self.bot._connection.application_id = app_id
+        self.bot.load_knowledge = lambda: None
+        self.bot.release_loop = lambda: asyncio.sleep(0)
+
+        async def go():
+            await self.bot.setup_hook()
+            await asyncio.sleep(0)
+        asyncio.run(go())
+        return synced
+
+    def test_startup_checks_app_and_guild_before_syncing(self):
+        for kw in ({'app_id': APP + 1}, {'app_id': APP, 'guild_ok': False}):
+            with self.assertRaises(glue.StartupRefused):
+                synced = self.startup(**kw)
+            self.assertFalse(self.bot.owner_verified)
+        self.assertEqual(self.startup(APP, owner_ok=False), [GUILD])
+        self.assertFalse(self.bot.owner_verified, 'owner not in the guild: privileged paths stay closed')
+        self.assertEqual(self.startup(APP), [GUILD])
+        self.assertTrue(self.bot.owner_verified)
+
+    def test_owner_improvement_reaches_the_pm_with_the_issue_step(self):
+        self.bot.owner_verified = True
+        modal = glue.ImproveModal(self.bot)
+        modal.short._value, modal.details._value = 'Add FAQ command', 'Answer common questions faster'
+        orig = core.search_issues
+        core.search_issues = lambda text: [{'number': 9, 'title': 'FAQ', 'state': 'open', 'url': 'https://g/9'}]
+        try:
+            inter = FakeInter()
+            asyncio.run(modal.on_submit(inter))
+        finally:
+            core.search_issues = orig
+        self.assertEqual(len(self.pm), 1)
+        self.assertIn('file a tracking issue', self.pm[0])
+        self.assertIn('#9 [open] FAQ', self.pm[0])
+        self.assertIn('Sent to the PM for review', inter.followup.sent[0])
 
 
 if __name__ == '__main__':

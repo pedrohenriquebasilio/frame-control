@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Frame Control Discord bot: /ask, /report, release posts and maintainer handoff.
+"""Frame Control Discord bot: /ask, /report, release posts, owner-only PM handoff and improvement requests.
 
 Runs on lxso2 as frame-discord-bot.service. The token is read into memory from 1Password via
 op-agent on lxso1 at start and never written anywhere. No privileged intents. See
@@ -24,14 +24,17 @@ import intake_triage  # noqa: E402
 log = logging.getLogger('frame-discord-bot')
 CONFIG_FILE = Path.home() / '.config/frame-discord-bot/config.json'
 DEFAULTS = {
+    # The only privileged identity: exact ids, all required. Nothing else (server owner, roles,
+    # Manage Server, names) grants anything. Startup checks the app and guild before syncing.
+    'application_id': None,
     'guild_id': 1580157673855262783,
+    'owner_user_id': None,
     # Channels (by name) where the bot answers and takes reports. Start with the private test
     # channel; add 'help' etc. after the test run.
     'channels': ['bot-test'],
     'releases_channel': 'releases',
     'post_releases': False,           # flip on after the test run
     'release_poll_seconds': 600,
-    'maintainer_ids': [],             # extra to the server owner and Manage Server holders
     'repo_dir': str(Path(__file__).resolve().parent.parent),
     'state_dir': str(core.STATE_DIR),
     'token_op_ref': '',               # op://Agents/<item-id>/credential
@@ -51,8 +54,10 @@ def load_config(path=CONFIG_FILE):
         cfg.update(json.loads(Path(path).read_text()))
     if not cfg['pm_thread']:
         cfg['pm_thread'] = intake_triage.load_config().get('pm_thread', '')
-    cfg['maintainer_ids'] = {int(i) for i in cfg['maintainer_ids']}
-    return cfg
+    try:
+        return core.validate_ids(cfg)
+    except core.ConfigError as e:
+        raise SystemExit(f'config refused: {e}') from None
 
 
 def read_token(cfg):
@@ -70,6 +75,11 @@ def read_token(cfg):
 
 
 NO_MENTIONS = discord.AllowedMentions.none()
+OWNER_ONLY = 'Only the bot owner can use this.'
+
+
+class StartupRefused(RuntimeError):
+    """The token belongs to another app, or the bot is not in the configured guild."""
 
 
 class Bot(discord.Client):
@@ -81,6 +91,7 @@ class Bot(discord.Client):
         self.store = core.Store(cfg['state_dir'])
         self.limits = core.RateLimiter(core.DEFAULT_LIMITS)
         self.answerer, self.vocab, self.tasks = None, frozenset(), set()
+        self.owner_verified = False   # set only by verify_identity(); privileged paths fail closed until then
         self.issues, self.issues_at = [], 0.0
         register(self)
 
@@ -97,12 +108,34 @@ class Bot(discord.Client):
         self.vocab = frozenset(self.answerer.index.idf)
         log.info('knowledge loaded: %d passages', len(chunks))
 
+    async def verify_identity(self):
+        """Before any command sync: the token must be the configured application and the bot must
+        be in the configured guild. The owner must be a member of that guild, or every privileged
+        path stays closed."""
+        app = await self.application_info()
+        if app.id != self.cfg['application_id'] or self.application_id != self.cfg['application_id']:
+            raise StartupRefused('token is not for the configured application_id')
+        try:
+            guild = await self.fetch_guild(self.cfg['guild_id'])
+        except discord.HTTPException:
+            raise StartupRefused('bot is not in the configured guild_id') from None
+        if guild.id != self.cfg['guild_id']:
+            raise StartupRefused('guild id mismatch')
+        try:
+            member = await guild.fetch_member(self.cfg['owner_user_id'])
+            self.owner_verified = member.id == self.cfg['owner_user_id']
+        except discord.HTTPException:
+            self.owner_verified = False
+        log.info('identity checked: app and guild match; owner %s',
+                 'verified' if self.owner_verified else 'NOT verified, privileged commands closed')
+
     async def setup_hook(self):
+        await self.verify_identity()
         await asyncio.to_thread(self.load_knowledge)
         self.tree.copy_global_to(guild=self.guild_obj)
         synced = await self.tree.sync(guild=self.guild_obj)
         log.info('synced %d commands to the guild', len(synced))
-        task = self.loop.create_task(self.release_loop())
+        task = asyncio.create_task(self.release_loop())
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
 
@@ -110,12 +143,17 @@ class Bot(discord.Client):
         log.info('connected as %s to %d guild(s)', self.user, len(self.guilds))
 
     # ---- policy
-    def is_maintainer(self, inter):
-        u, g = inter.user, inter.guild
-        if g is None or g.id != int(self.cfg['guild_id']):
-            return False
-        return (u.id == g.owner_id or u.id in self.cfg['maintainer_ids']
-                or bool(getattr(getattr(u, 'guild_permissions', None), 'manage_guild', False)))
+    def is_owner(self, inter):
+        """Checked at every privileged command and again when its form is submitted."""
+        return core.owner_allowed(self.cfg, inter.guild_id, getattr(inter.user, 'id', None),
+                                  inter.application_id, self.owner_verified)
+
+    async def refuse_owner(self, inter):
+        log.warning('privileged path refused')
+        if inter.response.is_done():
+            await inter.followup.send(OWNER_ONLY, ephemeral=True)
+        else:
+            await inter.response.send_message(OWNER_ONLY, ephemeral=True)
 
     def channel_ok(self, inter):
         """Allowed channels by name; a thread counts only through its parent, because any
@@ -155,13 +193,24 @@ class Bot(discord.Client):
             return
         related = core.related_issues(await self.open_issues(), title, text)
         lines = [f'Thanks, that is logged ({rid}).' if new else f'You already sent this one ({rid}).',
-                 'A maintainer reviews it. If it is new, it becomes a public GitHub issue without your name.']
+                 'The maintainer reviews it. If it is new, it becomes a public GitHub issue without your name.']
         if related:
             lines.append('These open issues look similar; add details there if one matches:')
             lines += [f'• [#{i["number"]} {i["title"][:80]}](<{i["url"]}>)' for i in related]
         await inter.followup.send('\n'.join(lines), ephemeral=True, allowed_mentions=NO_MENTIONS,
                                   suppress_embeds=True)
         log.info('report %s kind=%s new=%s', rid, kind, new)
+
+    async def send_pm(self, text):
+        if not self.cfg['pm_thread']:
+            log.warning('no PM thread configured')
+            return False
+        try:
+            await asyncio.to_thread(intake_triage.notify_pm, self.cfg['pm_thread'], text)
+            return True
+        except Exception as e:  # noqa: BLE001
+            log.warning('PM send failed: %s', type(e).__name__)
+            return False
 
     async def release_loop(self):
         await self.wait_until_ready()
@@ -186,10 +235,10 @@ class Bot(discord.Client):
 
 
 class ReportModal(discord.ui.Modal):
-    def __init__(self, bot, kind, reporter=None, prefill=''):
+    def __init__(self, bot, kind, reporter=None, prefill='', owner_only=False):
         super().__init__(title={'bug': 'Report a bug', 'idea': 'Suggest an idea',
                                 'question': 'Ask the maintainers'}[kind])
-        self.bot, self.kind, self.reporter = bot, kind, reporter
+        self.bot, self.kind, self.reporter, self.owner_only = bot, kind, reporter, owner_only
         self.short = discord.ui.TextInput(label='Title', max_length=core.REPORT_TITLE_MAX,
                                           placeholder='Short summary')
         self.body = discord.ui.TextInput(
@@ -200,12 +249,14 @@ class ReportModal(discord.ui.Modal):
         self.add_item(self.body)
 
     async def on_submit(self, inter):
+        if self.owner_only and not self.bot.is_owner(inter):
+            return await self.bot.refuse_owner(inter)
         reporter = self.reporter or inter.user
         names = {getattr(reporter, a, '') for a in ('name', 'global_name', 'display_name', 'nick')}
         await self.bot.file_report(inter, self.kind, self.short.value, self.body.value, reporter, names)
 
 
-class HandoffModal(discord.ui.Modal, title='Send to the PM thread'):
+class HandoffModal(discord.ui.Modal, title='Send to the PM thread'):   # owner only
     note = discord.ui.TextInput(label='Your note for the PM', style=discord.TextStyle.paragraph, max_length=300,
                                 required=False)
 
@@ -214,15 +265,48 @@ class HandoffModal(discord.ui.Modal, title='Send to the PM thread'):
         self.bot, self.message = bot, message
 
     async def on_submit(self, inter):
+        if not self.bot.is_owner(inter):
+            return await self.bot.refuse_owner(inter)
         await inter.response.defer(ephemeral=True, thinking=True)   # t3 thread send can take seconds
         text = core.handoff_message(self.message.content, self.message.jump_url, self.note.value)
+        sent = await self.bot.send_pm(text)
+        rid = await asyncio.to_thread(self.bot.store.log_owner_request, 'handoff', self.message.jump_url, sent)
+        await inter.followup.send(f'Sent to the PM thread ({rid}).' if sent else f'Handoff failed ({rid}).',
+                                  ephemeral=True)
+
+
+class ImproveModal(discord.ui.Modal, title='Suggest a bot improvement'):   # owner only
+    short = discord.ui.TextInput(label='Title', max_length=core.REPORT_TITLE_MAX)
+    details = discord.ui.TextInput(label='What should change, and why', style=discord.TextStyle.paragraph,
+                                   max_length=core.REPORT_TEXT_MAX)
+
+    def __init__(self, bot):
+        super().__init__()
+        self.bot = bot
+
+    async def on_submit(self, inter):
+        if not self.bot.is_owner(inter):
+            return await self.bot.refuse_owner(inter)
+        await inter.response.defer(ephemeral=True, thinking=True)
+        wait = self.bot.limits.check('improve', 'owner')
+        if wait:
+            return await inter.followup.send(f'Daily limit reached; try again in {wait} s.', ephemeral=True)
         try:
-            await asyncio.to_thread(intake_triage.notify_pm, self.bot.cfg['pm_thread'], text)
-        except Exception as e:  # noqa: BLE001
-            await inter.followup.send(f'Handoff failed ({type(e).__name__}).', ephemeral=True)
-            return
-        await inter.followup.send('Sent to the PM thread.', ephemeral=True)
-        log.info('handoff sent')
+            related = await asyncio.to_thread(core.search_issues, f'{self.short.value} {self.details.value}')
+        except Exception as e:  # noqa: BLE001 - the PM searches again anyway
+            log.warning('issue search failed: %s', type(e).__name__)
+            related = []
+        rid = 'o-pending'
+        text = core.improvement_message(self.short.value, self.details.value, related, rid)
+        sent = await self.bot.send_pm(text)
+        rid = await asyncio.to_thread(self.bot.store.log_owner_request, 'improve', self.short.value, sent)
+        lines = [f'Sent to the PM for review ({rid}). It files or updates a GitHub issue before any work.'
+                 if sent else f'Could not reach the PM thread ({rid}); nothing was sent.']
+        if related:
+            lines.append('Possibly related:')
+            lines += [f'• [#{i["number"]} {i["title"][:80]}](<{i["url"]}>) ({i["state"]})' for i in related]
+        await inter.followup.send('\n'.join(lines), ephemeral=True, allowed_mentions=NO_MENTIONS,
+                                  suppress_embeds=True)
 
 
 def register(bot):
@@ -257,18 +341,23 @@ def register(bot):
             return await bot.refuse_rate(inter, wait)
         await inter.response.send_modal(ReportModal(bot, kind.value))
 
+    # Privileged commands: hidden from everyone but admins by Discord (no permission granted),
+    # guild only, and checked against owner_user_id in code at use and again on submit.
     @tree.context_menu(name='Report as bug')
-    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.default_permissions()
+    @app_commands.guild_only()
     async def report_message(inter: discord.Interaction, message: discord.Message):
-        if not bot.is_maintainer(inter):
-            return await inter.response.send_message('Maintainers only.', ephemeral=True)
-        await inter.response.send_modal(ReportModal(bot, 'bug', reporter=message.author, prefill=message.content))
+        if not bot.is_owner(inter):
+            return await bot.refuse_owner(inter)
+        await inter.response.send_modal(ReportModal(bot, 'bug', reporter=message.author, prefill=message.content,
+                                                    owner_only=True))
 
     @tree.context_menu(name='Send to PM thread')
-    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.default_permissions()
+    @app_commands.guild_only()
     async def handoff(inter: discord.Interaction, message: discord.Message):
-        if not bot.is_maintainer(inter):
-            return await inter.response.send_message('Maintainers only.', ephemeral=True)
+        if not bot.is_owner(inter):
+            return await bot.refuse_owner(inter)
         if not bot.cfg['pm_thread']:
             return await inter.response.send_message('No PM thread is configured.', ephemeral=True)
         wait = bot.limits.check('handoff', inter.user.id)
@@ -276,11 +365,20 @@ def register(bot):
             return await bot.refuse_rate(inter, wait)
         await inter.response.send_modal(HandoffModal(bot, message))
 
-    @tree.command(name='framebot-status', description='Maintainers: bot health')
-    @app_commands.default_permissions(manage_guild=True)
+    @tree.command(name='framebot-improve', description='Owner: send a bot improvement to the PM for review')
+    @app_commands.default_permissions()
+    @app_commands.guild_only()
+    async def improve(inter: discord.Interaction):
+        if not bot.is_owner(inter):
+            return await bot.refuse_owner(inter)
+        await inter.response.send_modal(ImproveModal(bot))
+
+    @tree.command(name='framebot-status', description='Owner: bot health')
+    @app_commands.default_permissions()
+    @app_commands.guild_only()
     async def status(inter: discord.Interaction):
-        if not bot.is_maintainer(inter):
-            return await inter.response.send_message('Maintainers only.', ephemeral=True)
+        if not bot.is_owner(inter):
+            return await bot.refuse_owner(inter)
         st = await asyncio.to_thread(bot.store.stats)
         await inter.response.send_message(
             f'Passages: {len(bot.answerer.index.docs)} · model calls today: {st["model_calls"]}/'
@@ -303,7 +401,11 @@ def main(argv=None):
                                                                cfg['model_key_file'], timeout=90)
         print(core.Answerer(core.Index(chunks), judge).answer(args.ask)[0])
         return 0
-    Bot(cfg).run(read_token(cfg), log_handler=None)
+    try:
+        Bot(cfg).run(read_token(cfg), log_handler=None)
+    except StartupRefused as e:
+        log.error('startup refused: %s', e)
+        return 2
     return 0
 
 

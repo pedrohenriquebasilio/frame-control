@@ -1,6 +1,6 @@
 # Discord bot
 
-The Frame Control Discord server has a bot. It answers questions from the public docs, takes bug reports and ideas into intake triage, posts releases, and lets maintainers hand a message to the PM thread.
+The Frame Control Discord server has a bot. It answers questions from the public docs, takes bug reports and ideas into intake triage, posts releases, and lets one verified owner hand a message or a bot improvement to the PM thread.
 
 Code: `automation/discord_bot_core.py` (all logic, no Discord import), `automation/frame_discord_bot.py` (Discord glue), `automation/systemd/frame-discord-bot.service`. Tests: `tests/test_discord_bot.py`, plus the `discord-bot` source tests in `tests/test_intake_triage.py`.
 
@@ -18,22 +18,31 @@ The code lives in this repo, not a new one, because it reuses `cases.pii_problem
 |---|---|---|
 | `/ask question` | anyone, allowed channels | Finds the closest passages (BM25 over README, public `docs/*.md`, the support matrix and a compat-db summary) and asks the model to answer **only** from them. The public reply quotes the question, gives the answer and lists numbered source links. With no match, no model is called. If the model is down, over the daily cap or can't answer from the passages, the bot replies with links to the closest docs. |
 | `/report kind` | anyone, allowed channels | Opens a form (title, details). The report goes into the bot's private outbox, and the member gets a private reply with a reference and up to 3 open GitHub issues that look similar. Intake triage picks it up as the `discord-bot` source. |
-| **Report as bug** (message menu) | maintainers | Files someone else's message the same way. The form is prefilled and the maintainer edits it first. |
-| **Send to PM thread** (message menu) | maintainers | Sends the message link, a maintainer note and the member's text, fenced and labelled untrusted, to the PM thread via `t3 thread send`. This is the only T3 handoff. Nothing starts a thread or a worker on its own. |
-| `/framebot-status` | maintainers | Passage count, model calls today against the cap, stored reports, release posting state. |
+| **Report as bug** (message menu) | owner | Files someone else's message the same way. The form is prefilled and the owner edits it first. |
+| **Send to PM thread** (message menu) | owner | Sends the message link, an owner note and the member's text, fenced and labelled untrusted, to the PM thread via `t3 thread send`. Nothing starts a thread or a worker on its own. |
+| `/framebot-improve` | owner | The only way to ask for a change to the bot or the system from Discord. A form (title, what should change and why) goes to the PM thread as an owner-verified request. Before sending, the bot runs a public, unauthenticated GitHub issue search and attaches up to 5 possibly related issues (open or closed). The message tells the PM to find and update a matching issue, or file a tracking issue with no private details, then review and scope it before any implementation. It says nothing in it authorises a deploy, a restart or a change on the Frame. Limit: 10 per day. Every request is logged with its title in `owner_requests`. |
+| `/framebot-status` | owner | Passage count, model calls today against the cap, stored reports, release posting state. |
 | release posts | automatic | Every 10 minutes the bot checks GitHub's public releases API. Each new published release (not draft or prerelease) is posted once to `#releases`. On the first run it records existing releases without posting them. |
 
-Maintainers are the server owner, members with **Manage Server**, and any ids in `maintainer_ids`. Maintainer commands are also hidden from other members by Discord (`default_member_permissions`), and the code checks again.
+## The owner, and nobody else
+
+Only one identity is privileged: the exact Discord user `owner_user_id`, acting in the guild `guild_id`, through the application `application_id`. All three are required in the config, and the bot refuses to start without them. Nothing else counts: not the server owner, **Manage Server** or Administrator, roles, display names or DMs. A `maintainer_ids` list in the config stops the bot from starting, so nobody can believe it grants access.
+
+- **At startup, before any command sync**, the bot checks that its token belongs to `application_id` and that it can see `guild_id`. If either check fails, it stops (exit 2) and syncs nothing. It then looks the owner up as a member of the guild. If that fails, the bot still runs, but every privileged path stays closed until a restart verifies the owner.
+- **Each use is checked in code** (`discord_bot_core.owner_allowed`). The command has to come from that guild, that application and that user, and the owner has to have been verified at startup. Anything else fails, including any error while checking. The check runs when the command is invoked and **again when its form is submitted**.
+- **Discord hides the commands** from everyone except administrators (`default_member_permissions` 0, no permission granted). They are guild-only. That is cosmetic: the code check above is what enforces access.
+- **Nothing privileged acts on its own.** The owner's paths only send a message to the PM thread, or file a report into the same outbox as everyone else's. The PM workflow decides what happens next, under its usual review rules.
 
 ## Safety
 
 - **Channels.** `/ask` and `/report` work only in the listed channels and their threads. A thread is checked by its parent channel, because any member can name a thread.
-- **No privileged intents.** The bot never reads channel messages. It sees only what members send it through a command, or a message a maintainer picks from the menu.
+- **No privileged intents.** The bot never reads channel messages. It sees only what members send it through a command, or a message the owner picks from the menu.
 - **The model has no tools.** The question goes in as JSON data and the instructions call it untrusted. The answer has to cite the passages it was given. Code drops answers without valid citations, strips links, bare domains, invites and mentions (`@everyone`, user, role and channel mentions) and caps the length. Every post uses `AllowedMentions.none()`, so even a missed mention pings nobody. Links come only from the corpus.
-- **No GitHub, Frame or fleet access.** The bot holds no GitHub token. It reads public issues and releases unauthenticated. It never calls `frame_mcp`, SSH to the headset, or a shell. It runs two subprocesses, both with fixed arguments: the `op-agent` token read at startup and `t3 thread send` (input on stdin) for a maintainer's handoff. A test checks that nothing else is reachable.
+- **No GitHub, Frame or fleet access.** The bot holds no GitHub token. It reads public issues and releases unauthenticated. It never calls `frame_mcp`, SSH to the headset, or a shell. It runs two subprocesses, both with fixed arguments: the `op-agent` token read at startup and `t3 thread send` (input on stdin) for the owner's handoff and improvement requests. A test checks that nothing else is reachable.
 - **Reports reach GitHub only through triage.** Triage dedupes and judges each report. Its privacy guard blocks emails, handles, ids, links and copied private text, and it also blocks the reporter's Discord names, which the bot records for that purpose. The issue cap and the PM approval rules apply unchanged. Lone ideas wait in the PM digest. Reporters are stored as a salted hash, never as a Discord id. Names made only of ordinary words (docs vocabulary, or shorter than 4 characters) aren't recorded for the guard. Otherwise a member named "crash" could hold back every crash issue.
-- **Rate limits.** `/ask`: 4 per member per 10 minutes, 60 per hour overall. `/report`: 3 per member per hour, 30 per hour overall. Handoff: 10 per hour. On top of that, `daily_model_cap` (300) limits model calls per UTC day.
-- **Private state.** `~/.local/state/frame-discord-bot/` is 0700 and `bot.sqlite3` is 0600. It holds reports, names for the guard, posted releases and daily model-call counts.
+- **No self-modification from public reports.** Public text is data. It never reaches a tool or a shell. Bot reports reach GitHub only through intake triage, and only owner requests reach the PM. Any fix to the bot is a change under `automation/`. That is a risky route for the PR shepherd (`ROUTE_RISKY` in `frame_pipeline.py`): it gets AI review and lands only with Alex's explicit yes, never by auto-merge. The service only fast-forwards to merged `main`. Keeping `agent:fix` off Discord-sourced issues altogether is part of the follow-up intake change (below).
+- **Rate limits.** `/ask`: 4 per member per 10 minutes, 60 per hour overall. `/report`: 3 per member per hour, 30 per hour overall. Handoff: 10 per hour. `/framebot-improve`: 10 per day. On top of that, `daily_model_cap` (300) limits model calls per UTC day.
+- **Private state.** `~/.local/state/frame-discord-bot/` is 0700 and `bot.sqlite3` is 0600. It holds reports, names for the guard, posted releases, daily model-call counts and a log of owner requests (kind, title, sent or not).
 - **Public corpus only.** Pipeline docs (intake, bug intake, PR shepherd, releasing, `docs/ops/`, `docs/evidence/`) are left out. From the compat-db, only package, label, result counts, the latest result and date, and a guard-checked short note are used. Reporter and source fields are never used.
 
 ## Model and cost
@@ -48,7 +57,8 @@ cd ~/services/frame-discord-bot
 python3 -m venv .venv && .venv/bin/pip install 'discord.py==2.7.1'
 mkdir -p ~/.config/frame-discord-bot
 cat > ~/.config/frame-discord-bot/config.json <<'EOF'
-{"token_op_ref": "op://Agents/<item-id>/credential", "channels": ["bot-test"], "post_releases": false}
+{"application_id": <app id>, "guild_id": 1580157673855262783, "owner_user_id": <Alex's user id>,
+ "token_op_ref": "op://Agents/<item-id>/credential", "channels": ["bot-test"], "post_releases": false}
 EOF
 cp automation/systemd/frame-discord-bot.service ~/.config/systemd/user/
 systemctl --user daemon-reload && systemctl --user enable --now frame-discord-bot
@@ -65,16 +75,21 @@ The service fast-forwards its checkout on start and restarts daily, which reload
 
 | Key | Default | Meaning |
 |---|---|---|
+| `application_id` | (required) | the Discord application id; startup stops if the token belongs to another app |
+| `guild_id` | `1580157673855262783` | the Frame Control server; startup stops if the bot can't see it, and every command checks it |
+| `owner_user_id` | (required) | the one Discord user allowed to use privileged commands |
 | `token_op_ref` | (required) | `op://` reference of the bot token |
 | `channels` | `["bot-test"]` | channel names (and their threads) where `/ask` and `/report` work |
 | `post_releases` | `false` | post new releases to `releases_channel` |
 | `releases_channel` | `releases` | channel name |
-| `maintainer_ids` | `[]` | extra maintainers besides the owner and Manage Server holders |
 | `model`, `effort`, `daily_model_cap` | `claude-sonnet-5-5`, `low`, `300` | answering model and its daily ceiling |
-| `pm_thread` | triage's | PM thread for handoffs; read from `~/.config/frame-control-cases/config.json` when empty |
+| `pm_thread` | triage's | PM thread for owner handoffs and improvement requests; read from `~/.config/frame-control-cases/config.json` when empty |
+| `maintainer_ids` | not allowed | if set, the bot refuses to start |
 
 ## Going live
 
-1. Test in `#bot-test`: `/ask` with a docs question, a compat question, an off-topic question and a prompt-injection attempt. Then `/report` for a bug, the same report again (should come back as already sent), the **Report as bug** menu, **Send to PM thread** and `/framebot-status`.
-2. Add the public channels (for example `help`) to `channels` and set `post_releases` to `true`. Then `systemctl --user restart frame-discord-bot`.
+**Not yet.** At this PR, intake triage treats bot reports the same as Discord monitor items. Routing them more broadly to GitHub issues (single ideas, and no `agent:fix` on any Discord-sourced report) needs the follow-up intake change to `automation/intake_triage.py`. Keep the bot in `#bot-test`, with `post_releases` off, until that change lands.
+
+1. Test in `#bot-test`: `/ask` with a docs question, a compat question, an off-topic question and a prompt-injection attempt. Then `/report` for a bug, the same report again (should come back as already sent), the **Report as bug** menu, **Send to PM thread**, `/framebot-improve` and `/framebot-status`. Have a second account, ideally one with Manage Server, try each owner command. It should get "Only the bot owner can use this."
+2. After the intake change, add the public channels (for example `help`) to `channels` and set `post_releases` to `true`. Then `systemctl --user restart frame-discord-bot`.
 3. Let the Discord monitor keep doing what it does. It reads the server through Beeper and drafts replies for the PM. The bot doesn't replace it.
