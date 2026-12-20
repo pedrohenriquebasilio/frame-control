@@ -24,6 +24,15 @@
   [docs/obs-network-output.md](docs/obs-network-output.md), which also
   recommends encrypted SRT straight from the headset as the next step.
 
+- The OBS headset view now arrives in about 0.9 seconds instead of 0.9–2.4
+  (median 1.35 s). The Frame sends a keyframe every half second instead of
+  every two, and its muxer no longer holds back sound. Measured on a real Frame
+  into OBS 32.2 on Linux, 8 runs per side. Smoothness from 0.4.73 is unchanged.
+  The OBS guide, website guide and the app's **OBS setup** explain how to line
+  up a camera (**Video Delay (Async)**) and microphone (**Sync Offset**).
+  Windows and macOS OBS were not measured.
+  [Latency measurements](docs/evidence/obs-latency-2026-12-19/README.md).
+
 - After your headset first connects, the desktop app suggests what to do next:
   install a game or app, send a file, or get help on Discord (or Report a
   problem). It shows once, never on top of Set Up Connection, and not at all

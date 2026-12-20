@@ -156,10 +156,14 @@ python3 scripts/obs-headset-source.py --port 15100 --no-audio</code></pre>
         </section>
 
         <section id="sync-and-recovery">
-          <h2>Check sync and recover a blank source</h2>
-          <p>Before streaming, make a short recording of a visible click, clap or other simultaneous visual and audio marker:</p>
+          <h2>Delay, sync and blank source recovery</h2>
+          <p>The headset view reaches OBS about <strong>0.9 seconds</strong> after it changes in the headset (median 919&nbsp;ms, 841–1083&nbsp;ms over 8 runs, OBS 32.2 on Linux, current Frame Control; 0.4.73 and earlier took 0.9–2.4 seconds). The Frame, SSH and the relay take under 0.1 seconds of it; the rest is OBS’s Media Source. <code>fflags=nobuffer</code>, <code>analyzeduration</code> and 0&nbsp;MB network buffering did not make it faster, and 0&nbsp;MB broke the sound. The headset’s own sound stays with its picture (about 45&nbsp;ms early in testing). Windows and macOS OBS have not been measured.</p>
+          <p>A camera or microphone on your computer runs ahead by that delay. Start Frame Control’s source, show the Media Source, then:</p>
           <ul>
-            <li><strong>Adjusting Sync Offset:</strong> Open <strong>Advanced Audio Properties</strong> in OBS. If audio arrives early, <strong>hide/deactivate</strong> the Media Source first, add a positive <strong>Sync Offset (ms)</strong>, then <strong>show/reactivate</strong> it and record again. Changing the offset during playback did not take effect in the tested OBS 30 source; setting it before activation did (+480 ms reduced a 480 ms lead to 0 ms in the 2026-10-25 Linux software-rendering test — treat that as a measured setup result, not a universal offset).</li>
+            <li><strong>Camera:</strong> Filters → <strong>Video Delay (Async)</strong>, starting at <strong>900&nbsp;ms</strong> (Render Delay stops at 500&nbsp;ms).</li>
+            <li><strong>Microphone:</strong> Edit → <strong>Advanced Audio Properties</strong> → <strong>Sync Offset</strong>, the same value. A positive offset delays it.</li>
+            <li><strong>Check it:</strong> record a clap in front of the camera with something moving in the headset at the same moment, and adjust both values together in steps of about 50&nbsp;ms. The delay is set when OBS opens the source, so check again after you reopen it.</li>
+            <li><strong>Headset sound early?</strong> Hide the Media Source, set a positive Sync Offset on it, then show it again; OBS 30 ignored an offset changed during playback.</li>
             <li><strong>Start order &amp; recovery:</strong> Start Frame Control’s source before adding or activating OBS’s Media Source. After Stop/Start or a connection drop, hide and show the Media Source (or reopen its properties and click OK) to reopen its UDP receiver.</li>
             <li><strong>Port conflicts:</strong> Keep only one receiver on a port. If another app owns <code>15099</code>, stop the relay, choose another port in <strong>OBS setup</strong>, and match OBS’s Input URL. Sending UDP packets does not confirm OBS decoded them.</li>
             <li><strong>Stalls and standby:</strong> A stalled stream ends with an error; wake or reconnect the Frame and press Start again (automatic reconnection is not implemented). Standby can send valid but blank frames without triggering a packet timeout, and a fully suspended Frame cannot be woken over an unavailable SSH connection.</li>
@@ -216,7 +220,7 @@ python3 scripts/obs-headset-source.py --port 15100 --no-audio</code></pre>
             <li><a href="#what-is-captured">What is captured &amp; evidence</a></li>
             <li><a href="#steamos-pc-host">SteamOS / Steam Machine host</a></li>
             <li><a href="#game-audio-in-obs">Game audio known issue</a></li>
-            <li><a href="#sync-and-recovery">Sync &amp; blank source recovery</a></li>
+            <li><a href="#sync-and-recovery">Delay, sync &amp; blank source</a></li>
           </ul>
         </nav>
 

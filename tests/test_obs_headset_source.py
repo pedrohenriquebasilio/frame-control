@@ -96,6 +96,12 @@ class ObsSourceTests(unittest.TestCase):
         self.assertIn('-c:v libx264 -threads:v 2', with_audio)
         self.assertIn('-f mpegts', with_audio)
         self.assertIn('-omit_video_pes_length 0', with_audio)
+        self.assertIn('-muxdelay 0 ', with_audio)
+        for height, fps in ((720, 30), (1080, 60)):
+            with self.subTest(fps=fps):
+                args = shlex.split(obs.remote_command(height, fps))
+                # OBS waits for a keyframe when the source opens and keeps that delay.
+                self.assertEqual(int(args[args.index('-g') + 1]) / fps, 0.5)
         without_audio = obs.remote_command(audio=False)
         self.assertNotIn('@DEFAULT_MONITOR@', without_audio)
         self.assertIn('-filter_threads 2', without_audio)
