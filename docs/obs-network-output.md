@@ -115,13 +115,20 @@ connection. Stop and restart manually after reconnecting.
 
 ### Synthetic checks on 20 Dec 2026
 
-- The Frame's FFmpeg 8.0.1 generated test video and a tone in place of the
-  mirror and monitor. A second FFmpeg on the same headset decoded three
-  seconds of H.264 and AAC over encrypted loopback SRT. A mismatched
-  passphrase was refused before any frames. No FFmpeg processes remained.
-  A separate connection from the Frame to the Linux host timed out, as did a
-  test UDP datagram. The new helper's cross-machine SRT path remains
-  unverified. The earlier LAN prototype above used a different receiver.
+- **Frame → LAN → Linux FFmpeg 6.1.1.** The integrated helper used real SSH
+  and the Frame's FFmpeg 8.0.1. Generated test video and a 440 Hz tone
+  replaced the mirror and monitor. The receiver bound only to a temporary
+  DHCP lease in an isolated network namespace. It received three seconds
+  of encrypted SRT. All 90 H.264 frames (1280×720) and 141 AAC frames
+  (48 kHz) decoded without error. The helper was still running at Stop and
+  exited successfully. A wrong passphrase and a listener without a
+  passphrase were both rejected before any media arrived. The earlier
+  headset loopback check also passed.
+- A first attempt using the host's ordinary address timed out, including a
+  UDP test datagram. The isolated receiver needed no host firewall or route
+  changes. The DHCP client released its lease, the namespace was removed,
+  and no headset FFmpeg processes remained. This LAN test used FFmpeg as
+  the receiver. The separate OBS check below used loopback.
 - In a network-isolated Linux container, OBS 32.2.0 ran under Xvfb with
   software rendering. The helper used a local Bash stand-in for SSH, the
   same FFmpeg output settings, and loopback for both transports. The inputs
