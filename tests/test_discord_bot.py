@@ -10,6 +10,7 @@ import re
 import stat
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
@@ -204,33 +205,71 @@ class Outbox(unittest.TestCase):
         self.assertEqual(self.store.stats()['reports'], 0)
 
 
+def release(tag, published, **changes):
+    return {'tag_name': tag, 'draft': False, 'prerelease': False,
+            'published_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(published)),
+            'html_url': f'{core.REPO_URL}/releases/tag/{tag}', **changes}
+
+
 class Releases(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = core.Store(self.tmp.name)
+        self.addCleanup(self.store.db.close)
+
+    def poll(self, now, rels):
+        with patch.object(core.time, 'time', return_value=now):
+            return [r['tag_name'] for r in core.new_releases(self.store, fetch=lambda url: rels)]
+
     def test_first_run_seeds_history_then_posts_only_new_published(self):
-        with tempfile.TemporaryDirectory() as d:
-            store = core.Store(d)
-            rels = [{'tag_name': 'v0.4.73', 'draft': False, 'prerelease': False},
-                    {'tag_name': 'v0.4.72', 'draft': False, 'prerelease': False}]
-            self.assertEqual(core.new_releases(store, fetch=lambda url: rels), [])
-            rels = [{'tag_name': 'v0.4.75', 'draft': True}, {'tag_name': 'v0.4.74', 'draft': False}] + rels
-            self.assertEqual([r['tag_name'] for r in core.new_releases(store, fetch=lambda url: rels)], ['v0.4.74'])
-            store.mark_release('v0.4.74')
-            self.assertEqual(core.new_releases(store, fetch=lambda url: rels), [])
-            store.db.close()
+        rels = [release('v0.4.73', 90), release('v0.4.72', 80)]
+        self.assertEqual(self.poll(100, rels), [])
+        rels = [release('v0.4.75', 120, draft=True), release('v0.4.74', 110)] + rels
+        self.assertEqual(self.poll(130, rels), ['v0.4.74'])
+        self.store.mark_release('v0.4.74')
+        self.assertEqual(self.poll(140, rels), [])
+        self.assertEqual(self.store.stats()['last_release'], 'v0.4.74')
 
     def test_first_release_after_an_empty_history_is_posted(self):
-        with tempfile.TemporaryDirectory() as d:
-            store = core.Store(d)
-            self.assertEqual(core.new_releases(store, fetch=lambda url: []), [])
-            rel = [{'tag_name': 'v1.0.0', 'draft': False, 'prerelease': False}]
-            self.assertEqual([r['tag_name'] for r in core.new_releases(store, fetch=lambda url: rel)], ['v1.0.0'])
-            store.db.close()
+        self.assertEqual(self.poll(100, []), [])
+        self.assertEqual(self.poll(120, [release('v1.0.0', 110)]), ['v1.0.0'])
+
+    def test_legacy_seeds_and_reenabling_do_not_replay_old_releases(self):
+        with self.store.db:
+            self.store.db.execute('INSERT INTO releases VALUES (?,NULL)', (core.SEEDED,))
+        self.assertEqual(self.poll(100, [release('v1.0.0', 95)]), [])
+        self.store.pause_releases()
+        self.assertEqual(self.poll(200, [release('v1.0.1', 190)]), [])
+        self.assertEqual(self.poll(220, [release('v1.0.2', 210), release('v1.0.1', 190)]), ['v1.0.2'])
+        self.assertTrue(self.store.claim_release('v1.0.2'))
+        restarted = core.Store(self.tmp.name)
+        self.addCleanup(restarted.db.close)
+        self.assertFalse(restarted.claim_release('v1.0.2'))
+        self.assertIsNone(restarted.stats()['last_release'])
+
+    def test_missing_history_and_unpublished_or_unofficial_entries_are_never_announced(self):
+        self.assertEqual(self.poll(100, [release('v1.0.0', 95)]), [])
+        rels = [release('v0.9.0', 90), release('v1.0.1', 101, prerelease=True),
+                release('v1.0.2', 102, published_at=None), release('v1.0.3', 103, draft=None),
+                release('v1.0.4', 104, html_url='https://example.org'), release('canary', 105),
+                release('v1.0.5', 150), release('v1.0.6', 106), release('v1.0.7', 108),
+                release('v1.0.6', 106)]
+        self.assertEqual(self.poll(120, rels), ['v1.0.6', 'v1.0.7'])
+
+    def test_release_posts_need_an_explicit_channel_id_and_boolean_opt_in(self):
+        for options in ({'post_releases': True}, {'post_releases': 'false'},
+                        {'post_releases': True, 'releases_channel_id': GUILD, 'releases_channel': 'help'}):
+            with self.assertRaises(core.ConfigError):
+                core.validate_ids({**CFG, **options})
 
     def test_release_message_cannot_ping(self):
-        msg = core.release_message({'tag_name': 'v1', 'name': 'v1', 'html_url': 'https://github.com/x',
-                                    'body': '@everyone fixes <!-- hidden --> ' + 'x' * 5000})
+        msg = core.release_message(release('v1.0.0', 120, name='@everyone' + 'a' * 500,
+                                           body='@everyone fixes <!-- hidden --> ' + 'x' * 5000))
         self.assertNotIn('@everyone', msg)
         self.assertNotIn('hidden', msg)
         self.assertLess(len(msg), 2000)
+        self.assertIn(core.REPO_URL + '/releases/tag/v1.0.0', msg)
 
 
 class Handoff(unittest.TestCase):
@@ -382,6 +421,53 @@ class GlueOwnerGate(unittest.TestCase):
 
     def run_cmd(self, name, inter, *args):
         return asyncio.run(self.cmds[name].callback(inter, *args))
+
+    def release_channel(self):
+        self.bot.cfg.update(post_releases=True, releases_channel_id=GUILD + 10)
+        self.bot.owner_verified = True
+        ch = Mock(spec=discord.TextChannel)
+        ch.id, ch.name, ch.send = GUILD + 10, 'releases', AsyncMock()
+        ch.is_news.return_value = True
+        ch.permissions_for.return_value = discord.Permissions(view_channel=True, send_messages=True)
+        guild = SimpleNamespace(id=GUILD, me=object(), text_channels=[ch],
+                                get_channel=lambda cid: ch if ch.id == cid else None)
+        self.bot.get_guild = lambda gid: guild if gid == GUILD else None
+        return ch
+
+    def test_only_the_designated_writable_announcement_channel_can_receive_posts(self):
+        for bad in ('id', 'name', 'type', 'view_channel', 'send_messages', 'disabled'):
+            ch = self.release_channel()
+            if bad == 'id':
+                ch.id += 1
+            elif bad == 'name':
+                ch.name = 'help'
+            elif bad == 'type':
+                ch.is_news.return_value = False
+            elif bad == 'disabled':
+                self.bot.cfg['post_releases'] = False
+            else:
+                setattr(ch.permissions_for.return_value, bad, False)
+            with patch.object(core, 'new_releases', return_value=[release('v1.0.1', 100)]):
+                asyncio.run(self.bot.post_releases())
+            ch.send.assert_not_awaited()
+
+    def test_release_send_is_once_even_on_ambiguous_delivery(self):
+        ch = self.release_channel()
+        with patch.object(core, 'new_releases', return_value=[release('v1.0.1', 100)]):
+            ch.send.side_effect = TimeoutError()
+            with self.assertRaises(TimeoutError):
+                asyncio.run(self.bot.post_releases())
+            ch.send.side_effect = None
+            asyncio.run(self.bot.post_releases())
+        self.assertEqual(ch.send.await_count, 1)
+        self.assertIsNone(self.bot.store.stats()['last_release'])
+        with patch.object(core, 'new_releases', return_value=[release('v1.0.2', 120)]):
+            asyncio.run(self.bot.post_releases())
+            asyncio.run(self.bot.post_releases())
+        self.assertEqual(ch.send.await_count, 2)
+        self.assertEqual(self.bot.store.stats()['last_release'], 'v1.0.2')
+        self.assertEqual(ch.send.await_args.kwargs['allowed_mentions'], glue.NO_MENTIONS)
+        self.assertTrue(ch.send.await_args.kwargs['suppress_embeds'])
 
     def test_only_offline_answers_can_start_without_a_discord_identity(self):
         path = Path(self.tmp.name) / 'missing.json'

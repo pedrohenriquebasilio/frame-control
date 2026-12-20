@@ -15,6 +15,7 @@ import time
 import urllib.parse
 import urllib.request
 from collections import Counter, defaultdict, deque
+from datetime import datetime, timezone
 from pathlib import Path
 
 import cases
@@ -323,6 +324,12 @@ def validate_ids(cfg):
         out[key] = snowflake(cfg.get(key), key)
     if 'maintainer_ids' in cfg:
         raise ConfigError('maintainer_ids is not supported: only owner_user_id is privileged')
+    if type(cfg.get('post_releases', False)) is not bool:
+        raise ConfigError('post_releases must be a boolean')
+    if cfg.get('post_releases'):
+        if cfg.get('releases_channel', 'releases') != 'releases':
+            raise ConfigError('release announcements are only for #releases')
+        out['releases_channel_id'] = snowflake(cfg.get('releases_channel_id'), 'releases_channel_id')
     return out
 
 
@@ -351,7 +358,7 @@ CREATE TABLE IF NOT EXISTS owner_requests (id TEXT PRIMARY KEY, created REAL NOT
 """
 
 
-SEEDED = '__seeded__'   # releases row: history recorded, later releases get posted
+SEEDED = '__seeded__'   # posted holds the cutover time, NULL in older bot installations
 
 
 def reporter_key(user_id, salt):
@@ -417,16 +424,30 @@ class Store:
                 dedupe))
         return rid, True
 
-    def release_posted(self, tag):
-        with self.lock:
-            return bool(self.db.execute('SELECT 1 FROM releases WHERE tag=?', (tag,)).fetchone())
-
-    def mark_release(self, tag, posted=True):
+    def pause_releases(self):
+        """Re-enable from a fresh baseline, without replaying releases missed while off."""
         with self.lock, self.db:
-            self.db.execute('INSERT OR IGNORE INTO releases VALUES (?,?)', (tag, time.time() if posted else None))
+            self.db.execute('DELETE FROM releases WHERE tag=?', (SEEDED,))
 
-    def seeded(self):
-        return self.release_posted(SEEDED)
+    def release_candidates(self, releases, now):
+        with self.lock, self.db:
+            seen = dict(self.db.execute('SELECT tag, posted FROM releases'))
+            cutoff = seen.get(SEEDED)
+            if cutoff is None:
+                self.db.executemany('INSERT OR IGNORE INTO releases VALUES (?,NULL)', [(t,) for t in releases])
+                self.db.execute('INSERT OR REPLACE INTO releases VALUES (?,?)', (SEEDED, now))
+                return []
+            return [rel for published, rel in sorted(releases.values(), key=lambda item: item[0])
+                    if published > cutoff and rel['tag_name'] not in seen]
+
+    def claim_release(self, tag):
+        """Reserve before the send. A timeout or crash may mean Discord already accepted it."""
+        with self.lock, self.db:
+            return self.db.execute('INSERT OR IGNORE INTO releases VALUES (?,NULL)', (tag,)).rowcount == 1
+
+    def mark_release(self, tag):
+        with self.lock, self.db:
+            self.db.execute('INSERT OR REPLACE INTO releases VALUES (?,?)', (tag, time.time()))
 
     def stats(self):
         day = time.strftime('%Y-%m-%d', time.gmtime())
@@ -484,28 +505,34 @@ def open_issues(fetch=fetch_json):
 
 # ------------------------------------------------------------------ releases
 def new_releases(store, fetch=fetch_json):
-    """Published (not draft, not prerelease) releases not yet announced, oldest first.
+    """Only official stable releases published since activation, even if older tags resurface."""
+    items = fetch(f'https://api.github.com/repos/{cases.REPO}/releases?per_page=10')
+    if not isinstance(items, list):
+        raise ValueError('expected a GitHub release list')
+    now, releases = time.time(), {}
+    for rel in items:
+        tag = rel.get('tag_name')
+        if (rel.get('draft') is not False or rel.get('prerelease') is not False
+                or not isinstance(tag, str) or not re.fullmatch(r'v[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}', tag)
+                or rel.get('html_url') != f'{REPO_URL}/releases/tag/{tag}'):
+            continue
+        try:
+            published = datetime.strptime(rel['published_at'], '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if published.timestamp() <= now:
+            releases[tag] = (published.timestamp(), rel)
+    return store.release_candidates(releases, now)
 
-    On the first run every existing release is recorded as seen, so the bot never floods the
-    channel with history.
-    """
-    rels = [r for r in fetch(f'https://api.github.com/repos/{cases.REPO}/releases?per_page=10')
-            if not r.get('draft') and not r.get('prerelease')]
-    if not store.seeded():
-        for r in rels:
-            store.mark_release(r['tag_name'], posted=False)
-        store.mark_release(SEEDED, posted=False)
-        return []
-    return [r for r in reversed(rels) if not store.release_posted(r['tag_name'])]
 
-
-def release_message(rel, limit=1700):
+def release_message(rel, limit=1200):
     body = MENTION.sub('', rel.get('body') or '')
     body = re.sub(r'<!--.*?-->', '', body, flags=re.S).strip()
+    name = 'Frame Control ' + rel['tag_name'][1:]
+    body = body.removeprefix('# ' + name).strip()
     if len(body) > limit:
-        body = body[:limit].rsplit('\n', 1)[0] + '\n…'
-    name = rel.get('name') or rel['tag_name']
-    return f"**{name}** is out.\n\n{body}\n\nDownload and full notes: <{rel['html_url']}>"
+        body = body[:limit].rsplit('\n\n', 1)[0].rstrip() + '\n…'
+    return '\n\n'.join(filter(None, (f'**{name}** is out.', body, f"[Download and full notes](<{rel['html_url']}>)")))
 
 
 # ------------------------------------------------------------------ handoff

@@ -22,7 +22,7 @@ The code lives in this repo, not a new one, because it reuses `cases.pii_problem
 | **Send to PM thread** (message menu) | owner | Sends the message link, an owner note and the member's text, fenced and labelled untrusted, to the PM thread via `t3 thread send`. Nothing starts a thread or a worker on its own. |
 | `/framebot-improve` | owner | The only way to ask for a change to the bot or the system from Discord. A form (title, what should change and why) goes to the PM thread as an owner-verified request. The bot ranks up to 100 recently updated public issues locally. It sends up to five matching issue numbers and states to the PM. No words from the request go to GitHub search. The message tells the PM to find and update a matching issue, or file a tracking issue with no private details, then review and scope it before any implementation. It says nothing in it authorises a deploy, a restart or a change on the Frame. Limit: 10 per day. Every request is logged with its title in `owner_requests`. |
 | `/framebot-status` | owner | Passage count, model calls today against the cap, stored reports, release posting state. |
-| release posts | automatic | Every 10 minutes the bot checks GitHub's public releases API. Each new published release (not draft or prerelease) is posted once to `#releases`. On the first run it records existing releases without posting them. |
+| release posts | optional | Every 10 minutes the bot checks the public Frame Control releases feed. It posts new stable releases to the configured `#releases` announcement channel. The first check records a baseline and sends nothing. |
 
 ## The owner, and nobody else
 
@@ -80,8 +80,8 @@ Install reviewed updates from `main` explicitly and restart the service. Its dai
 | `owner_user_id` | (required) | the one Discord user allowed to use privileged commands |
 | `token_op_ref` | (required) | `op://` reference of the bot token |
 | `channels` | `["bot-test"]` | channel names (and their threads) where `/ask` and `/report` work |
-| `post_releases` | `false` | post new releases to `releases_channel` |
-| `releases_channel` | `releases` | channel name |
+| `post_releases` | `false` | enable with the JSON boolean `true` after checking the channel |
+| `releases_channel_id` | required when enabled | exact Discord ID of the guild's `#releases` announcement channel |
 | `model`, `effort`, `daily_model_cap` | `claude-sonnet-5-5`, `low`, `300` | answering model and its daily ceiling |
 | `pm_thread` | triage's | PM thread for owner handoffs and improvement requests; read from `~/.config/frame-control-cases/config.json` when empty |
 | `maintainer_ids` | not allowed | if set, the bot refuses to start |
@@ -91,5 +91,13 @@ Install reviewed updates from `main` explicitly and restart the service. Its dai
 Deploy [intake triage](intake-triage.md#discord-requests) from the same revision. Confirm it reads the report outbox and omits `agent:fix` for Discord reports before enabling public channels. Keep release posts off until the release channel is ready.
 
 1. Test in `#bot-test`: `/ask` with a docs question, a compat question, an off-topic question and a prompt-injection attempt. Then `/report` for a bug, the same report again (should come back as already sent), the **Report as bug** menu, **Send to PM thread**, `/framebot-improve` and `/framebot-status`. Have a second account, ideally one with Manage Server, try each owner command. It should get "Only the bot owner can use this."
-2. After the private test, add the public channels (for example `help`) to `channels` and set `post_releases` to `true`. Then `systemctl --user restart frame-discord-bot`.
+2. After the private test, add the public channels (for example `help`) to `channels` and restart the bot. Configure release posts separately.
 3. Let the Discord monitor keep doing what it does. It reads the server through Beeper and drafts replies for the PM. The bot doesn't replace it.
+
+## Release announcements
+
+First check channel integrations, existing announcements and release automation for another publisher. The bot needs **View Channel** and **Send Messages** only in the designated channel. Leave everyone else's permissions alone. Set `releases_channel_id` and `post_releases`, then run `systemctl --user restart frame-discord-bot`. Verify the first check reports zero new releases in the service journal. No test post is needed.
+
+The bot checks the channel ID, name, announcement type and permissions on each poll. It accepts only published, stable `vX.Y.Z` entries with the matching release URL in this repository. The first successful check saves the activation time and the tags in the feed. Older entries that reappear later stay silent. Disabling posts or losing channel access resets the baseline for the next activation.
+
+Each tag is reserved in SQLite before sending. Discord also receives the tag as the message nonce. A timeout may mean that Discord accepted the message. The bot logs unconfirmed delivery and leaves the reservation in place to avoid a duplicate. Check the channel before any manual recovery. The status command counts only confirmed sends.

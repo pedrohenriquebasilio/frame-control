@@ -32,8 +32,8 @@ DEFAULTS = {
     # Channels (by name) where the bot answers and takes reports. Start with the private test
     # channel; add 'help' etc. after the test run.
     'channels': ['bot-test'],
-    'releases_channel': 'releases',
-    'post_releases': False,           # flip on after the test run
+    'releases_channel_id': None,      # exact #releases announcement channel, never selected by name
+    'post_releases': False,
     'release_poll_seconds': 600,
     'repo_dir': str(Path(__file__).resolve().parent.parent),
     'state_dir': str(core.STATE_DIR),
@@ -218,24 +218,47 @@ class Bot(discord.Client):
 
     async def release_loop(self):
         await self.wait_until_ready()
+        if not self.cfg['post_releases']:
+            self.store.pause_releases()
+            return
         while not self.is_closed():
             try:
-                if self.cfg['post_releases']:
-                    await self.post_releases()
+                await self.post_releases()
             except Exception as e:  # noqa: BLE001 - try again next poll
                 log.warning('release check failed: %s', type(e).__name__)
             await asyncio.sleep(int(self.cfg['release_poll_seconds']))
 
+    def release_channel(self):
+        if self.cfg['post_releases'] is not True:
+            return None
+        guild = self.get_guild(self.cfg['guild_id'])
+        if not guild or not guild.me:
+            return None
+        ch = guild.get_channel(self.cfg['releases_channel_id'])
+        if not isinstance(ch, discord.TextChannel) or ch.name != 'releases' or not ch.is_news():
+            return None
+        perms = ch.permissions_for(guild.me)
+        return ch if perms.view_channel and perms.send_messages else None
+
     async def post_releases(self):
-        guild = self.get_guild(int(self.cfg['guild_id']))
-        ch = guild and discord.utils.get(guild.text_channels, name=self.cfg['releases_channel'])
+        ch = self.release_channel()
         if not ch:
-            log.warning('releases channel not found')
+            self.store.pause_releases()
+            log.warning('configured #releases channel unavailable or not writable')
             return
-        for rel in await asyncio.to_thread(core.new_releases, self.store):
-            await ch.send(core.release_message(rel), allowed_mentions=NO_MENTIONS, suppress_embeds=True)
-            self.store.mark_release(rel['tag_name'])
-            log.info('posted release %s', rel['tag_name'])
+        pending = await asyncio.to_thread(core.new_releases, self.store)
+        log.info('checked public releases for #releases: %d new', len(pending))
+        for rel in pending:
+            tag, message = rel['tag_name'], core.release_message(rel)
+            if not self.store.claim_release(tag):
+                continue
+            try:
+                await ch.send(message, nonce=tag, allowed_mentions=NO_MENTIONS, suppress_embeds=True)
+            except Exception:
+                log.error('release %s delivery unconfirmed; check the channel before any retry', tag)
+                raise
+            self.store.mark_release(tag)
+            log.info('posted release %s', tag)
 
 
 class ReportModal(discord.ui.Modal):
