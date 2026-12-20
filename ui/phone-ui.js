@@ -32,7 +32,7 @@
     return '<h3>Pairing requests</h3><p class="hint">Approve only if the key matches the one your phone shows.</p>'
       + asks.map(r => `<div class="item"><div class="grow"><div class="t">${esc(r.name)}</div>`
         + `<div class="s">Key: ${esc(r.key)}</div></div>`
-        + `<button class="small action" data-phone-action="accept" data-device="${esc(r.id)}">Approve</button>`
+        + `<button class="small action" data-phone-action="accept" data-device="${esc(r.id)}" data-key="${esc(r.key)}"${/^[\da-f]{8}$/i.test(r.key) ? '' : ' disabled'}>Approve</button>`
         + `<button class="small" data-phone-action="reject" data-device="${esc(r.id)}">Reject</button></div>`).join('');
   }
 
@@ -52,12 +52,13 @@
     const setTimer = deps.setTimer || setTimeout;
     const clearTimer = deps.clearTimer || clearTimeout;
     const $ = id => document.getElementById(id);
-    let last = null, timer = null, busy = false;
+    let last = null, timer = null, busy = false, sequence = 0, pendingPrivacy = null;
 
     function show(s) {
       last = s;
       $('phoneToggle').textContent = s.enabled ? 'Turn off' : 'Turn on';
-      $('phonePrivacy').value = s.privacy === 'app' ? 'app' : 'full';
+      if (s.enabled) pendingPrivacy = null;
+      $('phonePrivacy').value = pendingPrivacy || (s.privacy === 'app' ? 'app' : 'full');
       $('phoneStatus').textContent = statusText(s);
       $('phoneError').hidden = !s.error;
       $('phoneError').textContent = s.error || '';
@@ -73,17 +74,22 @@
     }
 
     async function run(body) {
+      if (busy) return;
+      ++sequence;
       busy = true;
-      const buttons = [...document.querySelectorAll('#phone button')];
-      buttons.forEach(b => { b.disabled = true; });
+      const controls = [...document.querySelectorAll('#phone button, #phone select')];
+      const previous = controls.map(el => el.disabled);
+      controls.forEach(el => { el.disabled = true; });
+      let result;
       try {
-        show(await api('/api/phone', body));
+        result = await api('/api/phone', body);
       } catch (e) {
+        if (last) show(last);
         failed(e);
       } finally {
         busy = false;
-        buttons.forEach(b => { b.disabled = false; });
-        if (last) show(last);  // per-phone buttons follow the phone's state again
+        controls.forEach((el, i) => { el.disabled = previous[i]; });
+        if (result) show(result);
       }
     }
 
@@ -93,10 +99,12 @@
       timer = null;
       if (!open()) return;
       if (online() && !busy) {
+        const mine = ++sequence;
         try {
-          show(await api('/api/phone', { action: 'status' }));
+          const state = await api('/api/phone', { action: 'status' });
+          if (mine === sequence && open()) show(state);
         } catch (e) {
-          failed(e);
+          if (mine === sequence && open()) failed(e);
         }
       }
       if (open() && !timer) timer = setTimer(tick, POLL_MS);
@@ -112,12 +120,16 @@
       ? { action: 'disable' } : { action: 'enable', privacy: $('phonePrivacy').value }));
     $('phonePrivacy').addEventListener('change', () => {
       if (last && last.enabled) run({ action: 'options', privacy: $('phonePrivacy').value });
+      else pendingPrivacy = $('phonePrivacy').value;
     });
     $('phoneTest').addEventListener('click', () => run({ action: 'test' }));
     for (const id of ['phoneRequests', 'phonePhones']) {
       $(id).addEventListener('click', e => {
         const button = e.target.closest('button[data-phone-action]');
-        if (button) run({ action: button.dataset.phoneAction, device: button.dataset.device });
+        if (button && !button.disabled) {
+          const { phoneAction: action, device, key } = button.dataset;
+          return run({ action, device, ...(action === 'accept' ? { key } : {}) });
+        }
       });
     }
     return { refresh, state: () => last };

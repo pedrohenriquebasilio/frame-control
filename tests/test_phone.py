@@ -126,9 +126,15 @@ class Domain(unittest.TestCase):
                          {"daemon": False, "name": None, "pairingRequests": [], "phones": []})
 
     def test_accept_pairs_and_restricts_plugins(self):
-        phone.accept(self.bus.call, ASKING)
+        phone.accept(self.bus.call, ASKING, "822d5c02")
         self.assertEqual(self.bus.devices[ASKING]["pairStateAsInt"], 3)
         self.assertEqual({p for p, on in self.bus.devices[ASKING]["plugins"].items() if on}, phone.ALLOWED_PLUGINS)
+
+    def test_accept_requires_the_current_pairing_key(self):
+        for old in (None, "", "ffffffff"):
+            with self.subTest(old=old), self.assertRaisesRegex(ValueError, "key"):
+                phone.accept(self.bus.call, ASKING, old)
+        self.assertFalse(self.bus.changes)
 
     def test_refuses_bridges_unknown_ids_and_the_wrong_set(self):
         for action, device in ((phone.accept, BRIDGE_ASKING), (phone.accept, "nobody"), (phone.accept, PHONE),
@@ -466,11 +472,11 @@ class OnTheFrame(unittest.TestCase):
 
     def test_phone_actions_need_it_on(self):
         with self.assertRaisesRegex(ValueError, "Turn on"):
-            phone.command({"action": "accept", "device": ASKING}, call=FakeBus().call)
+            phone.command({"action": "accept", "device": ASKING, "key": "822d5c02"}, call=FakeBus().call)
         bus = FakeBus()
         phone.write_json(phone.CONFIG, {"enabled": True, "privacy": "full"})
         with mock.patch.object(phone, "spawn_worker"):
-            out = phone.command({"action": "accept", "device": ASKING}, call=bus.call)
+            out = phone.command({"action": "accept", "device": ASKING, "key": "822d5c02"}, call=bus.call)
         self.assertEqual(out["pairingRequests"], [])
         self.assertEqual(sorted(p["id"] for p in out["phones"]), sorted([PHONE, ASKING]))
 
@@ -488,8 +494,8 @@ class OnTheFrame(unittest.TestCase):
 
 class Validation(unittest.TestCase):
     def test_requests(self):
-        self.assertEqual(phone.validate({"action": "accept", "device": PHONE, "extra": 1}),
-                         {"action": "accept", "device": PHONE})
+        self.assertEqual(phone.validate({"action": "accept", "device": PHONE, "key": "12345678", "extra": 1}),
+                         {"action": "accept", "device": PHONE, "key": "12345678"})
         for bad in (None, [], {}, {"action": "poweroff"}, {"action": "enable"}, {"action": "options", "privacy": "x"},
                     {"action": "ring"}, {"action": "ring", "device": "a" * 65}, {"action": "unpair", "device": "a b"},
                     {"action": "enable", "privacy": "full", "packages": [["a"]]}):

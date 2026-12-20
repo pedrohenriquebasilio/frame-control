@@ -76,6 +76,11 @@ def validate(body):
         if not isinstance(device, str) or not DEVICE_ID.fullmatch(device):
             raise ValueError("Choose a phone")
         out["device"] = device
+    if action == "accept":
+        shown = body.get("key")
+        if not isinstance(shown, str) or not re.fullmatch(r"[0-9a-fA-F]{8}", shown):
+            raise ValueError("Wait for the pairing key and compare it with your phone.")
+        out["key"] = shown
     if action == "enable":
         folder, packages = body.get("folder", ""), body.get("packages", [])
         if not isinstance(folder, str) or not isinstance(packages, list) or not all(
@@ -144,8 +149,10 @@ def _one_of(device, among, gone):
         raise ValueError(gone)
 
 
-def accept(call, device):
+def accept(call, device, shown=None):
     _one_of(device, requests(call), "That pairing request has gone. Ask the phone to pair again.")
+    if not shown or key(call, device) != shown:
+        raise ValueError("The pairing key changed. Compare the new key with your phone.")
     answered(call(device_path(device), f"{DEV}.acceptPairing"))
     restrict_plugins(call, device)
 
@@ -622,7 +629,10 @@ def command(body, call=None):
         return status(call)
     if not config["enabled"]:
         raise ValueError("Turn on phone notifications first")
-    {"accept": accept, "reject": reject, "unpair": unpair, "ring": ring}[action](call, body["device"])
+    if action == "accept":
+        accept(call, body["device"], body["key"])
+    else:
+        {"reject": reject, "unpair": unpair, "ring": ring}[action](call, body["device"])
     return status(call)
 
 

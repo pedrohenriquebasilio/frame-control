@@ -18,7 +18,11 @@ function fakePage() {
   const env = { hash: '#comfort', online: true, reply: { enabled: false, privacy: 'full', phones: [], pairingRequests: [] } };
   const card = PhoneUI.mount({
     document: { getElementById: id => els[id], querySelectorAll: () => [] },
-    api: async (url, body) => { calls.push([url, body]); return env.reply; },
+    api: async (url, body) => {
+      calls.push([url, body]);
+      if (env.reply instanceof Error) throw env.reply;
+      return env.reply;
+    },
     online: () => env.online,
     location: { get hash() { return env.hash; } },
     setTimer: (fn, ms) => { timers.push([fn, ms]); return timers.length; },
@@ -77,6 +81,35 @@ test('polls every 3 s only while the card is open and the Frame is online', asyn
   assert.equal(timers.length, 2);
 });
 
+test('a poll cannot reset a privacy choice or hide an action error', async () => {
+  const { els, env, card, timers } = fakePage();
+  env.hash = '#phone';
+  await card.refresh();
+  els.phonePrivacy.value = 'app';
+  els.phonePrivacy.handlers.change();
+  await timers.at(-1)[0]();
+  assert.equal(els.phonePrivacy.value, 'app');
+  env.reply = new Error('Pairing failed');
+  await els.phoneToggle.handlers.click();
+  assert.equal(els.phoneError.hidden, false);
+  assert.equal(els.phoneError.textContent, 'Pairing failed');
+  assert.equal(els.phoneTest.disabled, true);
+});
+
+test('a late poll cannot overwrite a successful change', async () => {
+  const { els, env, card } = fakePage();
+  env.hash = '#phone';
+  await card.refresh();
+  let resolve;
+  env.reply = new Promise(done => { resolve = done; });
+  const pending = card.refresh();
+  env.reply = { enabled: true, worker: true, privacy: 'app' };
+  await els.phoneToggle.handlers.click();
+  resolve({ enabled: false, privacy: 'full' });
+  await pending;
+  assert.equal(els.phoneToggle.textContent, 'Turn off');
+});
+
 test('buttons send the action and the phone', async () => {
   const { els, calls, env, card } = fakePage();
   env.hash = '#phone';
@@ -87,9 +120,9 @@ test('buttons send the action and the phone', async () => {
   env.reply = { enabled: true, privacy: 'app', phones: [], pairingRequests: [{ id: 'pixel_1', name: 'Pixel', key: '822d5c02' }] };
   await card.refresh();
   assert.equal(els.phoneToggle.textContent, 'Turn off');
-  const button = { dataset: { phoneAction: 'accept', device: 'pixel_1' } };
+  const button = { dataset: { phoneAction: 'accept', device: 'pixel_1', key: '822d5c02' } };
   await els.phoneRequests.handlers.click({ target: { closest: () => button } });
-  assert.deepEqual(calls.at(-1), ['/api/phone', { action: 'accept', device: 'pixel_1' }]);
+  assert.deepEqual(calls.at(-1), ['/api/phone', { action: 'accept', device: 'pixel_1', key: '822d5c02' }]);
   await els.phoneToggle.handlers.click();
   assert.deepEqual(calls.at(-1), ['/api/phone', { action: 'disable' }]);
 });
