@@ -15,6 +15,11 @@ on:
         description: Human-readable beta version
         required: true
         type: string
+      play_upload:
+        description: Upload to the internal track (off builds the signed AAB artifact only, e.g. for Play's first manual upload)
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -39,11 +44,16 @@ jobs:
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           PLAY_JSON: ${{ secrets.ANDROID_PLAY_SERVICE_ACCOUNT_JSON }}
+          PLAY_UPLOAD: ${{ inputs.play_upload }}
         run: |
-          test -n "$KEYSTORE_B64" && test -n "$PLAY_JSON"
+          test -n "$KEYSTORE_B64"
           printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/frame-control-play.jks"
-          printf '%s' "$PLAY_JSON" > "$RUNNER_TEMP/play-service-account.json"
-          chmod 600 "$RUNNER_TEMP/frame-control-play.jks" "$RUNNER_TEMP/play-service-account.json"
+          chmod 600 "$RUNNER_TEMP/frame-control-play.jks"
+          if [ "$PLAY_UPLOAD" = true ]; then
+            test -n "$PLAY_JSON" || { echo '::error::ANDROID_PLAY_SERVICE_ACCOUNT_JSON is not set'; exit 1; }
+            printf '%s' "$PLAY_JSON" > "$RUNNER_TEMP/play-service-account.json"
+            chmod 600 "$RUNNER_TEMP/play-service-account.json"
+          fi
       - name: Build signed Android App Bundle
         env:
           ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/frame-control-play.jks
@@ -70,6 +80,7 @@ jobs:
           path: android/app/build/outputs/bundle/release/*.aab
           if-no-files-found: error
       - name: Upload to existing Play internal-testing track
+        if: inputs.play_upload
         env:
           PACKAGE_NAME: ${{ inputs.package_name }}
           VERSION_CODE: ${{ inputs.version_code }}

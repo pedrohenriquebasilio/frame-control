@@ -68,9 +68,17 @@ Configure these GitHub Actions secrets on this repository:
 | `ANDROID_KEY_PASSWORD` | Upload-key password |
 | `ANDROID_PLAY_SERVICE_ACCOUNT_JSON` | Service-account JSON with Release Manager permission for the app |
 
+The upload key (PKCS12, alias `framecontrol-upload`, certificate SHA-256
+`D2:FD:09:6B:…:34:AF`) is backed up in 1Password, Agents vault, item
+"Frame Control Play upload key". It is not the certificate that signs the
+GitHub-release APKs.
+
 Run `Android internal beta` (`android-beta.yml`) manually with the existing
 Play package name, a new integer version code, and a version name. It builds
 a signed AAB, retains it as a workflow artifact, then uploads that exact AAB
-to the app's `internal` track through the Android Publisher API. No release
-credentials are stored in this checkout. Keep the upload key backed up outside
-the repository. This workflow cannot create a new Play Console app listing.
+to the app's `internal` track through the Android Publisher API. Set
+`play_upload` to false to build only the artifact. Play needs that for an
+app's first bundle, which must be uploaded by hand in Play Console before the
+service account can publish. Version codes 1 and 2 were used by GitHub APKs,
+and 3 by the first Play bundle. No release credentials are stored in this
+checkout. This workflow cannot create a new Play Console app listing.
