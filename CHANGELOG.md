@@ -12,6 +12,18 @@
   copy, on Linux computers with rsync 3.5 (for example Ubuntu 26.04). rsync 3.5
   adds a unit to its progress numbers, which Frame Control didn't recognise.
 
+- **OBS on another computer:** **OBS setup** in the desktop app has a new
+  **Send to → Another computer on my network** option. It sends the headset
+  view and sound to OBS on another computer on your network, for example a
+  streaming PC. Enter that computer's private IPv4 address; in its OBS Media
+  Source, use `udp://0.0.0.0:15099` and `mpegts`. Frame Control forwards the
+  headset's stream without decoding it. The stream is not encrypted, so it is
+  off by default and only goes to private addresses. NDI isn't supported: its
+  free SDK would force a decode and re-encode, and its licence doesn't fit
+  this project. See
+  [docs/obs-network-output.md](docs/obs-network-output.md), which also
+  recommends encrypted SRT straight from the headset as the next step.
+
 - After your headset first connects, the desktop app suggests what to do next:
   install a game or app, send a file, or get help on Discord (or Report a
   problem). It shows once, never on top of Set Up Connection, and not at all

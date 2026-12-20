@@ -206,6 +206,42 @@ function obsFixture() {
   return { ui, obs, state, streams, chunks, closed, readers };
 }
 
+test('OBS can send to a remembered LAN receiver and locks the choice while running', async () => {
+  const { doc, win, el } = mockDom();
+  const saved = new Map([['frameControl.obsReceiver', JSON.stringify({ mode: 'lan', ip: '192.168.1.20' })]]);
+  const localStorage = { getItem: k => saved.get(k) ?? null, setItem: (k, v) => saved.set(k, v) };
+  const starts = [];
+  let update;
+  win.frameApp = { obs: {
+    status: async () => ({ state: 'idle', supported: true }),
+    onState(fn) { update = fn; },
+    async start(port, receiver) { starts.push([port, receiver]); return { state: 'starting', supported: true, port, receiver, alias: 'frame' }; },
+  } };
+  el('obsPort').value = '15099';
+  el('obsPort').reportValidity = () => true;
+  const ui = CaptureUI.mount({ document: doc, window: win, $: el, startPolling: false, localStorage });
+  await new Promise(setImmediate);
+  assert.equal(el('obsDestLan').checked, true);
+  assert.equal(el('obsReceiver').value, '192.168.1.20');
+  assert.equal(el('obsUrl').value, 'udp://0.0.0.0:15099');
+  assert.equal(el('obsLanWarning').hidden, false);
+  await el('obsBtn').onclick({ currentTarget: el('obsBtn') });
+  assert.deepEqual(starts, [[15099, '192.168.1.20']]);
+  assert.equal(el('obsReceiver').disabled, true);
+  assert.equal(el('obsDestLocal').disabled, true);
+  update({ state: 'running', supported: true, port: 15099, receiver: '192.168.1.20', alias: 'frame' });
+  assert.equal(el('obsStatus').textContent, 'Sending frame view and sound to udp://192.168.1.20:15099');
+  update({ state: 'idle', supported: true, port: 15099, receiver: '192.168.1.20', alias: 'frame' });
+  el('obsDestLan').checked = false; el('obsDestLocal').checked = true;
+  el('obsDestLocal').onchange();
+  assert.equal(el('obsUrl').value, 'udp://127.0.0.1:15099');
+  assert.equal(el('obsLanWarning').hidden, true);
+  assert.deepEqual(JSON.parse(saved.get('frameControl.obsReceiver')), { mode: 'local', ip: '192.168.1.20' });
+  await el('obsBtn').onclick({ currentTarget: el('obsBtn') });
+  assert.deepEqual(starts[1], [15099, '127.0.0.1']);
+  ui.destroy();
+});
+
 test('Live joins a running OBS source without opening SSH and detaches independently', async () => {
   const f = obsFixture();
   f.state('running');

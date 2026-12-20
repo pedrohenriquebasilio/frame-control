@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
-const { createObsSource, buildSshRouteArgs } = require('../obs-source');
+const { createObsSource, buildSshRouteArgs, validateReceiver } = require('../obs-source');
 
 function fixture(prepare) {
   const states = [], children = [];
@@ -37,7 +37,7 @@ test('Stop during Python discovery cancels the pending start', async () => {
 test('late stderr cannot undo Stop; closing allows a fresh start on another port', async () => {
   const f = fixture(); await f.source.start('frame', 15100);
   const { child, args } = f.children[0];
-  assert.deepEqual(args.slice(-5), ['--frame', 'frame', '--port', '15100', '--control-stdin']);
+  assert.deepEqual(args.slice(-7), ['--frame', 'frame', '--port', '15100', '--receiver', '127.0.0.1', '--control-stdin']);
   child.stderr.emit('data', Buffer.from('Frame Control OBS stream is '));
   child.stderr.emit('data', Buffer.from('ready\n'));
   assert.equal(f.source.status().state, 'running');
@@ -164,6 +164,7 @@ test('verified SSH route options are forwarded to the helper with Windows-safe s
     '--preview-stdout',
     '--frame', 'frame',
     '--port', '15099',
+    '--receiver', '127.0.0.1',
     '--control-stdin',
   ]);
   f.source.stop();
@@ -237,4 +238,41 @@ test('unsafe or unknown SSH route options fail preparation and never spawn', asy
   assert.equal(res.state, 'failed');
   assert.match(res.error, /Unsupported SSH route option/i);
   assert.equal(f.children.length, 0);
+});
+
+test('receiver accepts only canonical private IPv4 addresses', () => {
+  for (const ip of ['127.0.0.1', '127.8.9.10', '10.0.0.1', '172.16.0.1', '172.31.255.254',
+    '192.168.1.221', '169.254.10.20', '100.64.0.1', '100.127.255.254']) {
+    assert.equal(validateReceiver(ip), ip);
+  }
+  for (const ip of ['8.8.8.8', '1.1.1.1', '172.15.0.1', '172.32.0.1', '100.63.255.255', '100.128.0.1',
+    '0.0.0.0', '224.0.0.1', '239.255.255.250', '255.255.255.255', '192.168.001.5', '010.0.0.1', '10.1',
+    '192.168.1.5 ', ' 192.168.1.5', '192.168.1.5/24', 'localhost', 'obs-pc.local', '::1', 'fe80::1',
+    '::ffff:192.168.1.5', '', null, undefined, 3232235781, ['192.168.1.5']]) {
+    assert.throws(() => validateReceiver(ip), /private IPv4 address, e\.g\. 192\.168\.1\.20/, `accepted ${String(ip)}`);
+  }
+});
+
+test('a LAN receiver reaches the helper argv and the reported state', async () => {
+  const f = fixture();
+  assert.equal(f.source.status().receiver, '127.0.0.1');
+  await f.source.start('frame', 15100, '192.168.1.20');
+  const { child, args } = f.children[0];
+  assert.deepEqual(args.slice(args.indexOf('--receiver'), args.indexOf('--receiver') + 2), ['--receiver', '192.168.1.20']);
+  assert.equal(f.source.status().receiver, '192.168.1.20');
+  child.stderr.emit('data', Buffer.from('Frame Control OBS stream is ready\n'));
+  assert.deepEqual([f.source.status().state, f.source.status().receiver], ['running', '192.168.1.20']);
+  f.source.stop();
+  child.emit('close', 0, null);
+  await f.source.start('frame', 15100);
+  assert.equal(f.source.status().receiver, '127.0.0.1');
+});
+
+test('a public or named receiver cannot spawn a relay', async () => {
+  const f = fixture();
+  for (const receiver of ['8.8.8.8', 'obs-pc.local', '192.168.001.20']) {
+    await assert.rejects(f.source.start('frame', 15099, receiver), /private IPv4/);
+  }
+  assert.equal(f.children.length, 0);
+  assert.equal(f.source.status().state, 'idle');
 });

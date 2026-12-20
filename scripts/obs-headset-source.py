@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Send the Frame's SteamVR mirror and output audio to a local OBS Media Source.
+"""Send the Frame's SteamVR mirror and output audio to an OBS Media Source.
 
-OBS opens udp://127.0.0.1:15099 with input format mpegts. Nothing is bound to
-the network: this process sends MPEG-TS packets to the computer's loopback.
+By default the MPEG-TS packets go to this computer's loopback, where OBS opens
+udp://127.0.0.1:15099 with input format mpegts. --receiver sends them instead
+to one private-network IPv4 address, such as a streaming PC on the same LAN;
+OBS on that computer opens udp://0.0.0.0:15099. That stream is not encrypted.
+This process never binds a listening socket.
 """
 import argparse
 import ipaddress
@@ -39,6 +42,11 @@ ALLOWED_SSH_OPTIONS = {
 }
 FORBIDDEN_KNOWN_HOSTS = {'none', '/dev/null', 'nul', 'nul:', '//./nul'}
 BAD_PATH_CHARS = frozenset('%"\'`;|&$<>')
+# Private IPv4 ranges a receiver may use. Keep in step with app/obs-source.js.
+RECEIVER_NETWORKS = tuple(ipaddress.IPv4Network(n) for n in (
+    '127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16',
+    '169.254.0.0/16', '100.64.0.0/10'))
+RECEIVER_HINT = "Enter the receiving computer's private IPv4 address, e.g. 192.168.1.20."
 
 
 def _has_control_or_space(value):
@@ -57,6 +65,18 @@ def validate_ssh_hostname(value):
             ipaddress.ip_address(base)
         except ValueError as exc:
             raise ValueError(f'Invalid SSH IPv6 HostName: {value!r}') from exc
+    return value
+
+
+def validate_receiver(value):
+    """Accept one canonical private IPv4 address; never resolve a hostname."""
+    try:
+        address = ipaddress.IPv4Address(value)
+    except (ipaddress.AddressValueError, ValueError, TypeError):
+        address = None
+    if (address is None or str(address) != value
+            or not any(address in network for network in RECEIVER_NETWORKS)):
+        raise ValueError(f'Invalid receiver {value!r}. {RECEIVER_HINT}')
     return value
 
 
@@ -195,7 +215,7 @@ def remote_command(height=720, fps=30, audio=True):
 
 
 def relay(source, destination, on_packet=None, preview=None):
-    """Preserve 188-byte MPEG-TS packet boundaries in loopback datagrams."""
+    """Preserve 188-byte MPEG-TS packet boundaries in UDP datagrams."""
     # BufferedReader.read waits for a full datagram, often until the next
     # frame arrives. Drain the pipe now and carry only an incomplete packet.
     read = getattr(source, 'read1', source.read)
@@ -405,7 +425,9 @@ class SignalStop:
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--frame', default='frame', help='SSH host or alias (default: frame)')
-    parser.add_argument('--port', type=int, default=15099, help='local OBS UDP port (default: 15099)')
+    parser.add_argument('--port', type=int, default=15099, help='OBS UDP port (default: 15099)')
+    parser.add_argument('--receiver', default='127.0.0.1', metavar='IPV4',
+                        help='private IPv4 address of the computer running OBS (default: 127.0.0.1)')
     parser.add_argument('--height', type=int, choices=(720, 1080), default=720)
     parser.add_argument('--fps', type=int, choices=(30, 60), default=30)
     parser.add_argument('--no-audio', action='store_true', help='video only when the Frame audio monitor is unavailable')
@@ -420,13 +442,19 @@ def main(argv=None):
     if (not args.frame or args.frame.startswith('-')
             or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in args.frame)):
         parser.error('frame must be one SSH host or alias')
+    try:
+        validate_receiver(args.receiver)
+    except ValueError as exc:
+        parser.error(str(exc))
     command = remote_command(args.height, args.fps, not args.no_audio)
     try:
         ssh = build_ssh_command(args.frame, command, args.ssh_option, args.ssh_port)
     except ValueError as exc:
         parser.error(str(exc))
-    target = ('127.0.0.1', args.port)
-    print(f'Sending Frame view to udp://127.0.0.1:{args.port} for OBS; press Ctrl+C to stop.', file=sys.stderr)
+    target = (args.receiver, args.port)
+    print(f'Sending Frame view to udp://{args.receiver}:{args.port} for OBS; press Ctrl+C to stop.', file=sys.stderr)
+    if not ipaddress.IPv4Address(args.receiver).is_loopback:
+        print('This stream is not encrypted: anyone on the network path can watch and hear it.', file=sys.stderr)
     # The signal handler must return normally, including when delivered inside
     # a packet/I/O callback. The watchdog terminates SSH to unblock the reader.
     with SignalStop() as shutdown:
@@ -482,6 +510,13 @@ class _Sender:
             if sys.platform != 'win32':
                 raise
             return
+        except OSError as exc:
+            # Linux refuses a subnet broadcast address with EACCES; a missing
+            # route gives ENETUNREACH. Report the target, not a traceback.
+            host, port = self.target
+            hint = (' Use the receiving computer\'s own address, not a broadcast address.'
+                    if isinstance(exc, PermissionError) else '')
+            raise RuntimeError(f'Could not send to udp://{host}:{port}: {exc.strerror or exc}.{hint}') from exc
         if not self.ready:
             self.ready = True
             print('Frame Control OBS stream is ready', file=sys.stderr, flush=True)

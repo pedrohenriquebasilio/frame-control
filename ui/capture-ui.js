@@ -952,7 +952,29 @@
         const wrap = $("obsControl"), button = $("obsBtn"), status = $("obsStatus");
         let revision = 0;
         const port = $("obsPort"), input = $("obsUrl");
-        port.oninput = () => { input.value = `udp://127.0.0.1:${port.value}`; };
+        const destLan = $("obsDestLan"), destLocal = $("obsDestLocal"), receiver = $("obsReceiver");
+        // Remember where the streamer sends so they need not retype the IP.
+        const RECEIVER_KEY = "frameControl.obsReceiver";
+        let storage = null;
+        try { storage = deps.localStorage !== undefined ? deps.localStorage : win.localStorage || null; } catch { storage = null; }
+        try {
+          const saved = JSON.parse(storage?.getItem(RECEIVER_KEY) || "null");
+          if (saved && typeof saved.ip === "string") receiver.value = saved.ip;
+          if (saved?.mode === "lan") { destLan.checked = true; destLocal.checked = false; }
+        } catch { /* storage unavailable or corrupt: start from defaults */ }
+        const saveReceiver = () => {
+          try { storage?.setItem(RECEIVER_KEY, JSON.stringify({ mode: destLan.checked ? "lan" : "local", ip: receiver.value.trim() })); } catch { /* ignore */ }
+        };
+        // OBS's UDP input listens on every interface, so 0.0.0.0 is the
+        // honest URL to type on the receiving computer.
+        port.oninput = () => {
+          const lan = destLan.checked;
+          input.value = `udp://${lan ? "0.0.0.0" : "127.0.0.1"}:${port.value}`;
+          for (const id of ["obsReceiverRow", "obsLanWarning", "obsUrlNote"]) if ($(id)) $(id).hidden = !lan;
+        };
+        destLan.onchange = destLocal.onchange = () => { port.oninput(); saveReceiver(); };
+        receiver.onchange = saveReceiver;
+        port.oninput();
         $("obsCopyUrl").onclick = e => act("Copy OBS URL", () => copyText(input.value), e.currentTarget);
         $("obsCopyFormat").onclick = e => act("Copy OBS format", () => copyText("mpegts"), e.currentTarget);
         const showObs = next => {
@@ -969,10 +991,18 @@
           const active = next.state === "starting" || next.state === "running";
           button.textContent = active ? "Stop OBS source" : "Start OBS source";
           button.disabled = next.state === "stopping";
-          port.disabled = active || next.state === "stopping";
-          if (port.disabled && next.port) { port.value = next.port; port.oninput(); }
+          port.disabled = destLan.disabled = destLocal.disabled = receiver.disabled = active || next.state === "stopping";
+          if (port.disabled && next.port) {
+            port.value = next.port;
+            if (next.receiver) {
+              const lan = next.receiver !== "127.0.0.1";
+              destLan.checked = lan; destLocal.checked = !lan;
+              if (lan) receiver.value = next.receiver;
+            }
+            port.oninput();
+          }
           status.textContent = next.state === "starting" ? "Connecting to the Frame and waiting for video…"
-            : next.state === "running" ? `Sending ${next.alias} view and sound to udp://127.0.0.1:${next.port || 15099}`
+            : next.state === "running" ? `Sending ${next.alias} view and sound to udp://${next.receiver || "127.0.0.1"}:${next.port || 15099}`
             : next.state === "stopping" ? "Stopping the OBS source…"
             : next.state === "failed" ? next.error : "";
         };
@@ -982,8 +1012,10 @@
           const before = revision;
           const stopping = obsState.state === "starting" || obsState.state === "running";
           if (!stopping && !port.reportValidity()) return;
+          const target = destLan.checked ? receiver.value.trim() : "127.0.0.1";
+          if (!stopping && destLan.checked) { receiver.value = target; saveReceiver(); }
           const result = await act(stopping ? "Stop OBS source" : "Start OBS source",
-            () => stopping ? obs.stop() : obs.start(Number(port.value)), e.currentTarget);
+            () => stopping ? obs.stop() : obs.start(Number(port.value), target), e.currentTarget);
           if (result && revision === before) showObs(result);
         };
       }

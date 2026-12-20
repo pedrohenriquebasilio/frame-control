@@ -263,8 +263,14 @@
         <details style="margin-top:8px">
           <summary>OBS setup</summary>
           <p>Start the source here, then add a Media Source in OBS and clear <strong>Local File</strong>. OBS stays blank until the status above says <strong>Sending</strong>. Use a Media Source, not a Browser Source.</p>
-          <label>Local UDP port <input id="obsPort" type="number" min="1024" max="65535" step="1" value="15099" style="width:100px"></label>
-          <p>Input: <input id="obsUrl" readonly value="udp://127.0.0.1:15099" aria-label="OBS input URL" style="width:260px"> <button class="small" id="obsCopyUrl">Copy URL</button></p>
+          <p role="radiogroup" aria-label="Send to">Send to:
+            <label><input type="radio" name="obsDest" id="obsDestLocal" value="local" checked> This computer</label>
+            <label><input type="radio" name="obsDest" id="obsDestLan" value="lan"> Another computer on my network</label>
+          </p>
+          <p id="obsReceiverRow" hidden><label>Receiver IP address <input id="obsReceiver" type="text" inputmode="decimal" placeholder="192.168.1.20" autocomplete="off" spellcheck="false" style="width:140px"></label></p>
+          <p id="obsLanWarning" hidden>The stream is not encrypted or password-protected. Use it only on a home or private network you trust, preferably wired. The receiving computer's firewall must allow OBS to receive UDP on this port. On Wi-Fi, expect occasional picture glitches.</p>
+          <label>UDP port <input id="obsPort" type="number" min="1024" max="65535" step="1" value="15099" style="width:100px"></label>
+          <p>Input: <input id="obsUrl" readonly value="udp://127.0.0.1:15099" aria-label="OBS input URL" style="width:260px"> <button class="small" id="obsCopyUrl">Copy URL</button> <span id="obsUrlNote" hidden>Enter this in OBS on the receiving computer.</span></p>
           <p>Input Format: <code>mpegts</code> <button class="small" id="obsCopyFormat">Copy format</button></p>
           <p>Use one receiver. If another program uses this port, choose a different port here and in OBS, then restart the source. Sending does not confirm OBS is receiving.</p>
           <p>If OBS stays blank after Start or a restart, hide and show its Media Source, or reopen its properties and click OK. The stream includes output sound and may show your room through passthrough. If sound arrives before the picture, hide the Media Source, add a positive Sync Offset in OBS Advanced Audio Properties, then show it and check a test recording. OBS Virtual Camera carries video only.</p>

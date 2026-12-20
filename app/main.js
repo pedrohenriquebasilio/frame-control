@@ -369,7 +369,7 @@ const obsSource = createObsSource({
 const publicObs = () => obsSource.status();
 const stopObs = () => obsSource.stop();
 ipcMain.handle("obs:status", e => fromUi(e) ? publicObs() : null);
-ipcMain.handle("obs:start", (e, port) => fromUi(e) ? obsSource.start(activeAlias(), port) : null);
+ipcMain.handle("obs:start", (e, port, receiver) => fromUi(e) ? obsSource.start(activeAlias(), port, receiver) : null);
 ipcMain.handle("obs:stop", e => fromUi(e) ? stopObs() : null);
 const canPreviewObs = e => fromUi(e) && publicObs().alias === activeAlias();
 ipcMain.handle("obs:preview-open", e => canPreviewObs(e) ? obsSource.openPreview() : null);

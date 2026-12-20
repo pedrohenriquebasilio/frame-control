@@ -2,8 +2,10 @@
 
 Frame Control can send SteamVR's headset mirror and the Frame's output audio to
 OBS on a Windows, macOS, or Linux computer. The helper uses the same `/dev/video99` video
-source and default-output monitor as **Capture & Live → Record**. It sends a
-local MPEG-TS stream; no port is opened to the LAN or internet.
+source and default-output monitor as **Capture & Live → Record**. By default
+it sends an MPEG-TS stream to OBS on this computer, and Frame Control opens no
+port to the LAN or internet. To run OBS on a different computer, see
+[OBS on another computer](#obs-on-another-computer).
 
 1. Connect to the Frame and start SteamVR. OBS runs on the computer; the Frame
    already has `ffmpeg`.
@@ -74,7 +76,7 @@ To share the OBS view in a call, see the short
 [Discord setup guide](streaming-to-discord.md).
 
 `--height 1080 --fps 60` increases quality and Frame CPU use. The default is
-720p30. `--port 15100` selects another loopback port; use the same port in
+720p30. `--port 15100` selects another port; use the same port in
 OBS. If the Frame's PulseAudio monitor cannot be read, the helper exits with
 an error. Use `--no-audio` only when a silent view is useful. To inspect the
 stream without OBS, run `ffprobe -v error -show_streams
@@ -85,8 +87,8 @@ passthrough camera feed. The mirror may be blank when the headset is idle or
 unworn. **Room passthrough is verified** in this mirror and the saved OBS/MP4 outputs
 on SteamOS 0.5.6 after a safe SteamVR wake. Check the picture before sharing;
 other games and modes may differ.
-The helper does not send a microphone. It is designed for one local OBS
-receiver. **Verified 2026-10-25:** the helper bundled in the Linux AppImage
+The helper does not send a microphone. It sends to one OBS receiver, on
+this computer or on [another computer](#obs-on-another-computer). **Verified 2026-10-25:** the helper bundled in the Linux AppImage
 sent a real Frame stream to OBS 30's Media Source. OBS recorded 37.6 seconds
 with H.264 video and AAC audio; a brief 440 Hz tone played to the Frame's
 default output was present in the saved audio. The headset was in standby, so
@@ -98,6 +100,49 @@ The [follow-up Linux/Frame transport check](evidence/obs-followup-2026-10-25.md)
 measured packet continuity and a short MP4 recording on the current SteamOS
 build. The newer [full OBS validation](evidence/obs-validation-2026-10-25.md)
 records more than three minutes and measures audio, sync, latency and cleanup.
+
+## OBS on another computer
+
+Frame Control, the game and OBS can run on different computers on the same
+home network. Frame Control forwards the stream the headset has already
+encoded; it does not decode or show the video unless **Live** is on.
+
+1. On the OBS computer, find its private IPv4 address, for example
+   `192.168.1.20` (Windows: `ipconfig`; macOS: System Settings → Network →
+   Details; Linux: `ip -4 addr`). A Tailscale `100.x` address also works.
+2. In Frame Control, open **OBS setup**, choose **Send to → Another computer on
+   my network**, enter that address, then click **Start OBS source**. The
+   status shows `Sending … to udp://192.168.1.20:15099`.
+3. In OBS on the other computer, add a **Media Source**, clear **Local File**,
+   set **Input** to `udp://0.0.0.0:15099` and **Input Format** to `mpegts`.
+4. Let OBS receive through that computer's firewall. Windows usually asks the
+   first time OBS listens. Allow **Private networks** only. If it did not
+   ask, allow `obs64.exe` for inbound UDP on private networks in Windows
+   Defender Firewall. On macOS, allow incoming connections for OBS if asked.
+
+**The stream is not encrypted or password-protected.** Anyone who can capture
+traffic on your network can watch it, including your room if passthrough is
+showing. Use it only on a home or private network you trust. Frame Control
+accepts only private addresses (10.x, 172.16–31.x, 192.168.x, 169.254.x and
+100.64–127.x). It never sends to the internet, a hostname, or a multicast or
+broadcast address. Prefer wired Ethernet for both computers. Over Wi-Fi, a
+lost packet shows as a brief smear in the picture until the next keyframe,
+about every two seconds.
+
+If OBS stays blank, check that both computers are on the same network, that
+the address is the OBS computer's (not the Frame's), and the firewall. To test
+without OBS, run `ffprobe -v error -show_streams udp://0.0.0.0:15099` on the
+receiving computer while Frame Control sends.
+
+From a source checkout, add `--receiver 192.168.1.20` to
+`python3 scripts/obs-headset-source.py`.
+
+**Why not NDI?** NDI is proprietary. Its free SDK cannot send the headset's
+H.264 without decoding and re-encoding every frame, and its licence terms do
+not fit this project. [OBS on another computer: NDI and direct-from-headset
+options](obs-network-output.md) explains this, records the test of an
+encrypted SRT stream sent straight from the headset, and recommends SRT as
+the next step.
 
 ## SteamOS / Steam Machine PC host
 
