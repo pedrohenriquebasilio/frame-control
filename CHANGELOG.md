@@ -12,6 +12,13 @@
   copy, on Linux computers with rsync 3.5 (for example Ubuntu 26.04). rsync 3.5
   adds a unit to its progress numbers, which Frame Control didn't recognise.
 
+- Phone notifications in the headset (off by default): pair an Android phone
+  running the KDE Connect app in **Tools → Phone notifications** and see its
+  notifications, incoming and missed calls in SteamVR. Choose **App name only**
+  while streaming. A paired phone can't control the Frame's pointer, clipboard
+  or files. Calls can't be answered from the headset.
+  [How it works](docs/phone-notifications.md).
+
 - After your headset first connects, the desktop app suggests what to do next:
   install a game or app, send a file, or get help on Discord (or Report a
   problem). It shows once, never on top of Set Up Connection, and not at all

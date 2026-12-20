@@ -248,6 +248,18 @@ class SessionTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 comfort.notify('test')
 
+    def test_waits_while_another_message_holds_steamvrs_notification(self):
+        # A phone notification can hold SteamVR's single vrcmd slot for 10 s (exit status 0).
+        busy = subprocess.CompletedProcess([], 0, 'Notification test overlay creation failed: VROverlayError_KeyInUse', '')
+        shown = subprocess.CompletedProcess([], 0, 'Notification "Frame Control: break" succeeded', '')
+        with patch.object(comfort.subprocess, 'run', side_effect=[busy, busy, shown]) as run, \
+                patch.object(comfort.time, 'sleep') as sleep:
+            comfort.notify('break')
+        self.assertEqual((run.call_count, sleep.call_count), (3, 2))
+        with patch.object(comfort.subprocess, 'run', return_value=busy), patch.object(comfort.time, 'sleep'):
+            with self.assertRaises(RuntimeError):
+                comfort.notify('break')
+
     @unittest.skipUnless(shutil.which("node"), "Node exercises the fake Steam JS context")
     def test_home_javascript_against_fake_steam_preserves_game(self):
         # Same JS runs in Steam CDP. This fake records navigation and refuses any

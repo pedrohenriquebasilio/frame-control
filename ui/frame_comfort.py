@@ -71,9 +71,15 @@ def event(s, kind, message):
     s['events'] = events[-40:]
 
 
-def notify(message):
-    r = subprocess.run([VRCMD, '--notify', 'Frame Control: ' + message],
-                       capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=20)
+def notify(message, tries=8):
+    # SteamVR shows one vrcmd notification at a time (a phone notification, say, for 10 s);
+    # another meanwhile fails at once with VROverlayError_KeyInUse. Wait for the slot.
+    for _ in range(tries):
+        r = subprocess.run([VRCMD, '--notify', 'Frame Control: ' + message],
+                           capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=20)
+        if 'KeyInUse' not in r.stdout:
+            break
+        time.sleep(2)
     if r.returncode or 'succeeded' not in r.stdout:
         raise RuntimeError('SteamVR could not show the reminder: ' + (r.stderr or r.stdout)[-300:])
 
