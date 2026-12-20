@@ -56,6 +56,30 @@ The per-run UI key is passed in the URL fragment, removed from the address bar a
 and sent in the `X-Frame-UI` header. The key is absent from the HTTP request
 line and server log. The usual host/origin and anti-framing checks still apply.
 
+## Phone calls (experimental)
+
+Pair one phone in Bluetooth settings and enable **Phone calls** for the
+Frame on the phone. Leave the Frame mic and speakers selected in SteamOS.
+Open **Phone calls** in the VR panel and choose **Enable for this session**.
+The panel checks the existing hands-free connection. No caller names or
+numbers appear. Incoming alerts appear inside this panel only.
+
+Choose **Answer** or **Decline** for an incoming call, or **Hang up** during
+a call. Answering may open the microphone and play the call aloud. If the
+phone keeps the sound, choose **Use Frame mic and speakers** when offered,
+or select the Frame in the phone’s audio menu. Check the phone if the
+panel cannot confirm both audio links. Manage multiple calls on the phone.
+
+**Turn off controls** or close the panel to stop checking for calls. This
+leaves the call and its current audio route alone. Use the phone to switch
+back. Frame Control does not pair devices, change audio defaults or install
+Bluetooth services. Other apps, including screen recorders, may capture
+system sound.
+
+[Hardware and simulation results](evidence/phone-calls-2026-12-20.md)
+cover Frame OS 0.5.7 capability checks and a simulated phone. Calling with
+a physical phone and audio quality remain unverified.
+
 ## Real Frame test, 2026-10-25
 
 On Frame OS 0.5.6, build `20261022.6153909`, the opt-in install started the

@@ -22,6 +22,8 @@ const REQUIRED = [
   "ui/phone-ui.js",
   "ui/travel-ui.js",
   "ui/headset.html",
+  "ui/frame_phone_calls.py",
+  "ui/phone-calls.js",
   "ui/frame_miracast_headset.py",
   "ui/frame_miracast_radio.py",
   "ui/frame_miracast_agent.py",
