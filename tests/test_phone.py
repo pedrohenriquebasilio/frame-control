@@ -6,7 +6,6 @@ MONITOR_FIXTURE is real dbus-monitor output from it with a simulated phone.
 Run: python3 -m unittest discover -s tests -p test_phone.py
 """
 import sandbox  # noqa: F401  (first: keeps tests off real data and services)
-import configparser
 import json
 import os
 import re
@@ -77,27 +76,33 @@ class FakeBus:
     def settings_file(self, device):
         return self.folder / device / "config"
 
-    def _settings(self, device):
-        settings = configparser.ConfigParser(interpolation=None, delimiters=("=",))
-        settings.optionxform = str
-        settings.read(self.settings_file(device), encoding="utf-8")
-        return settings
+    def settings(self, device):
+        """{group: {key: value}} as KConfig reads it: the whole header line names a group, so
+        nested groups like [Other][Sub] stay apart (configparser on Python 3.9 reads them as [Other])."""
+        groups, group = {}, ""
+        path = self.settings_file(device)
+        for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
+            if line.startswith("["):
+                group = line.strip()
+            elif "=" in line:
+                key, _, value = line.partition("=")
+                groups.setdefault(group, {})[key.strip()] = value.strip()
+        return groups
 
     def enabled(self, device, plugin):
-        value = self._settings(device).get("Plugins", f"{plugin}Enabled", fallback=None)
+        value = self.settings(device).get("[Plugins]", {}).get(f"{plugin}Enabled")
         return self.devices[device]["plugins"][plugin] if value is None else value == "true"
 
     def on(self, device):
         return {p for p in self.devices[device]["plugins"] if self.enabled(device, p)}
 
     def _set(self, device, plugin, value):
-        settings, path = self._settings(device), self.settings_file(device)
-        if not settings.has_section("Plugins"):
-            settings.add_section("Plugins")
-        settings.set("Plugins", f"{plugin}Enabled", "true" if value else "false")
+        """What KDE Connect's setPluginEnabled writes: the whole file again, every group kept."""
+        groups, path = self.settings(device), self.settings_file(device)
+        groups.setdefault("[Plugins]", {})[f"{plugin}Enabled"] = "true" if value else "false"
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            settings.write(f, space_around_delimiters=False)
+        path.write_text("\n".join(f"{g}\n" + "".join(f"{k}={v}\n" for k, v in entries.items())
+                                  for g, entries in groups.items()), encoding="utf-8")
 
     def _reload(self, device):
         self.reloads[device] += 1
@@ -190,8 +195,9 @@ class Domain(unittest.TestCase):
         self.assertEqual(set(phone.restrict_plugins(self.bus.call, PHONE)), set(SUPPORTED) - phone.ALLOWED_PLUGINS)
         self.assertEqual(self.bus.reloads[PHONE], 1)
         self.assertEqual(self.bus.on(PHONE), phone.ALLOWED_PLUGINS)
-        kept = self.bus._settings(PHONE)
-        self.assertEqual((kept["General"]["name"], kept["Other][Sub"]["x"]), ("kept", "1"))
+        kept = self.bus.settings(PHONE)
+        self.assertEqual((kept["[General]"]["name"], kept["[Other][Sub]"]["x"]), ("kept", "1"))
+        self.assertNotIn("x", kept["[Plugins]"])  # a nested group's keys stay in it
 
     def test_settings_off_changes_only_those_plugins(self):
         path = self.bus.settings_file(PHONE)
