@@ -61,6 +61,7 @@ import frame_artwork  # noqa: E402
 import frame_steamgriddb
 import frame_comfort  # noqa: E402
 import frame_phone  # noqa: E402
+import frame_travel  # noqa: E402
 import frame_contact  # noqa: E402
 import frame_host  # noqa: E402
 import frame_link  # noqa: E402
@@ -562,6 +563,7 @@ def run_helper(name, files, body, timeout=65):
 
 
 COMFORT_FILES = ("frame_comfort.py", "frame_status.py", "frame_steam.py")
+TRAVEL_FILES = ("frame_travel.py", "frame_steam.py")
 
 
 def comfort(body):
@@ -592,6 +594,18 @@ def phone(body):
         body["packages"] = [list(p) for p in kdeconnect_packages()]
     out = run_helper("phone", PHONE_FILES, body, timeout=300 if body["action"] == "enable" else 65)
     if out.get("error") and "enabled" not in out:
+        raise Failure(out["error"], 409)
+    return out
+
+
+def travel(body):
+    """SteamVR's own travel-mode tracking, kept on by one opt-in worker (docs/travel-mode.md)."""
+    try:
+        frame_travel.validate(body)
+    except ValueError as e:
+        raise Failure(str(e), 400)
+    out = run_helper("travel", TRAVEL_FILES, body)
+    if out.get("error") and "on" not in out:
         raise Failure(out["error"], 409)
     return out
 
@@ -2891,7 +2905,7 @@ POST = {
     "/api/headset/quick": headset_quick,
     "/api/headset/cast": headset_cast,
     "/api/vr": vr,
-    "/api/comfort": comfort, "/api/phone": phone, "/api/media": media, "/api/agent/call": agent_call,
+    "/api/comfort": comfort, "/api/phone": phone, "/api/travel": travel, "/api/media": media, "/api/agent/call": agent_call,
     "/api/agent/approval": agent_approval, "/api/assistant/chat": assistant_chat,
     "/api/input": remote_input, "/api/touch": remote_touch,
     "/api/settings/artwork": frame_steamgriddb.save_settings,
@@ -2977,7 +2991,7 @@ def setup_pair_devkit(body):
 # ---- HTTP ------------------------------------------------------------------
 
 # POST reads the page repeats on a timer, as (path, action).
-POLLS = {("/api/comfort", "status"), ("/api/phone", "status")}
+POLLS = {("/api/comfort", "status"), ("/api/phone", "status"), ("/api/travel", "status")}
 
 
 def action_of(body):
@@ -3153,7 +3167,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_bytes((HERE / 'setup-wizard.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/community-card.js":
                 self.send_bytes((HERE / 'community-card.js').read_bytes(), 'text/javascript; charset=utf-8')
-            elif path in ("/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/voice-worker.js", "/phone-ui.js"):
+            elif path in ("/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/voice-worker.js", "/phone-ui.js", "/travel-ui.js"):
                 self.send_bytes((HERE / path[1:]).read_bytes(), 'text/javascript; charset=utf-8')
             elif path in VOICE_VENDOR:
                 name, ctype = VOICE_VENDOR[path]

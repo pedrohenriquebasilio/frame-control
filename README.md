@@ -113,6 +113,8 @@ Copy supported saves and settings to your computer. Private Android app data is 
 The optional [Family and comfort](docs/family-comfort.md) card adds session
 limits, breaks, local alerts and one-click casting. A session copies a small
 Frame Control worker into your headset user account.
+[Travel mode](docs/travel-mode.md) turns on SteamVR's own tracking for
+planes, trains and cars, and keeps it on until you turn it off.
 
 Optional [phone notifications](docs/phone-notifications.md), off by default,
 show an Android phone's notifications and calls in the headset through the
