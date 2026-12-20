@@ -51,19 +51,23 @@ extracted privately, not installed. The host's networking was not touched.
 - **Receiver side:** its own `wpa_supplicant`, `ui/frame_miracast_p2p.py`,
   busybox `udhcpc` and `ui/frame_miracast_agent.py`.
 
-| Scenario | Run 1 | Run 2 | Runs 3–4 (current code) |
+| Scenario | Run 1 | Run 2 | Runs 3–4 |
 |---|---|---|---|
-| Phone sees the receiver as a Miracast primary sink (`wfd_subelems=00000600111c440032`) | pass | pass | RUNS34_SINK |
-| A: phone starts GO negotiation (Smart View pattern). Approved with `--allow`, DHCP lease, RTSP to PLAY, video over RTP, sender teardown | **fail**: `P2P-GROUP-FORMATION-FAILURE` | pass (230 access units) | RUNS34_A |
-| A: helper removes only its group and restores `device_name` | pass | pass | RUNS34_A2 |
-| B: phone runs its own group and invites the receiver (DeX pattern). Answered `P2P_CONNECT … pbc join`, then as A | **fail**: handoff written, then `Network is unreachable` | pass (226 access units) | RUNS34_B |
-| C: unlisted sender, no terminal to ask: `P2P_REJECT`, no group, no handoff | pass | pass | RUNS34_C |
-| D: radio that already has a group is refused, and that group is left alone | pass | pass | RUNS34_D |
+| Phone sees the receiver as a Miracast primary sink (`wfd_subelems=00000600111c440032`) | pass | pass | pass, pass |
+| A: phone starts GO negotiation (Smart View pattern). Approved with `--allow`, DHCP lease, RTSP to PLAY, video over RTP, sender teardown | **fail**: `P2P-GROUP-FORMATION-FAILURE` | pass (230 access units) | pass, pass (230, 222 access units) |
+| A: helper removes only its group and restores `device_name` | pass | pass | pass, pass |
+| B: phone runs its own group and invites the receiver (DeX pattern). Answered `P2P_CONNECT … pbc join`, then as A | **fail**: handoff written, then `Network is unreachable` | pass (226 access units) | pass, pass |
+| C: unlisted sender, no terminal to ask: `P2P_REJECT`, no group, no handoff | pass | pass | pass, pass |
+| D: radio that already has a group is refused, and that group is left alone | pass | pass | pass, pass |
 
-Run 1 kept no logs, so the A and B failures weren't diagnosed. Runs 2–4
+Runs 3 and 4 came before the final cleanup fixes: the explicit empty WFD
+value, and no `device_type` or `config_methods` SETs. Run 5 below is on the
+PR's code. Run 1 kept no logs, so the A and B failures weren't diagnosed. Runs 2–4
 added diagnostics and hard timeouts, so a sender that never reaches PLAY
 can't hold the run. Treat group formation on these simulated radios as
-**not yet reliable**.
+**not yet reliable**. It failed in one of the first four runs.
+
+Run 5 (PR code, with a check that the sink's WFD IE is cleared): **all 14 checks passed**. A: 232 access units, sender teardown, group removed, `device_name` restored, WFD IE cleared. B: 229 more access units (461 is the running total), invitation answered with `pbc join`. C: refused, nothing handed off. D: busy radio refused, existing group left alone.
 
 ## Physical radio: control and cleanup (no over-the-air sender)
 
