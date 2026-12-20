@@ -5,7 +5,10 @@ from contextlib import redirect_stdout
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import socket
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -30,6 +33,62 @@ def lifecycle_helpers():
     scope = dict(json=json, time=time)
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), 'exec'), scope)
     return scope
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'Decky fixtures use Linux Unix sockets')
+class TerminalListener(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(dir='/tmp')
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.backend = SimpleNamespace(poll=lambda: None)
+        self.now = 0
+        self.clock = SimpleNamespace(monotonic_ns=lambda: self.now, sleep=self.advance)
+        path = ROOT/'tests/decky-runtime/check.py'
+        tree = ast.parse(path.read_text())
+        tree.body = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+                     and n.name == 'wait_for_terminal_listener']
+        scope = dict(time=self.clock, Path=Path, os=os)
+        exec(compile(tree, str(path), 'exec'), scope)
+        self.wait = scope['wait_for_terminal_listener']
+
+    def advance(self, seconds):
+        self.now += round(seconds * 1_000_000_000)
+
+    def bind(self, name):
+        peer = socket.socket(socket.AF_UNIX)
+        self.addCleanup(peer.close)
+        peer.bind(str(self.root/name))
+        return peer
+
+    def test_discovery_before_listen_waits_without_connecting(self):
+        peer = self.bind('plugin_socket_terminal')
+        self.bind('unrelated').listen()
+        def start_child(seconds):
+            self.advance(seconds)
+            if self.now >= 7_400_000_000:
+                peer.listen()
+        self.clock.sleep = start_child
+        self.assertEqual(self.wait(self.backend, 10_000_000_000, self.root), 7_400_000_000)
+        peer.setblocking(False)
+        with self.assertRaises(BlockingIOError):
+            peer.accept()
+
+    def test_stale_and_bound_only_paths_spend_only_remaining_budget(self):
+        self.bind('plugin_socket_stale').close()
+        self.bind('plugin_socket_starting')
+        self.now = 59_850_000_000
+        with self.assertRaises(TimeoutError):
+            self.wait(self.backend, 60_000_000_000, self.root)
+        self.assertEqual(self.now, 60_000_000_000)
+
+    def test_exited_loader_and_ambiguous_listeners_fail(self):
+        with self.assertRaisesRegex(RuntimeError, 'exited'):
+            self.wait(SimpleNamespace(poll=lambda: 1), 1_000_000_000, self.root)
+        self.bind('plugin_socket_one').listen()
+        self.bind('plugin_socket_two').listen()
+        with self.assertRaisesRegex(RuntimeError, 'Multiple'):
+            self.wait(self.backend, 1_000_000_000, self.root)
 
 
 class TerminalStartupObserver(unittest.TestCase):

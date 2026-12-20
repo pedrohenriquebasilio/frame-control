@@ -64,6 +64,31 @@ def until_ready(read, description, *, timeout=20):
     raise RuntimeError(f'{description} not ready: {last}')
 
 
+def wait_for_terminal_listener(backend, deadline_ns, directory=Path('/tmp')):
+    """Wait for the single plugin in this private fixture without opening a peer."""
+    while time.monotonic_ns() < deadline_ns:
+        if backend.poll() is not None:
+            raise RuntimeError('Decky exited before Terminal was ready')
+        # Decky lists a plugin before its child finishes importing. A socket
+        # path can also exist after bind but before listen, or after a crash.
+        with Path('/proc/net/unix').open(errors='replace') as sockets:
+            listeners = [Path(row[7]) for line in sockets
+                         if len(row := line.rstrip().split(None, 7)) == 8
+                         and row[3:6] == ['00010000', '0001', '01']  # listening Unix stream
+                         and row[7].startswith(str(directory/'plugin_socket_'))]
+        if len(listeners) > 1:
+            raise RuntimeError('Multiple Decky plugin listeners in the Terminal fixture')
+        if listeners:
+            path = listeners[0]
+            if path.is_socket() and path.stat().st_uid == os.getuid():
+                ready_ns = time.monotonic_ns()
+                if ready_ns < deadline_ns:
+                    return ready_ns
+                break
+        time.sleep(min(.1, max(0, deadline_ns-time.monotonic_ns()) / 1_000_000_000))
+    raise TimeoutError('Terminal listener did not start within Decky discovery budget')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('id', type=int)
@@ -771,6 +796,10 @@ def main():
                     discoveryMonotonicNs=discovery_ns,
                     discoveryBudgetSeconds=discovery_budget,
                 )
+                # Include the child in the original startup budget. The first
+                # real get_terminals still has one attempt and eight seconds.
+                report['terminalStartupTiming']['listenerReadyMonotonicNs'] = wait_for_terminal_listener(
+                    backend, loader_spawn_ns + discovery_budget * 1_000_000_000)
 
             def legacy(method, **kwargs):
                 response = rpc('loader/call_legacy_plugin_method', record['name'], method, kwargs)
