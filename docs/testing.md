@@ -92,6 +92,22 @@ the original timeout as its cause. The existing owned-group cleanup still runs. 
 evidence, not a retry or a change to the timeout or passing assertions; it
 does not establish the cause of earlier browser failures.
 
+## Mac jobs in CI
+
+`ios`, `server-tests (macos-latest, 3.12)` and `build (macos-latest, …)` run on our own Mac when
+the repository variable `FRAME_MAC_RUNNER` holds its labels as JSON:
+`["self-hosted","macOS","ARM64","frame-ci"]`. Delete the variable to send them back to GitHub's
+`macos-latest` runners, for example while that Mac is away. The check names stay the same either way.
+
+Pull requests from forks always use GitHub's runners. A fork can edit `runs-on`, so the Mac also has
+a job-started hook (`scripts/ci-mac-runner-hook.py`) that fails any job whose code comes from
+another repository before its first step runs. Install the hook outside the checkout, so a pull
+request can't change the copy in use, and point `ACTIONS_RUNNER_HOOK_JOB_STARTED` in the runner's
+`.env` at it.
+
+The Mac needs Xcode with an iOS Simulator runtime, `xcodegen` and `python3.12`. The `ios` job creates
+its own Simulator and deletes it afterwards.
+
 ## The fake Frame
 
 Frame doctor has focused offline tests in `tests/test_frame_doctor.py` and

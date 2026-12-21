@@ -78,12 +78,20 @@ jobs:
             python: "3.12"
           - os: ubuntu-latest
             python: "3.13"
-    runs-on: ${{ matrix.os }}
+    # Mac jobs run on our own Mac, except for fork pull requests (docs/testing.md).
+    runs-on: ${{ matrix.os != 'macos-latest' && matrix.os || fromJSON((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.FRAME_MAC_RUNNER || '"macos-latest"') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: runner.environment == 'github-hosted'
         with:
           python-version: ${{ matrix.python }}
+      # setup-python needs an administrator to install Python on a self-hosted Mac.
+      - name: Python on our own Mac
+        if: runner.environment == 'self-hosted'
+        run: |
+          "python${{ matrix.python }}" -m venv "$RUNNER_TEMP/python"
+          echo "$RUNNER_TEMP/python/bin" >> "$GITHUB_PATH"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
@@ -142,16 +150,19 @@ jobs:
 
   # The iPhone app: builds for the Simulator and runs its unit tests.
   ios:
-    runs-on: macos-latest
+    runs-on: ${{ fromJSON((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.FRAME_MAC_RUNNER || '"macos-latest"') }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Generate the project
-        run: brew install xcodegen && cd ios && xcodegen generate
+        run: (command -v xcodegen || brew install xcodegen) && cd ios && xcodegen generate
+      # Its own Simulator, so a run never touches one already in use on the Mac.
       - name: Build and test
         run: |
           cd ios
-          udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for r in d for x in d[r] if x["name"].startswith("iPhone")))')
-          xcodebuild -project FrameControl.xcodeproj -scheme FrameControl -destination "platform=iOS Simulator,id=$udid" CODE_SIGNING_ALLOWED=NO test
+          udid=$(python3 ../scripts/ci-ios-simulator.py "frame-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT")
+          trap 'xcrun simctl shutdown "$udid" || true; xcrun simctl delete "$udid" || true' EXIT
+          xcodebuild -project FrameControl.xcodeproj -scheme FrameControl -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$RUNNER_TEMP/ios-derived-data" CODE_SIGNING_ALLOWED=NO test
 
   # End-to-end tests against the fake Frame (tests/fakeframe): Arch Linux ARM
   # in Docker, on a native arm64 runner like the headset. See docs/testing.md.
