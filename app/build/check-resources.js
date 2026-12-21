@@ -88,6 +88,8 @@ const REQUIRED = [
   "ui/frame_android.py",
   "ui/frame_existing.py",
   "ui/frame_nxnative.py",
+  "ui/frame_launcher.py",
+  "ui/launcher.js",
   "ui/nxnative.js",
   "ui/frame_setup.py",
   "ui/setup-wizard.js",

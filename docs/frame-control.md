@@ -122,6 +122,17 @@ counts them while they run.
   an SSH tunnel; see [mac-in-headset.md](mac-in-headset.md).
 - **Flatpaks**: install and remove them (quick picks: Moonlight, Firefox, VLC,
   Remmina).
+- **Apps → Linux apps → VR launcher**. Choose **Check menus**, then **Hide in VR**
+  beside a personal shortcut. Reopen the VR program picker to refresh it.
+  Frame Control checks Steam's program scan and KDE's menu separately. The
+  dashboard can filter the scan further. Only supported user-owned files in
+  `~/.local/share/applications` with no visibility rules can be hidden.
+  This adds `NotShowIn=gamescope;` and affects other gamescope launchers that
+  respect that rule. Steam library shortcuts stay unchanged.
+  **Undo** removes only the marked rule. After a shortcut update, check again
+  to keep the new fields. An update that replaces the whole file can remove
+  the rule. Private snapshots remain in `~/.local/share/frame-control-launcher`
+  on the Frame, including after Undo.
 - **Devices**: several headsets, each with several addresses (LAN IPs per
   network, its `.local` mDNS name, its Tailscale IP or MagicDNS name). The app
   tries them all at once and learns which worked on which network. Add, edit,

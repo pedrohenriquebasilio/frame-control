@@ -848,6 +848,15 @@
       </div>
       <div class="row" style="margin-top:8px" id="fpQuick"></div>
       <div class="hint" id="fpMsg" role="status" aria-live="polite">Quick picks are verified ARM64 builds for the Steam Frame. Some Flathub apps are x86_64-only.</div>
+      <div class="shelf-head" style="margin-top:24px">
+        <h2>VR launcher</h2><span class="spacer"></span>
+        <button class="small" id="launcherCheck">Check menus</button>
+      </div>
+      <p class="sub">Hide a personal shortcut from the VR program picker and keep it in KDE.
+        This saves a private copy on the Frame and excludes the shortcut from gamescope.
+        Steam library shortcuts are separate.</p>
+      <p class="hint" id="launcherStatus" role="status" aria-live="polite"></p>
+      <div class="list" id="launcherRows"></div>
     </section>
 
 
@@ -4377,6 +4386,7 @@ const phoneCard = FramePhoneUI.mount({document, api, online: () => online === tr
 window.addEventListener("hashchange", () => phoneCard.refresh());
 phoneCard.refresh();
 </script>
+<script src="/launcher.js"></script>
 <script src="/nxnative.js"></script>
 <script>FrameNxNative.mount({document, api, mobile: () => !!HOST.mobile, onInstallApk: openInstallChooser, onInstalled: () => { loadAndroid(); loadTitles(); }});</script>
 <script src="/artwork-settings.js"></script>

@@ -1064,12 +1064,37 @@ def steam_frame(*args, timeout=40, script="frame_steam.py", source=None):
     return data
 
 
-def running_frame(*args, timeout=40):
-    """frame_running.py on the Frame, with frame_steam.py (its DevTools client) as a module."""
+def steam_helper(script, *args, timeout=40):
+    """Run a bundled helper with frame_steam.py (its DevTools client) as a module."""
     source = ("import sys, types\nm = types.ModuleType('frame_steam'); sys.modules['frame_steam'] = m\n"
               f"exec({(HERE / 'frame_steam.py').read_text(encoding='utf-8')!r}, m.__dict__)\n"
-              + (HERE / "frame_running.py").read_text(encoding="utf-8"))
+              + (HERE / script).read_text(encoding="utf-8"))
     return steam_frame(*args, timeout=timeout, source=source)
+
+
+def running_frame(*args, timeout=40):
+    return steam_helper("frame_running.py", *args, timeout=timeout)
+
+
+def launcher_action(body):
+    action = body.get("action")
+    if action == "list":
+        args = (action,)
+    else:
+        args = launcher_edit_args(action, body)
+    result = steam_helper("frame_launcher.py", *args)
+    if result.get("conflict"):
+        raise Failure(result["conflict"], 409)
+    return result
+
+
+def launcher_edit_args(action, body):
+    name, revision = body.get("file"), body.get("revision")
+    if (action not in ("hide", "undo") or not isinstance(name, str)
+            or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_. -]{0,200}\.desktop", name)
+            or not isinstance(revision, str) or not re.fullmatch("[a-f0-9]{64}", revision)):
+        raise Failure("Invalid shortcut request", 400)
+    return action, name, revision
 
 
 def running_games():
@@ -2916,6 +2941,7 @@ def power_action(body):
 
 
 POST = {
+    "/api/launcher": launcher_action,
     "/api/nxnative": nxnative_action,
     "/api/steam-pipewire": steam_pipewire_action,
     "/api/transfer": transfer_local,
@@ -3202,7 +3228,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_bytes((HERE / 'setup-wizard.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/community-card.js":
                 self.send_bytes((HERE / 'community-card.js').read_bytes(), 'text/javascript; charset=utf-8')
-            elif path in ("/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/voice-worker.js", "/phone-ui.js", "/travel-ui.js", "/phone-calls.js"):
+            elif path in ("/launcher.js", "/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/voice-worker.js", "/phone-ui.js", "/travel-ui.js", "/phone-calls.js"):
                 self.send_bytes((HERE / path[1:]).read_bytes(), 'text/javascript; charset=utf-8')
             elif path in VOICE_VENDOR:
                 name, ctype = VOICE_VENDOR[path]
@@ -3493,6 +3519,8 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(body, dict):
                 raise Failure("request body must be a JSON object", 400)
+            if path == '/api/launcher' and body.get('action') in ('hide', 'undo') and LINK and not meant:
+                raise Failure('Reconnect to the intended headset and check menus again.', 409)
             if path == '/api/power' and body.get('action') == 'start' and LINK and not meant:
                 raise Failure('Observation start needs the intended X-Frame-Device headset', 400)
             # Not headset work: switching headsets mustn't wait for (or refuse) these.
