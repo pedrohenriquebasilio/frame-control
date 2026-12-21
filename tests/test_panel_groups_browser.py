@@ -34,12 +34,16 @@ class PanelGroupBrowser(unittest.TestCase):
           const chat = {key:"valve.steam.desktopgame.42", title:"Discord <img>", revision:"2"};
           const viewer = {key:"valve.steam.desktopgame.2001000012", title:"Screen"};
           const actions = [], saved = {}, group = "Couch <img>";
-          let panels = [desktop, chat, viewer];
+          let panels = [desktop, chat, viewer], lists = 0, pending;
+          const offline = {ok:false,status:503,json:async()=>({offline:true,error:"Timed out"})};
           window.connDevice = "a";
           window.fetch = async (path, opts) => {
             const b = JSON.parse(opts.body);
             check(opts.headers["X-Frame-Device"] === "a" && b.groups, "device guard");
-            if (b.action !== "list") actions.push(b);
+            if (b.action === "list") {
+              lists++;
+              if (pending) return pending;
+            } else actions.push(b);
             if (b.action === "saveGroup") saved[b.name] = b.keys;
             if (b.action === "deleteGroup") delete saved[b.name];
             return {ok:true,json:async()=>({groups:saved, panels, message:"Requested"})};
@@ -48,7 +52,11 @@ class PanelGroupBrowser(unittest.TestCase):
         page += block('let panelSeq = 0;', '// ---- Read-only power observation')
         page += """
           const conn = FrameConnectionUI.mount({bind:false, startPolling:false, location:{hash:"#panels"},
+            api:async()=>({devices:[], networks:[]}),
             hooks:{loadPanelSwitcher,clearPanelSwitcher}});
+          const setOnline = conn.setOnline;
+          const phase = phase => conn.onConnection({phase, device:{id:"a",name:"A"}, route_generation:1,
+            now:0, error:phase==="failed" ? {message:"offline"} : null});
           async function run() {
             conn.showPage(); await tick();
             one("[data-new]").click();
@@ -60,14 +68,24 @@ class PanelGroupBrowser(unittest.TestCase):
             one("[type=submit]").click(); await tick();
             check(saved[group].join() === [desktop.key,chat.key].join(), "wrong selection");
             check(one("select").value===group && !one("img"), "name or title markup");
-            conn.setOnline(false);
+            Object.assign(conn.link, {device:"a", phase:"connected", s:{phase:"connected",route_generation:1}});
+            phase("failed");
             check(!one("button") && !$("panelList").textContent.includes("Discord"), "stale controls");
             panels = [desktop, {...chat,key:"valve.steam.desktopgame.9"}];
-            conn.setOnline(true); await tick();
+            const before = lists;
+            phase("connecting"); phase("connected"); await tick();
+            check(lists===before+1, "reconnect started " + (lists-before) + " panel reads");
             check(one("[data-reopen]:disabled") && $("panelList").innerText.includes("1 of 2"), "missing match");
             check(!$("panelList").textContent.includes("Discord"), "fell back to a title");
+            let resolveLate;
+            pending = new Promise(resolve => { resolveLate = resolve; });
+            const late = loadPanelSwitcher();
+            pending = null;
             panels = [{...chat,title:"Chat",revision:"3"},desktop];
             await loadPanelSwitcher();
+            resolveLate(offline);
+            await late;
+            check(conn.shared.online && one('[data-reopen$=".42"]:enabled'), "late 503 cleared recovered group");
             check(actions.length===1, "automatic focus");
             one('[data-reopen$=".42"]').click(); await tick();
             check(actions.length===2 && actions[1].action==="reopen" && actions[1].key===chat.key
@@ -81,6 +99,9 @@ class PanelGroupBrowser(unittest.TestCase):
             window.confirm = () => true;
             one("[data-delete]").click(); await tick();
             check(!one("[data-reopen]") && !saved[group] && one("[data-panel]"), "delete");
+            pending = Promise.resolve(offline);
+            await loadPanelSwitcher();
+            check(conn.shared.online===false && !one("button"), "current 503 ignored");
             $("result").textContent = "passed";
           }
           run().catch(e=>$("result").textContent = e.stack);

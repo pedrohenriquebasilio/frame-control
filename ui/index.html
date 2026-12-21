@@ -1792,7 +1792,7 @@ const savesToDevice = () => !!(window.frameApp && window.frameApp.saveImages);
 let devGen = 0;
 // Answers that don't depend on the headset (this computer's data, the catalogue, jobs).
 const HEADSET_FREE = /^\/api\/(power|devices|connection|host|setup|job|titles\/job|webinstall\/job|apk-versions|android\/(catalog|reports)|steam\/(search|browse|details))\b/;
-async function api(path, body, device = window.connDevice, statusId) {
+async function api(path, body, device = window.connDevice, statusId, isCurrent) {
   const gen = devGen;
   const checkGeneration = () => {
     if (gen !== devGen && !HEADSET_FREE.test(path)) {
@@ -1823,7 +1823,7 @@ async function api(path, body, device = window.connDevice, statusId) {
     err.offline = !!data.offline;
     err.frame = data.frame || null;
     err.retryable = !!data.retryable;
-    if (err.offline) setOnline(false, err.message);
+    if (err.offline && (!isCurrent || isCurrent())) setOnline(false, err.message);
     throw err;
   }
   return data;
@@ -2997,7 +2997,7 @@ function clearPanelSwitcher(switched) {
 async function loadPanelSwitcher() {
   const seq = ++panelSeq, device = window.connDevice, list = $("panelList");
   list.innerHTML = '<div class="wait">Reading open panels…</div>';
-  const request = body => api("/api/panels", {...body, groups: !!device}, device);
+  const request = body => api("/api/panels", {...body, groups: !!device}, device, undefined, () => seq === panelSeq);
   const showRow = p => `<div class="item"><div class="grow"><div class="t">${esc(p.title)}</div></div>
     <button class="small" data-panel="${esc(p.key)}">Show</button></div>`;
   try {

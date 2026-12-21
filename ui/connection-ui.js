@@ -1089,7 +1089,8 @@
         if (s.phase === "connected") {
           log(`Connected to ${s.device.name} via ${viaText(s.via)} on ${netLabel(s)}`, "ok");
           if ($("offline")) $("offline").hidden = true;
-          const reload = link.reload;
+          // Recovery from offline already reloads the active tab in setOnline(true).
+          const reload = link.reload && shared.online !== false;
           link.reload = false;
           const generation = shared.devGen;
           refresh().then(() => {
