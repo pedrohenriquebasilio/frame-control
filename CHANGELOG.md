@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Desktop & return to VR** in Tools → Backup & recovery shows the running
+  session and the next login separately, and explains how to get back to VR.
+  In supported Game Mode sessions, **Preview desktop once** opens the SteamOS
+  desktop for up to three minutes. The headset closes it even if the computer
+  disconnects. It can't undo changes you make inside the desktop.
+
+- **Import existing apps**: a failed scan now points to **Rescan** instead of
+  still saying "Scanning", and **Import selected** stays on screen in small
+  windows.
+
+## 0.4.78
+
 - **Phone notifications**: KDE Connect on the Frame no longer crashes when
   the phone drops off Wi-Fi, or clears a notification, while that
   notification's icon is still arriving. A tester with a Samsung foldable hit
@@ -10,6 +22,10 @@
   phone never gets the Frame's pointer, clipboard or files, not even for a
   moment. If KDE Connect stops anyway, phone notifications start it again
   within seconds.
+
+## 0.4.77 and earlier
+
+Notes for recent versions are in [docs/releases](docs/releases).
 
 - **Wireless display** in Frame Control in VR can receive video and stereo
   audio directly on the headset. After approving a sender, you can enable

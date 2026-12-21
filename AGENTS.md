@@ -20,3 +20,14 @@ echo '{"headSha":"<full head SHA>","verdict":"APPROVED","rounds":3,"models":["cl
 ```
 
 Any later push needs a new review and a new verdict. Add the `hold` label to keep the shepherd away from a PR.
+
+# Where things are written down
+
+Each kind of information has one home. If two places disagree, trust the home and fix the other.
+
+- **This repository:** how Frame Control works, decisions, test evidence, agent rules, `CHANGELOG.md` and `docs/releases/`.
+- **GitHub Issues:** open work and its state. Private or operational work goes to `saphid/fleet` with the label `project:frame-control`.
+- **T3 Code:** work happening now. A result that matters later goes in the PR, the issue or `docs/`, not only in a thread.
+- **Notion, "Project directory":** which projects exist and where each one lives, for agents outside this repository. It holds links, not status. Update it only when a repository, work tracker or host changes.
+
+Add user-visible changes under `## Unreleased` in `CHANGELOG.md`. When a release is prepared, move them under its version.
