@@ -328,6 +328,22 @@ class Connecting(unittest.TestCase):
         self.assertGreater(s["retry_at"], time.time())
         self.assertEqual([st["state"] for st in s["stages"]][:2], ["done", "failed"])
 
+    def test_web_install_needs_setup_only_for_an_unconfigured_alias(self):
+        import server
+        self.link.explain = server.unreachable
+        with mock.patch.object(socket, "getaddrinfo", side_effect=socket.gaierror(socket.EAI_NONAME, "Unknown host")), \
+                mock.patch.object(server, "LINK", self.link), mock.patch.dict(server._web_plans, {"test": {}}):
+            for host, expected in [("frame", ("not_set_up", "setup")), ("frame.tail.ts.net", ("unreachable", "wake"))]:
+                with self.subTest(host=host), mock.patch.object(fl, "ssh_g", return_value=(host, 22, "tester", False)):
+                    self.link.connect(["start"])
+                    self.assertEqual(self.link.snapshot()["probes"][0]["state"], "unresolved")
+                    with self.assertRaises(server.Failure) as caught:
+                        server.webinstall_start({"id": "test"})
+                    self.assertEqual(caught.exception.status, 409)
+                    frame = caught.exception.extra["frame"]
+                    self.assertEqual((frame["state"], frame["action"]), expected)
+                    self.assertIn("test", server._web_plans)
+
     def test_disabled_tailscale_explains_only_a_failed_saved_route(self):
         d = self.reg.add_device("frame-t", port=self.port, hosts=[])
         self.reg.add_address(d["id"], "remote.invalid", kind="tailscale")

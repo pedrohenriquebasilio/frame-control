@@ -34,21 +34,24 @@ def steam_roots():
 
 def diagnose():
     report = {'computer': socket.gethostname(), 'discovery': 'not-found', 'libraries': []}
-    steam = None
+    # A library shared by two clients only needs one manifest scan. Each
+    # client still has its own index, even if its root was listed by another.
+    roots, libraries = set(), set()
     for root in steam_roots():
         try:
-            if (root / 'steamapps').is_dir():
-                steam = steam or root
-                if (root / 'steamapps/libraryfolders.vdf').is_file():
-                    steam = root
-                    break
+            if not (root / 'steamapps').is_dir():
+                continue
+            canonical = os.path.normcase(os.path.realpath(root))
+            if canonical in roots:
+                continue
+            roots.add(canonical)
+            data = frame_storage.inventory(steam=root, installed_only=True, seen=libraries)
         except OSError as error:
             report['discovery'] = frame_storage.state(error)
-    if steam is None:
-        return report
-    data = frame_storage.inventory(steam=steam, installed_only=True)
-    report['discovery'] = data['discovery']
-    for lib in data['libraries']:
-        games = sorted((app['name'] for app in lib['apps'] if app['kind'] == 'game'), key=str.casefold)
-        report['libraries'].append({'path': lib['path'], 'state': lib['state'], 'games': games})
+            continue
+        if report['discovery'] == 'not-found' or data['discovery'] != 'ok':
+            report['discovery'] = data['discovery']
+        for lib in data['libraries']:
+            games = sorted((app['name'] for app in lib['apps'] if app['kind'] == 'game'), key=str.casefold)
+            report['libraries'].append({'path': lib['path'], 'state': lib['state'], 'games': games})
     return report

@@ -13,7 +13,8 @@ import time
 HOME = Path.home()
 STEAM = HOME / '.local/share/Steam'
 MAX_TEXT = 2 * 1024 * 1024
-TOOLS = re.compile(r'^(Steam Linux Runtime|Proton|Steamworks Common|FEX$|Lepton Development$)')
+TOOLS = re.compile(r'^(Steam Linux Runtime|Proton (?:[0-9]+(?:\.[0-9]+)*|Experimental|Hotfix|Next)(?:$| - )'
+                   r'|Steamworks Common|FEX$|Lepton Development$)')
 
 
 def state(error):
@@ -87,7 +88,7 @@ def capacity(path):
                 'filesystem': None}
 
 
-def inventory(home=None, steam=None, *, installed_only=False):
+def inventory(home=None, steam=None, *, installed_only=False, seen=None):
     home, steam = Path(home or HOME), Path(steam or STEAM)
     paths = [steam]
     discovery = 'ok'
@@ -111,7 +112,9 @@ def inventory(home=None, steam=None, *, installed_only=False):
         discovery = state(error)
     except (ValueError, UnicodeError):
         discovery = 'invalid-metadata'
-    libraries, seen = [], set()
+    libraries = []
+    if seen is None:
+        seen = set()
     for path in paths:
         canonical = os.path.normcase(os.path.realpath(path))
         if canonical in seen:

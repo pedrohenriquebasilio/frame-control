@@ -2101,7 +2101,8 @@ def _webinstall_frame_status():
         }
     # DNS failure on a saved address (e.g. MagicDNS while offline) doesn't
     # mean the user needs to run setup again.
-    if (dev.get("id") == "none" or (cat == "frame_not_set_up" and not snap.get("probes"))
+    if (dev.get("id") == "none" or err.get("missing_alias")
+            or (cat == "frame_not_set_up" and not snap.get("probes"))
             or "no headset is set up" in raw_msg.lower()
             or "has no addresses" in raw_msg.lower()):
         return {

@@ -4036,7 +4036,7 @@ function wiLiveFrameState(fallback = wi.frame) {
       ready: false, state: "auth", device: name,
       message: msg || `${name} didn't accept this computer's SSH key. Run Set Up Connection to pair again.`, action: "setup",
     };
-    if (dev.id === "none" || /no headset is set up|has no addresses/i.test(msg)) return {
+    if (dev.id === "none" || err.missing_alias || /no headset is set up|has no addresses/i.test(msg)) return {
       ready: false, state: "not_set_up", device: name,
       message: msg || "No Steam Frame is set up on this computer yet. Run Set Up Connection first.", action: "setup",
     };

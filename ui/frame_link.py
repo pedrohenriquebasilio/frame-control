@@ -1302,7 +1302,12 @@ class Link:
                 message = f'No address answered. {frame_network.tailscale_problem(ts)} You can also try a local address.'
             elif not net.get("gateway") and not ts.get("up"):
                 message = "No address answered and no default IPv4 route was detected. Check Wi-Fi or Ethernet, then retry."
-        self.fail("find", message, raw)
+        # With no SSH configuration, ssh -G returns the alias itself. A
+        # configured HostName can instead be temporarily missing from DNS.
+        if worst == "unresolved" and device.get("transient") and ranked[i][0]["host"] == device["alias"]:
+            self.fail("find", message, raw, missing_alias=True)
+        else:
+            self.fail("find", message, raw)
         return False
 
     def finish_bare(self, a, net):

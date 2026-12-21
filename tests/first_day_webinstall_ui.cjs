@@ -155,6 +155,15 @@ test('First-day essentials dismiss persists in localStorage and quick actions wi
   assert.equal(f.el('firstDayCard').hidden, true);
 });
 
+test('Live web install distinguishes an unconfigured alias from a saved address failing DNS', () => {
+  const { f, c } = webInstallFixture();
+  const error = { message: 'Could not resolve hostname' };
+  c.link.s = { phase: 'failed', device: { id: 'alias-frame' }, error: { ...error, missing_alias: true } };
+  assert.equal(f.run('wiLiveFrameState().action'), 'setup');
+  c.link.s = { phase: 'failed', device: { id: 'saved' }, error };
+  assert.equal(f.run('wiLiveFrameState().action'), 'wake');
+});
+
 test('Web-link dialog guides not-set-up headset to Set Up Connection', async () => {
   const { f, c, getSetups } = webInstallFixture();
   const frameNotSetUp = {
