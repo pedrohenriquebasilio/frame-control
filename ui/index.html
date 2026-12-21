@@ -551,6 +551,7 @@
   <p class="sub">Read-only snapshot of this Windows PC. Works without a headset connection. Nothing on the Frame is read or changed.</p>
   <div class="row"><button class="action" id="wirelessRead">Read PC adapters</button><button id="wirelessForget" disabled>Forget previous read</button></div>
   <p id="wirelessStatus" role="status" aria-live="polite">Choose Read PC adapters to start. No automatic polling.</p>
+  <div id="wirelessTraffic" class="card" hidden></div>
   <div id="wirelessComparison" aria-live="polite"></div>
   <div id="wirelessResult"></div>
   <div class="card" style="margin-top:16px"><h3>Before changing an adapter</h3>
@@ -4362,7 +4363,7 @@ api("/api/host").then(h => {
   window.frameControlCenter?.host(h);
   $("macToolLink").hidden = h.mobile || h.os !== "macOS";
   $("pcToolLink").hidden = h.mobile || h.os !== "Windows";
-  $("wirelessToolGroup").hidden = h.mobile || h.os !== "Windows";
+  $("wirelessTraffic").hidden = $("wirelessToolGroup").hidden = h.mobile || h.os !== "Windows";
   $("steamPipewireLink").hidden = h.mobile || h.os !== "Linux";
   if (!h.mobile && h.os === "Windows") connUI.TOOL_TITLES.macview = "PC in the headset";
   $("backupToolLink").hidden = !!h.mobile;  // backups are folders on a computer
@@ -4371,6 +4372,7 @@ api("/api/host").then(h => {
   connUI.watchConnection();
 }).catch(() => connUI.watchConnection());
 </script>
+<script src="/wireless-traffic.js"></script>
 <script src="/phone-ui.js"></script>
 <script>
 const phoneCard = FramePhoneUI.mount({document, api, online: () => online === true, location});

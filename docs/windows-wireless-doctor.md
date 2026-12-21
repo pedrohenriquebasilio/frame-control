@@ -6,6 +6,10 @@ PC, with no automatic polling, changes, elevation or UAC prompt. It never
 contacts the Frame. A direct `#wireless` link on another platform explains that
 Windows is required.
 
+Use [SteamVR stream check](wireless-traffic.md) on this page to compare
+interface traffic at pairing, launch, dropout and recovery, or to compare
+Steam Link readings in the same scene. Steam route attribution stays unverified.
+
 The snapshot shows:
 
 - Exact network PnP instance IDs, including non-present devices, with separate
