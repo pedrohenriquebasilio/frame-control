@@ -307,3 +307,136 @@ test('direct SRT sends the passphrase only to stdin, has no shared preview and f
   assert.equal(f.source.status().transport, 'udp');
   assert.equal(f.source.status().receiver, '127.0.0.1');
 });
+
+const stamp = 'ca'.repeat(32);
+const ready = 'Frame Control OBS stream is ready\n';
+function recovering(t) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const route = { executable: 'python', routeGeneration: 2, sshOptions: [
+    '-o', 'StrictHostKeyChecking=yes', '-o', 'HostName=10.1.1.1', '-o', 'HostKeyAlias=test',
+    '-o', 'UserKnownHostsFile=~/.ssh/test', '-o', 'User=steamos', '-p', '22',
+  ] };
+  let prepare = async () => route;
+  const f = fixture(() => prepare());
+  const start = () => f.source.start('frame', 15102, '127.0.0.1', 'udp', undefined, true);
+  const drop = async () => {
+    await start();
+    f.source.child.stderr.emit('data', Buffer.from('Frame Control OBS session ' + stamp + '\n' + ready));
+    f.source.child.emit('close', 255);
+    assert.equal(f.source.status().state, 'reconnecting');
+  };
+  const tick = async ms => { t.mock.timers.tick(ms); await new Promise(setImmediate); };
+  return { ...f, route, start, drop, tick, changePrepare(fn) { prepare = fn; } };
+}
+
+test('recovery requires explicit consent, pinned identity, session evidence and initial media', async t => {
+  const f = recovering(t);
+  for (const [optIn, receiver, output] of [
+    [false, '127.0.0.1', ready], [true, '127.0.0.1', ready],
+    [true, '127.0.0.1', 'Frame Control OBS session ' + stamp + '\n'],
+    [true, '10.1.1.9', ready],
+  ]) {
+    await f.source.start('frame', 15099, receiver, 'udp', undefined, optIn);
+    f.source.child.stderr.emit('data', Buffer.from(output));
+    if (output === ready && optIn && receiver === '127.0.0.1') assert.ok(f.source.status().recoveryUnavailable);
+    f.source.child.emit('close', 1);
+    assert.equal(f.source.status().state, 'failed');
+  }
+  f.route.sshOptions[1] = 'StrictHostKeyChecking=accept-new';
+  assert.equal((await f.start()).state, 'failed');
+  await f.tick(100000);
+  assert.equal(f.children.length, 4);
+});
+
+test('Stop cancels a timer or in-flight route lookup, even with a new session', async t => {
+  const f = recovering(t);
+  await f.drop();
+  await f.source.start('other');
+  assert.equal(f.children.length, 1);
+  f.source.stop();
+  await f.tick(3000);
+  assert.equal(f.children.length, 1);
+  await f.drop();
+  let finish;
+  f.changePrepare(() => new Promise(resolve => { finish = resolve; }));
+  await f.tick(3000);
+  f.source.stop();
+  f.changePrepare(async () => f.route);
+  await f.source.start('other');
+  finish(f.route);
+  await f.tick(50000);
+  assert.equal(f.children.length, 3);
+  assert.equal(f.source.status().alias, 'other');
+  assert.equal(f.source.status().retry, 0);
+});
+
+test('changed SSH user, address or generation and stale timers block recovery', async t => {
+  const f = recovering(t);
+  for (const change of [
+    () => { f.route.sshOptions[9] = 'User=other'; },
+    () => { f.route.sshOptions[3] = 'HostName=10.0.0.2'; },
+    () => { f.route.routeGeneration++; },
+    () => t.mock.timers.setTime(Date.now() + 100000),
+  ]) {
+    await f.drop();
+    change();
+    await f.tick(3000);
+    assert.equal(f.source.status().state, 'failed');
+    assert.match(f.source.status().error, /route changed|expired/);
+  }
+  assert.equal(f.children.length, 4);
+});
+
+test('recovery reuses encrypted SRT privately, then fails closed on a different Steam session', async t => {
+  const f = recovering(t);
+  const key = 'db'.repeat(32);
+  await f.source.start('frame', 15123, '10.1.1.9', 'srt', key, true);
+  f.source.child.stderr.emit('data', Buffer.from('Frame Control OBS session ' + stamp + '\n' + ready));
+  f.source.child.emit('close', 1);
+  await f.tick(3000);
+  const { args, child } = f.children[1];
+  assert.ok(args.includes('--srt') && args.includes('10.1.1.9') && args.includes('15123'));
+  assert.equal(args[args.indexOf('--recovery-session') + 1], stamp);
+  assert.deepEqual(child.commands, [key + '\n']);
+  assert.ok(!JSON.stringify(args).includes(key));
+  child.stderr.emit('data', Buffer.from('Frame Control OBS session changed\n'));
+  child.emit('close', 1);
+  await f.tick(30000);
+  assert.match(f.source.status().error, /Steam session/);
+  assert.equal(f.children.length, 2);
+  assert.ok(!JSON.stringify(f.states).includes(key) && !JSON.stringify(f.states).includes(stamp));
+});
+
+test('three retries total even if video briefly returns, then a fresh Start resets the budget', async t => {
+  const f = recovering(t);
+  await f.drop();
+  for (const ms of [3000, 10000, 20000]) {
+    await f.tick(ms);
+    assert.equal(f.source.status().state, 'reconnecting');
+    if (ms === 10000) {
+      f.source.child.stderr.emit('data', Buffer.from(ready));
+      assert.equal(f.source.status().state, 'running');
+    }
+    f.source.child.emit('close', 1);
+  }
+  assert.equal(f.source.status().state, 'failed');
+  await f.tick(100000);
+  assert.equal(f.children.length, 4);
+  await f.drop();
+  assert.equal(f.source.status().retry, 1);
+  f.source.stop();
+});
+
+test('Stop closes a retry helper and late readiness cannot restart it', async t => {
+  const f = recovering(t);
+  await f.drop();
+  await f.tick(3000);
+  const proc = f.source.child;
+  f.source.stop();
+  assert.equal(proc.stdin.writableEnded, true);
+  proc.stderr.emit('data', Buffer.from(ready));
+  proc.emit('close', 255);
+  await f.tick(100000);
+  assert.equal(f.source.status().state, 'idle');
+  assert.equal(f.children.length, 2);
+});

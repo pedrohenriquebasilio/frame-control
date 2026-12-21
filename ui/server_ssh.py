@@ -886,10 +886,20 @@ def connection_route():
     link = _get("LINK")
     if link and link.thread and link.thread.is_alive():
         link.ensure(wait=5)
-    with _get("_route_lock"):
-        alias, opts = link.ssh_route() if link else (_get("FRAME"), list(_get("HOST_OPTS")))
+    if link:
+        # Link applies changes under its own lock before taking _route_lock.
+        # Don't nest the locks in reverse order while a headset reconnects.
+        generation = link.gen
+        alias, opts = link.ssh_route()
+        if generation != link.gen:
+            raise Failure("The selected headset changed. Try again.", 409)
+    else:
+        with _get("_route_lock"):
+            alias, opts, generation = _get("FRAME"), list(_get("HOST_OPTS")), None
     try:
-        return _get("frame_link").safe_ssh_route(alias, opts)
+        route = _get("frame_link").safe_ssh_route(alias, opts)
+        route["routeGeneration"] = generation
+        return route
     except ValueError as e:
         raise Failure(str(e), 400) from e
 

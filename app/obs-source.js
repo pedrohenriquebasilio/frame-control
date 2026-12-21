@@ -130,8 +130,12 @@ function buildSshRouteArgs(sshOptions = []) {
   return routeArgs;
 }
 
+// Total budget per explicit Start, even if a flaky encoder briefly sends data.
+const RETRY_MS = [3000, 10000, 20000];
+const RECOVERY_WINDOW_MS = 90000;
+
 function createObsSource({ prepare, spawn, onState = () => {}, supported = true }) {
-  let child = null, attempt = 0;
+  let child = null, attempt = 0, retryTimer;
   let preview = null, sequence = 0;
   let state = { state: 'idle', alias: '', port: 15099, receiver: '127.0.0.1', transport: 'udp', error: '', supported };
   const status = () => ({ ...state });
@@ -179,16 +183,22 @@ function createObsSource({ prepare, spawn, onState = () => {}, supported = true 
   function set(next, error = '') {
     if (next !== 'running' && preview) closePreview(preview.id);
     state = { ...state, state: next, error };
+    if (next === 'idle' || next === 'failed') {
+      state.recovery = false;
+      state.recoveryUnavailable = false;
+      state.retry = 0;
+    }
     onState(status()); return status();
   }
   function stop() {
     ++attempt;
+    clearTimeout(retryTimer);
     if (!child) return set('idle');
     set('stopping');
     if (child.stdin && !child.stdin.writableEnded) child.stdin.end();
     return status();
   }
-  async function start(alias, port = 15099, receiver = '127.0.0.1', transport = 'udp', key) {
+  async function start(alias, port = 15099, receiver = '127.0.0.1', transport = 'udp', key, recover = false) {
     if (!supported) return status();
     if (typeof alias !== 'string' || !ALIAS.test(alias)) throw new Error('Select a valid headset first.');
     if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('OBS port must be a whole number from 1024 to 65535.');
@@ -200,14 +210,36 @@ function createObsSource({ prepare, spawn, onState = () => {}, supported = true 
     } else if (transport !== 'udp' || key !== undefined) {
       throw new Error('Invalid OBS transport.');
     }
-    if (child || state.state === 'starting') return status();
+    if (child || state.state === 'starting' || state.state === 'reconnecting') return status();
     const id = ++attempt;
-    state = { ...state, alias, port, receiver, transport };
+    const recovery = recover === true && (direct || receiver === '127.0.0.1');
+    state = { ...state, alias, port, receiver, transport, recovery, retry: 0 };
     set('starting');
+    return connect({ id, alias, port, receiver, direct, key, recovery });
+  }
+  async function connect(session) {
+    const { id, alias, port, receiver, direct, key, recovery } = session;
+    const expired = () => session.deadline != null && Date.now() >= session.deadline;
+    const timedOut = () => set('failed', 'OBS recovery expired. Check the headset and start again.');
+    if (id !== attempt) return status();
+    if (expired()) return timedOut();
     try {
-      const { executable, args = [], env, sshOptions = [] } = await prepare(alias);
+      const { executable, args = [], env, sshOptions = [], routeGeneration } = await prepare(alias);
       if (id !== attempt) return status();
+      if (expired()) return timedOut();
       const routeArgs = buildSshRouteArgs(sshOptions);
+      if (recovery) {
+        const route = JSON.stringify([routeGeneration, routeArgs]);
+        if (state.retry && route !== session.route)
+          return set('failed', 'Headset or SSH route changed. Check the destination and start again.');
+        if (!Number.isInteger(routeGeneration) || !routeArgs.includes('StrictHostKeyChecking=yes') ||
+            !['HostName=', 'User=', 'HostKeyAlias=', 'UserKnownHostsFile='].every(prefix =>
+              routeArgs.some(arg => arg.startsWith(prefix)))) {
+          return set('failed', 'Automatic recovery needs a verified headset. Check Devices or turn off recovery.');
+        }
+        session.route = route;
+        routeArgs.push('--recovery-session', session.stamp || 'start');
+      }
       const proc = spawn(executable, [...args, ...routeArgs, direct ? '--srt' : '--preview-stdout',
                                      '--frame', alias, '--port', String(port), '--receiver', receiver, '--control-stdin'],
                          { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
@@ -224,8 +256,15 @@ function createObsSource({ prepare, spawn, onState = () => {}, supported = true 
       let output = '';
       proc.stderr.on('data', chunk => {
         output = (output + chunk.toString('utf8')).slice(-2048);
-        if (child === proc && state.state === 'starting' && output.includes('Frame Control OBS stream is ready'))
+        if (child !== proc || id !== attempt || state.state === 'running') return;
+        if (recovery && !state.retry && !session.stamp)
+          session.stamp = /Frame Control OBS session ([a-f0-9]{64})\r?\n/.exec(output)?.[1];
+        if (output.includes('Frame Control OBS stream is ready')) {
+          session.deadline = undefined;
+          state.recoveryUnavailable = recovery && !session.stamp;
+          state.recovery = !!session.stamp;
           set('running');
+        }
       });
       proc.once('error', error => {
         if (child !== proc) return;
@@ -237,11 +276,23 @@ function createObsSource({ prepare, spawn, onState = () => {}, supported = true 
         const stopping = state.state === 'stopping';
         child = null;
         if (stopping) set('idle');
-        else {
+        else if (recovery && output.includes('Frame Control OBS session changed')) {
+          set('failed', 'Steam session changed or unavailable. Check the headset and start again.');
+        } else if (session.stamp && (state.state === 'running' || state.retry) &&
+                   state.retry < RETRY_MS.length) {
+          session.deadline ??= Date.now() + RECOVERY_WINDOW_MS;
+          if (expired()) return timedOut();
+          const delay = RETRY_MS[state.retry];
+          state.retry++;
+          retryTimer = setTimeout(() => connect(session), delay);
+          set('reconnecting');
+        } else {
           const message = direct
             ? 'Open the private SRT URL in OBS first. Check SteamVR, SSH, SRT support and the receiver firewall, then start again.'
+            : recovery ? 'Check SteamVR and SSH, then start again.'
             : output.trim().split('\n').pop() || 'Check SteamVR and SSH.';
-          set('failed', `OBS source stopped (${signal || code}). ${message}`);
+          const reason = state.retry ? 'OBS could not reconnect.' : `OBS source stopped (${signal || code}).`;
+          set('failed', `${reason} ${message}`);
         }
       });
       return status();

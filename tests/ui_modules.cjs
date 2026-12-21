@@ -253,8 +253,8 @@ test('SRT copies a private listener URL, keeps its passphrase out of the DOM and
   win.frameApp = { obs: {
     status: async () => ({ state: 'idle', supported: true }),
     onState() {},
-    async start(port, receiver, transport, key) {
-      starts.push([port, receiver, transport, key]);
+    async start(port, receiver, transport, key, recover) {
+      starts.push([port, receiver, transport, key, recover]);
       return { state: 'running', supported: true, port, receiver, transport, alias: 'frame' };
     },
   } };
@@ -285,7 +285,7 @@ test('SRT copies a private listener URL, keeps its passphrase out of the DOM and
   const key = url.searchParams.get('passphrase');
   assert.match(key, /^[a-f0-9]{64}$/);
   await click('obsBtn');
-  assert.deepEqual(starts, [[15111, '192.168.1.30', 'srt', key]]);
+  assert.deepEqual(starts, [[15111, '192.168.1.30', 'srt', key, false]]);
   assert.equal(el('obsTransport').disabled, true);
   assert.match(el('obsStatus').textContent, /encrypted SRT/);
   assert.ok(!JSON.stringify([el('obsUrl').value, el('obsStatus').textContent, saved]).includes(key));
@@ -592,4 +592,75 @@ test('full-boot wiring of 4 UMD scripts + ui/index.html inline scripts mutates c
   ctx.frameCaptureUI.destroy();
   ctx.frameStoreUI.destroy();
   ctx.frameInputPad.destroy();
+});
+
+test('OBS retries keep Stop available, lock the destination and reset per-session measurements', async () => {
+  const { doc, win, el } = mockDom();
+  let update, started, stopped = 0;
+  const state = (state, retry = 0) => ({ state, supported: true, port: 15099, receiver: '127.0.0.1',
+    alias: 'frame', transport: 'udp', recovery: true, retry });
+  win.frameApp = { obs: {
+    status: async () => ({ state: 'idle', supported: true }),
+    onState(fn) { update = fn; },
+    async start(...args) { started = args; return state('running'); },
+    async stop() { stopped++; return state('idle'); },
+  } };
+  const ui = CaptureUI.mount({ document: doc, window: win, $: el, startPolling: false });
+  await new Promise(setImmediate);
+  el('obsPort').value = '15099';
+  el('obsPort').reportValidity = () => true;
+  const click = () => el('obsBtn').onclick({ currentTarget: el('obsBtn') });
+  el('obsRecover').checked = true;
+  await click();
+  assert.deepEqual(started, [15099, '127.0.0.1', 'udp', undefined, true]);
+  el('obsFps').value = '0';
+  el('obsCamera').value = '24';
+  el('obsMic').value = '18';
+  el('obsMic').oninput();
+  assert.match(el('obsDelays').textContent, /frame rate/);
+  el('obsFps').value = '29.97';
+  el('obsFps').oninput();
+  assert.equal(el('obsDelays').textContent, 'Camera delay +801 ms · Mic sync offset +601 ms');
+  el('obsMic').value = '-1';
+  el('obsMic').oninput();
+  assert.match(el('obsDelays').textContent, /zero or more/);
+  el('obsMic').value = '';
+  el('obsMic').oninput();
+  assert.equal(el('obsDelays').textContent, 'Camera delay +801 ms');
+  update(state('reconnecting', 1));
+  assert.equal(el('obsDelays').textContent, '');
+  assert.equal(el('obsCamera').value, '');
+  assert.equal(el('obsReceiver').disabled, true);
+  assert.equal(el('obsRecover').disabled, true);
+  assert.equal(el('obsBtn').textContent, 'Stop OBS source');
+  assert.equal(el('obsBtn').disabled, false);
+  update(state('running', 1));
+  assert.match(el('obsStatus').textContent, /sync again/);
+  update(state('reconnecting', 2));
+  await click();
+  assert.equal(stopped, 1);
+  assert.equal(el('obsRecover').checked, false);
+  assert.equal(el('obsPort').disabled, false);
+  el('obsDestLan').checked = true;
+  el('obsTransport').value = 'udp';
+  el('obsTransport').onchange();
+  assert.equal(el('obsRecoveryRow').hidden, true);
+  ui.destroy();
+});
+
+test('OBS stops when the selected login changes, not on a temporary loss of connection', async () => {
+  const { doc, win, el } = mockDom();
+  let stops = 0;
+  win.frameApp = { obs: { async stop() { stops++; } } };
+  const ui = ConnectionUI.mount({ document: doc, window: win, $: el, startPolling: false,
+    api: async () => ({ devices: [] }),
+  });
+  const route = { device: { id: 'frame', name: 'Frame' }, route_generation: 4, phase: 'connecting' };
+  ui.onConnection(route);
+  ui.onConnection({ ...route, phase: 'failed' });
+  assert.equal(stops, 0);
+  ui.onConnection({ ...route, route_generation: 5 });
+  assert.equal(stops, 1);
+  await new Promise(setImmediate);
+  ui.destroy();
 });

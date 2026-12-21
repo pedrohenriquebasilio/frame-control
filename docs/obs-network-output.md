@@ -111,7 +111,9 @@ A failed connection never enables a UDP relay.
 An advancing FFmpeg frame count triggers a reply over the SSH pipe.
 On pipe closure or ten seconds without a reply the remote shell terminates
 its encoder. This matters because the SRT output can outlive the control
-connection. Stop and restart manually after reconnecting.
+connection. For [optional desktop recovery](obs-headset-source.md#recover-a-blank-source),
+keep the OBS listener active. Retries use the original encrypted destination
+and the same in-memory passphrase.
 
 ### Synthetic checks on 20 Dec 2026
 
@@ -152,6 +154,21 @@ A separate SRT run saw 9/9 transitions with a 1067 ms median. These short
 runs establish playback with the integrated sender. They do not establish a
 fixed latency difference. Windows, macOS, Wi-Fi loss and packaged app
 interaction remain untested for direct SRT.
+
+### Recovery check on 21 Dec 2026
+
+On Linux, the desktop source manager and Python helper sent alternating
+black and white frames and a 440 Hz tone to OBS 32.2.0. A local Bash process
+stood in for SSH and FFmpeg used generated inputs. Local UDP used loopback.
+For encrypted SRT, the sender and OBS ran in separate containers with distinct
+private addresses on an isolated network. Live was off.
+
+With one active Media Source, suspending the encoder until the watchdog
+closed the stream reproduced the stall. On v0.4.78 the UDP sender stayed
+stopped until Start. With recovery enabled, the first retry on each transport
+restored alternating frames and a nonzero OBS audio meter without reopening
+the Media Source. Stop returned the sender to idle. This exercised a loss of
+media, not physical headset sleep, a Wi-Fi handoff or continuous black frames.
 
 ## Test record for (a)
 

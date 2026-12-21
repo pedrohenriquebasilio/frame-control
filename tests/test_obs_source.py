@@ -253,6 +253,10 @@ class ServerConnectionRouteTests(unittest.TestCase):
             alias, opts = link.ssh_route()
             self.assertEqual(alias, 'frame-ts')
             parsed = frame_link.safe_ssh_route(alias, opts)
+            with mock.patch.object(server, 'LOCAL', False), mock.patch.object(server, 'LINK', link):
+                self.assertEqual(server.connection_route(), {**parsed, 'routeGeneration': link.gen})
+                link.invalidate()
+                self.assertEqual(server.connection_route()['routeGeneration'], 1)
             self.assertEqual(parsed['route']['hostName'], '100.64.10.20')
             self.assertEqual(parsed['route']['port'], 2222)
             self.assertEqual(parsed['route']['hostKeyAlias'], frame_devices.host_key_alias(dev['id']))

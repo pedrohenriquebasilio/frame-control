@@ -213,6 +213,7 @@ function errorPage(message, title = "Frame Control couldn't start") {
 // so a server that can't stay up doesn't restart forever.
 let serverStarted = 0;
 function serverDied(why) {
+  stopObs();
   url = null;
   if (!win) return;
   if (Date.now() - serverStarted > 60000) restartServer();
@@ -223,6 +224,7 @@ function serverDied(why) {
 // that lost the lock would leave the app pointing at nothing.
 let restarting = null;
 function restartServer() {
+  stopObs();
   if (!restarting) {
     restarting = (async () => {
       const old = server;
@@ -360,7 +362,7 @@ const obsSource = createObsSource({
       throw new Error("The selected headset changed; try again.");
     }
     const sshOptions = Array.isArray(data.sshOptions) ? data.sshOptions : [];
-    return { executable, args: [...PY_FLAGS, OBS_SCRIPT], env, sshOptions };
+    return { executable, args: [...PY_FLAGS, OBS_SCRIPT], env, sshOptions, routeGeneration: data.routeGeneration };
   },
   onState: state => {
     if (win && !win.isDestroyed()) win.webContents.send("obs:state", state);
@@ -369,8 +371,8 @@ const obsSource = createObsSource({
 const publicObs = () => obsSource.status();
 const stopObs = () => obsSource.stop();
 ipcMain.handle("obs:status", e => fromUi(e) ? publicObs() : null);
-ipcMain.handle("obs:start", (e, port, receiver, transport, key) =>
-  fromUi(e) ? obsSource.start(activeAlias(), port, receiver, transport, key) : null);
+ipcMain.handle("obs:start", (e, port, receiver, transport, key, recover) =>
+  fromUi(e) ? obsSource.start(activeAlias(), port, receiver, transport, key, recover) : null);
 ipcMain.handle("obs:stop", e => fromUi(e) ? stopObs() : null);
 const canPreviewObs = e => fromUi(e) && publicObs().alias === activeAlias();
 ipcMain.handle("obs:preview-open", e => canPreviewObs(e) ? obsSource.openPreview() : null);
@@ -386,8 +388,10 @@ ipcMain.on("devices:changed", (e, list) => {
   const next = list.slice(0, 20).filter(d => d && typeof d.id === "string" && ALIAS_RE.test(d.alias || ""))
     .map(d => ({ id: d.id.slice(0, 80), name: String(d.name || d.alias).slice(0, 60), alias: d.alias, active: !!d.active }));
   if (JSON.stringify(next) === JSON.stringify(devices)) return;
+  const previous = devices.find(d => d.active);
   devices = next;
-  if (obsSource.status().alias && obsSource.status().alias !== activeAlias()) stopObs();
+  if (obsSource.status().alias && (obsSource.status().alias !== activeAlias() ||
+      (previous && previous.id !== devices.find(d => d.active)?.id))) stopObs();
   buildMenu();
 });
 const activeAlias = () => (devices.find(d => d.active) || {}).alias || FRAME;
@@ -829,7 +833,9 @@ function createWindow(showOnReady = !process.argv.includes("--hidden") || !tray)
   });
   // A reload or a new page must ask for links again before it gets any.
   win.webContents.on("did-start-loading", () => { linkPage = null; });
+  win.webContents.on("render-process-gone", stopObs);
   win.on("closed", () => {
+    stopObs();
     if (boundsTimer) { clearTimeout(boundsTimer); boundsTimer = null; }
     win = null; linkPage = null;
   });

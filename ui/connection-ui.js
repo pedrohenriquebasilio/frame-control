@@ -1027,6 +1027,9 @@
       if (!link.live) return;
       const devId = s.device && s.device.id;
       const routeChanged = prev && s.route_generation !== prev.route_generation;
+      if (routeChanged || (link.device !== null && devId !== link.device)) {
+        win.frameApp?.obs?.stop().catch(() => {});
+      }
       const newAttempt = win.frameSetupWizard?.state?.open && (s.attempt !== prev?.attempt || s.status_id !== prev?.status_id);
       const changed = routeChanged || newAttempt || s.phase !== link.phase || devId !== link.device;
       win.connDevice = devId || null;

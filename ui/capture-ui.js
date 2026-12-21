@@ -954,6 +954,23 @@
         const port = $("obsPort"), input = $("obsUrl");
         const destLan = $("obsDestLan"), destLocal = $("obsDestLocal"), receiver = $("obsReceiver");
         const transport = $("obsTransport"), copyUrl = $("obsCopyUrl");
+        const recover = $("obsRecover");
+        const fps = $("obsFps"), camera = $("obsCamera"), mic = $("obsMic"), delays = $("obsDelays");
+        const resetSync = () => { fps.value = camera.value = mic.value = delays.textContent = ""; };
+        fps.oninput = camera.oninput = mic.oninput = () => {
+          const rate = Number(fps.value);
+          const result = [];
+          for (const [field, name] of [[camera, "Camera delay"], [mic, "Mic sync offset"]]) {
+            if (field.value === "") continue;
+            const frames = Number(field.value);
+            if (!(rate >= 1) || !Number.isInteger(frames) || frames < 0) {
+              delays.textContent = "Enter the recording frame rate and whole frames early (zero or more).";
+              return;
+            }
+            result.push(`${name} +${Math.round(frames * 1000 / rate)} ms`);
+          }
+          delays.textContent = result.join(" · ");
+        };
         const direct = () => destLan.checked && transport.value !== "udp";
         // Restore the destination, but never opt back into cleartext LAN output.
         transport.value = "srt";
@@ -982,15 +999,18 @@
           $("obsLanWarning").hidden = !lan || direct();
           $("obsSrtHint").hidden = !direct();
           $("obsUdpHint").hidden = direct();
+          $("obsRecoveryRow").hidden = lan && !direct();
         };
         destLan.onchange = destLocal.onchange = transport.onchange = () => {
           key = undefined;
+          recover.checked = false;
+          resetSync();
           if (!destLan.checked) transport.value = "srt";
           port.oninput();
           saveReceiver();
         };
-        receiver.onchange = () => { key = undefined; saveReceiver(); };
-        port.onchange = () => { key = undefined; };
+        receiver.onchange = () => { key = undefined; resetSync(); saveReceiver(); };
+        port.onchange = () => { key = undefined; resetSync(); };
         port.oninput();
         copyUrl.onclick = e => act("Copy OBS URL", async () => {
           if (!port.reportValidity()) return;
@@ -1002,6 +1022,7 @@
           key = passphrase;
         }, e.currentTarget);
         $("obsCopyFormat").onclick = e => act("Copy OBS format", () => copyText("mpegts"), e.currentTarget);
+        const isActive = s => ["starting", "running", "reconnecting"].includes(s.state);
         const showObs = next => {
           if (!next) return;
           revision++;
@@ -1013,7 +1034,10 @@
             toggleLive(true);
           }
           wrap.hidden = !next.supported;
-          const active = next.state === "starting" || next.state === "running";
+          const active = isActive(next);
+          if (next.state !== "running") resetSync();
+          recover.disabled = active || next.state === "stopping";
+          recover.checked = active && !!next.recovery;
           button.textContent = active ? "Stop OBS source" : "Start OBS source";
           button.disabled = next.state === "stopping";
           transport.disabled = port.disabled = destLan.disabled = destLocal.disabled = receiver.disabled = active || next.state === "stopping";
@@ -1030,16 +1054,19 @@
           }
           port.oninput();
           status.textContent = next.state === "starting" ? "Connecting to the Frame and waiting for video…"
+            : next.state === "reconnecting" ? `Wake the Frame. Reconnecting to the same destination (attempt ${next.retry} of 3)…`
             : next.state === "running" && next.transport === "srt" ? `Sending ${next.alias} view and sound directly to ${next.receiver}:${next.port} over encrypted SRT`
             : next.state === "running" ? `Sending ${next.alias} view and sound to udp://${next.receiver || "127.0.0.1"}:${next.port || 15099}`
             : next.state === "stopping" ? "Stopping the OBS source…"
             : next.state === "failed" ? next.error : "";
+          if (next.state === "running" && next.retry) status.textContent += ". Check the OBS picture, sound and sync again.";
+          if (next.state === "running" && next.recoveryUnavailable) status.textContent += ". Could not verify the Steam session. Automatic recovery is off.";
         };
         obs.onState(showObs);
         obs.status().then(next => { if (!revision) showObs(next); }).catch(() => {});
         button.onclick = async e => {
           const before = revision;
-          const stopping = obsState.state === "starting" || obsState.state === "running";
+          const stopping = isActive(obsState);
           if (!stopping && !port.reportValidity()) return;
           const target = destLan.checked ? receiver.value.trim() : "127.0.0.1";
           if (!stopping && destLan.checked) { receiver.value = target; saveReceiver(); }
@@ -1048,8 +1075,8 @@
             return;
           }
           const result = await act(stopping ? "Stop OBS source" : "Start OBS source",
-            () => stopping ? obs.stop() : direct() ? obs.start(Number(port.value), target, "srt", key)
-              : obs.start(Number(port.value), target), e.currentTarget);
+            () => stopping ? obs.stop() : obs.start(Number(port.value), target,
+              direct() ? "srt" : "udp", direct() ? key : undefined, recover.checked), e.currentTarget);
           if (result && revision === before) showObs(result);
         };
       }

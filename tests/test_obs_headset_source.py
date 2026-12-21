@@ -90,6 +90,38 @@ class ObsSourceTests(unittest.TestCase):
                     self.assertEqual(inputs, ['/dev/video99'])
                     self.assertEqual(maps, ['0:v:0'])
 
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'the remote command runs on SteamOS')
+    def test_recovery_guard_checks_steam_session_before_capture(self):
+        with tempfile.TemporaryDirectory() as home:
+            steam = Path(home) / '.steam'
+            config = steam / 'steam/config'
+            config.mkdir(parents=True)
+            (steam / 'steam.pid').write_text(str(os.getpid()))
+            login = config / 'loginusers.vdf'
+            login.write_text('private test account')
+
+            def run(expected):
+                command = obs.recovery_guard(expected) + 'echo captured'
+                return subprocess.run(['bash', '-c', command], env={**os.environ, 'HOME': home},
+                                      text=True, capture_output=True)
+
+            initial = run('start')
+            stamp = initial.stderr.split()[-1]
+            self.assertRegex(stamp, '^[0-9a-f]{64}$')
+            self.assertNotIn('private test account', initial.stderr)
+            self.assertEqual(run(stamp).stdout, 'captured\n')
+            login.rename(config / 'old')
+            login.write_text('another account')
+            for missing in (False, True):
+                if missing:
+                    login.unlink()
+                refused = run(stamp)
+                self.assertEqual(refused.returncode, 6)
+                self.assertIn('session changed', refused.stderr)
+                self.assertEqual(refused.stdout, '')
+            with self.assertRaises(ValueError):
+                obs.recovery_guard('start; echo injected')
+
     def test_remote_command_encoding_and_transport_settings(self):
         with_audio = obs.remote_command()
         self.assertIn('-filter_threads 2', with_audio)

@@ -277,12 +277,22 @@
           <p id="obsSrtHint" hidden>Copy the private URL and open it in OBS <strong>before</strong> starting here. The URL includes a passphrase. Share it privately and protect OBS logs and scene files. Copy again after reloading Frame Control. Allow inbound UDP from the headset. Live uses a separate stream.</p>
           <p id="obsLanWarning" hidden>The stream is not encrypted or password-protected. Use it only on a home or private network you trust, preferably wired. The receiving computer's firewall must allow OBS to receive UDP on this port. On Wi-Fi, expect occasional picture glitches.</p>
           <p id="obsUdpHint">Start the source here, then open it in OBS.</p>
+          <p id="obsRecoveryRow"><label><input id="obsRecover" type="checkbox" autocomplete="off"> Reconnect after sleep for this session</label><br>
+            Up to three retries. Room video and headset sound may resume automatically. Stop cancels retries.</p>
           <label>Port <input id="obsPort" type="number" required min="1024" max="65535" step="1" value="15099" style="width:100px"></label>
           <p>Input: <input id="obsUrl" readonly value="udp://127.0.0.1:15099" aria-label="OBS input URL" style="width:260px"> <button class="small" id="obsCopyUrl">Copy URL</button> <span id="obsUrlNote" hidden>Enter this in OBS on the receiving computer.</span></p>
           <p>Input Format: <code>mpegts</code> <button class="small" id="obsCopyFormat">Copy format</button></p>
           <p>Use one receiver. If another program uses this port, choose a different port here and in OBS, then restart the source. Sending does not confirm OBS is receiving.</p>
           <p>If OBS stays blank after Start or a restart, hide and show its Media Source, or reopen its properties and click OK. The stream includes output sound and may show your room through passthrough. OBS Virtual Camera carries video only.</p>
-          <p>Local UDP took about 0.9 seconds to reach OBS on Linux. To line up a camera, start its <strong>Video Delay (Async)</strong> filter at 900 ms and give a microphone the same <strong>Sync Offset</strong> in Advanced Audio Properties. SRT and other setups can differ. Check with a test recording.</p>
+          <details>
+            <summary>Align a camera and separate microphone</summary>
+            <p>With both delays at zero, record a controller tap visible in the camera and headset view. In an editor, count how many frames before the headset tap you see the camera tap and hear the mic peak. Leave any late or unused source blank.</p>
+            <label>Recording fps <input id="obsFps" type="number" min="1" step="any" style="width:85px"></label>
+            <label>Camera frames early <input id="obsCamera" type="number" min="0" style="width:75px"></label>
+            <label>Mic frames early <input id="obsMic" type="number" min="0" style="width:75px"></label>
+            <p id="obsDelays" role="status"></p>
+            <p>In OBS, use Filters → <strong>Video Delay (Async)</strong> on the camera and Advanced Audio Properties → <strong>Sync Offset</strong> on the mic. Record again to check. Remeasure after each reconnect.</p>
+          </details>
         </details>
       </div>
       <p class="sub"><a href="https://github.com/saphid/frame-control/blob/main/docs/obs-headset-source.md" target="_blank" rel="noopener noreferrer">Set up the headset view and sound in OBS →</a></p>

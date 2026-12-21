@@ -23,7 +23,7 @@ contextBridge.exposeInMainWorld("frameApp", {
   restartServer: () => ipcRenderer.invoke("server:restart"),  // the "couldn't start" page's Try Again
   obs: {
     status: () => ipcRenderer.invoke("obs:status"),
-    start: (port, receiver, transport, key) => ipcRenderer.invoke("obs:start", port, receiver, transport, key),
+    start: (port, receiver, transport, key, recover) => ipcRenderer.invoke("obs:start", port, receiver, transport, key, recover),
     stop: () => ipcRenderer.invoke("obs:stop"),
     openPreview: () => ipcRenderer.invoke("obs:preview-open"),
     nextFrame: (id) => ipcRenderer.invoke("obs:preview-frame", id),

@@ -71,6 +71,7 @@ needs Python 3.8+ and OpenSSH Client, and still works standalone with
 If no first packet arrives within 20 seconds, or an active stream sends no
 packet for 10 seconds, the helper closes SSH and shows an error instead of
 leaving **Start OBS source** waiting or a frozen source running indefinitely.
+The desktop app can [retry after a stall](#recover-a-blank-source) if you opt in.
 
 To share the OBS view in a call, see the short
 [Discord setup guide](streaming-to-discord.md).
@@ -228,22 +229,25 @@ buffering. Lower OBS settings such as `fflags=nobuffer`, `analyzeduration` or
 0 MB network buffering did not make it faster in testing, and 0 MB broke the
 sound. See the [latency measurements](evidence/obs-latency-2026-12-19/README.md).
 
-The headset's own sound stays with its picture (it led by about 45 ms in
-testing). A camera or microphone on your computer is ahead of the headset by
-about the delay above. To line them up:
+A separate camera and microphone can each have a different delay. Measure
+them after the Media Source opens and again if it reconnects.
 
-1. Open the sources in the order given for your transport. The delay is set
-   when OBS opens the source and stays the same until it is reopened, so line
-   things up after this and check again whenever you reopen it.
-2. **Camera:** right-click the camera source → **Filters** → **+** under
-   Effect Filters → **Video Delay (Async)**. Start at **900 ms**. (Render Delay
-   stops at 500 ms, too short here.)
-3. **Microphone:** **Edit → Advanced Audio Properties**, then set the
-   microphone's **Sync Offset** to the same value. A positive offset delays it.
-4. Record a short test: clap in front of the camera while the headset shows
-   something that moves at the same moment, such as a controller tap. Adjust
-   both values together in steps of about 50 ms until they match, then record
-   again.
+1. In OBS, start with the camera delay and mic offset at zero. Make a short
+   test recording of a controller tap visible in the headset and on camera
+   and audible on the mic.
+2. In a video editor, find the headset tap. Count how many frames earlier
+   the camera shows it and how many frames earlier the mic waveform peaks.
+   In **OBS setup → Align a camera and separate microphone**, enter the
+   recording frame rate and each count. Leave a missing or late source
+   blank. A positive delay would make a late source later.
+3. On the camera, open **Filters → + → Video Delay (Async)** and enter the
+   camera result in milliseconds. In **Edit → Advanced Audio Properties**,
+   set the mic's **Sync Offset** to the mic result. The calculator converts
+   each count to milliseconds (frames × 1000 ÷ recording fps). It does not
+   change OBS settings.
+4. Record again and check the tap. Adjust the two sources separately.
+   The app clears your measurements on a restart. OBS can retain its
+   previous settings, so reset them before measuring again.
 
 If the headset's own sound is early in your test, hide the Media Source, set
 a positive Sync Offset on it, then show it again. OBS 30 ignored an offset
@@ -264,7 +268,20 @@ receiver on a port. If another application owns 15099, stop the relay, choose
 another port in **OBS setup**, and change the OBS Input to match. Sending UDP
 packets does not confirm that OBS has received or decoded them.
 
-A stalled stream ends with an error. Wake or reconnect the Frame and press
-Start again; automatic reconnection is not implemented. Standby can produce
-valid but blank frames, so it does not necessarily trigger a packet timeout.
+Before Start, you can enable **OBS setup → Reconnect after sleep for this
+session** for local UDP or encrypted SRT. Keep the OBS Media Source active.
+If a working stream stops, wake the Frame. The app tries the same destination
+up to three times per Start, waiting 3, 10 and 20 seconds between attempts.
+It starts no new attempt more than 90 seconds after a drop. **Stop OBS
+source** cancels retries. Output sound and room passthrough may resume
+automatically, so stop before taking a private break.
+
+Recovery requires a pinned headset, the same SSH route and an unchanged
+Steam session. A Steam restart or a change to the login file can require a
+fresh Start. The helper checks file metadata without reading Steam credentials.
+Unencrypted LAN output, standalone scripts and initial connection failures
+require manual Start. Check the OBS picture and audio meter after recovery.
+If still blank, reopen the Media Source as above.
+
+Standby can keep sending valid black frames. This does not trigger recovery.
 A fully suspended Frame cannot be woken over an unavailable SSH connection.
