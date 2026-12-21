@@ -555,7 +555,7 @@ def config_block_lines(alias, host, port=22, user=DEFAULT_USER):
         frame_devices.begin_mark(alias),
         f"Host {alias}",
         f"  HostName {frame_devices.ssh_host(host)}",
-        *([f"  Port {port}"] if port != 22 else []),
+        f"  Port {port}",
         f"  User {user}",
         f"  IdentityFile ~/.ssh/{ED25519_KEY_NAME}",
         f"  IdentityFile ~/.ssh/{DEVKIT_KEY_NAME}",
@@ -588,7 +588,8 @@ def _preview(directory, link, target):
     except (OSError, frame_ssh_config.Conflict) as exc:
         raise SetupError(str(exc)) from None
     device = link.reg.by_alias(alias) if link else None
-    return {"target": target, "before": before, "after": lines, "legacy": legacy, "keys": _key_plan(directory),
+    return {"target": target, "before": before, "after": before if legacy else lines,
+            "legacy": legacy, "keys": _key_plan(directory),
             "device": {k: device[k] for k in ("id", "name", "port", "user")} if device else None,
             "addresses": [a["host"] for a in device["addresses"]] if device else []}
 

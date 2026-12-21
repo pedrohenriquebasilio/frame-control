@@ -261,14 +261,14 @@ def _write_config(path, text, expected):
             tmp.unlink()
 
 
-def _edit_config(path, change):
+def _edit_config(path, change, *, refresh=False):
     """Apply change(text) -> new text or None to the file, retrying if another program
     wrote it meanwhile. -> True if the file changed."""
     with _config_lock, file_lock(path.with_name(LOCK_NAME)):
         for _ in range(5):
             text = frame_ssh_config.read(path)
             new = change(text)
-            if new is None or new == text:
+            if new is None or (new == text and not refresh):
                 return False
             if _write_config(path, new, text):
                 return True
@@ -370,13 +370,13 @@ def _rewritten(lines, alias, hostname, user, port, force_port=False):
     return None if new == lines else new
 
 
-def save_block(path, alias, lines, expected=None):
+def save_block(path, alias, lines, expected=None, *, refresh=False):
     def change(text):
         before, new, _ = frame_ssh_config.plan(text, alias, lines)
         if expected is not None and before != expected:
             raise frame_ssh_config.Conflict("The SSH entry changed. Review setup again.")
         return new
-    return _edit_config(path, change)
+    return _edit_config(path, change, refresh=refresh)
 
 
 def removal_token(alias, path=None):
@@ -844,9 +844,14 @@ class Registry:
 
     def clear_setup(self, attempt_id):
         with self._changing():
-            if attempt_id and self.data.get("setup_pending", {}).get("attempt_id") == attempt_id:
-                del self.data["setup_pending"]
-                self.save()
+            pending = self.data.get("setup_pending")
+            if pending is None:
+                return True
+            if not attempt_id or pending["attempt_id"] != attempt_id:
+                return False
+            del self.data["setup_pending"]
+            self.save()
+            return True
 
     def remove_device(self, device_id):
         """Forget a headset. Its ~/.ssh/config block (if kept) isn't imported again

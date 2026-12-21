@@ -202,6 +202,7 @@ test("interrupted setup restores the target without contacting it and can be for
   const get = id => document.getElementById("setup" + id);
   const ctrl = wizard.mount({ document, api: async (path, body) => {
     calls.push(body || path);
+    if (body?.action === "dismiss") return { ok: true, interrupted: null };
     return { interrupted: { alias: "second", host: "frame.local", port: 2222, user: "deck", attempt_id: "one" } };
   } });
   await ctrl.checkFirstRun();
@@ -215,6 +216,46 @@ test("interrupted setup restores the target without contacting it and can be for
   assert.deepEqual(calls[1], { action: "dismiss", attempt_id: "one" });
   assert.equal(get("Recovery").hidden, true);
   assert.equal(get("Host").value, "");
+});
+
+test("manual setup recovers after session dismissal, then forgets the refused retry", async () => {
+  const storage = makeStorage();
+  let interrupted = { alias: "frame", host: "192.0.2.40", port: 2222, user: "deck", attempt_id: "first" };
+  const dismissals = [];
+  const api = async (path, body) => {
+    if (path === "/api/setup/status") return { interrupted };
+    if (body.action === "preview") return preview(body.host);
+    if (body.action === "dismiss") {
+      dismissals.push(body.attempt_id);
+      if (dismissals.length === 1) return { ok: false, interrupted };
+      if (body.attempt_id === interrupted.attempt_id) interrupted = null;
+      return { ok: !interrupted, interrupted };
+    }
+    interrupted = { ...interrupted, attempt_id: "second" };
+    return { status: "refused", interrupted };
+  };
+  const first = wizard.mount({ ...makeDom(), storage, api });
+  await first.checkFirstRun();
+  first.close();
+  const { document } = makeDom();
+  const get = id => document.getElementById("setup" + id);
+  const next = wizard.mount({ document, storage, api });
+  await next.checkFirstRun();
+  assert.equal(get("WizardDlg").open, false);
+  await next.open({ alias: "frame", autoDiscover: false });
+  assert.equal(get("Host").value, "192.0.2.40");
+  assert.equal(get("User").value, "deck");
+  assert.equal(get("Recovery").hidden, false);
+  await get("PairBtn").onclick();
+  assert.equal((await get("PairBtn").onclick()).status, "refused");
+  assert.equal(next.state.pending.attempt_id, "second");
+  await get("Discard").onclick();
+  assert.equal(get("Recovery").hidden, false);
+  assert.equal(get("Host").value, "192.0.2.40");
+  await get("Discard").onclick();
+  assert.deepEqual(dismissals, ["second", "second"]);
+  assert.equal(interrupted, null);
+  assert.equal(get("Recovery").hidden, true);
 });
 
 test("paired but asleep: retry the connection without another registration, finish only after status", async () => {
@@ -787,6 +828,7 @@ test("embedded host:port and [ipv6]:port send embeddedPort without colliding wit
   const { document } = makeDom();
   const calls = [];
   const api = async (endpoint, body) => {
+    if (endpoint === "/api/setup/status") return {};
     calls.push([endpoint, body]);
     if (endpoint === "/api/setup/discover") return { candidates: [] };
     return { ok: true, status: "paired", alias: body.alias, host: body.host, message: "Paired!" };

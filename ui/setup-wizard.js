@@ -356,6 +356,10 @@
       get('setupStep2Title').textContent = state.paired ? 'Connect to your headset' : 'Review and pair';
       get('setupPairHelp').hidden = state.paired;
       get('setupReview').hidden = !state.review || state.paired;
+      if (state.pending) {
+        const { alias, host } = state.pending;
+        get('setupRecoveryText').textContent = `Setup for ${alias} (${host}) didn’t finish. Access may already be approved. Check Devices or review and pair again. Forgetting this attempt keeps keys and access.`;
+      }
       get('setupRecovery').hidden = !state.pending || state.paired || get('setupAlias').value !== state.pending.alias;
       get('setupDiscard').disabled = state.pairing;
       get('setupFallback').hidden = state.paired;
@@ -588,6 +592,7 @@
             return res;
           }
           if (!state.pairing || !dlg.open || runId !== state.pairRunId) return stoppedResult(runId, hostCheck.host, res);
+          if ('interrupted' in res) state.pending = res.interrupted;
           if (res.status === 'approved') {
             get('setupCancelPairBtn').hidden = true;
             setPairStatus('Approved. Saving this headset…');
@@ -665,17 +670,16 @@
       state.pairRunId += 1;
       state.openedReason = reason;
       state.review = null;
-      if (state.refreshPending) {
+      if (state.refreshPending || (reason !== 'first-run' && !opts.host && !opts.isNew)) {
         const opening = state.pairRunId;
         try {
           const status = await api('/api/setup/status');
-          if (opening !== state.pairRunId) return false;
-          state.pending = status.interrupted || null;
+          if (opening === state.pairRunId) state.pending = status.interrupted || null;
         } catch { /* Manual setup remains available if status failed. */ }
+        if (opening !== state.pairRunId) return false;
       }
       if (state.pending) {
         const { alias, host, port, user } = state.pending;
-        get('setupRecoveryText').textContent = `Setup for ${alias} (${host}) didn’t finish. Access may already be approved. Check Devices or review and pair again. Forgetting this attempt keeps keys and access.`;
         if (!opts.host && !opts.isNew && (!opts.alias || opts.alias === alias)) {
           opts = { ...opts, host, alias, port, user, autoDiscover: false };
         }
@@ -753,9 +757,16 @@
     get('setupPairAgainBtn').onclick = () => pair(true);
     get('setupDiscard').onclick = async () => {
       const pending = state.pending;
+      const runId = state.pairRunId;
       try {
-        await api('/api/setup/pair-devkit', { action: 'dismiss', attempt_id: pending.attempt_id });
-        if (pending !== state.pending || state.pairing) return;
+        const result = await api('/api/setup/pair-devkit', { action: 'dismiss', attempt_id: pending.attempt_id });
+        if (pending !== state.pending || state.pairing || runId !== state.pairRunId) return;
+        if (!result.ok || result.interrupted) {
+          state.pending = result.interrupted || pending;
+          setPairStatus('The saved attempt changed. Review it before trying again.', 'warn');
+          updateSteps();
+          return;
+        }
         state.pending = null;
         state.refreshPending = false;
         get('setupHost').value = '';

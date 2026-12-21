@@ -345,7 +345,7 @@ def make_key(path, kind, comment):
 
 
 def config_block(host, port=22, user=FRAME_USER):
-    return [BEGIN, f"Host {FRAME_ALIAS}", f"  HostName {host.replace('%', '%%')}", *([f"  Port {port}"] if port != 22 else []),
+    return [BEGIN, f"Host {FRAME_ALIAS}", f"  HostName {host.replace('%', '%%')}", f"  Port {port}",
             f"  User {user}",
             "  IdentityFile ~/.ssh/id_ed25519_frame", "  IdentityFile ~/.ssh/id_rsa_frame_devkit",
             "  IdentitiesOnly yes", "  ServerAliveInterval 30", "Host *", END]
@@ -354,7 +354,8 @@ def config_block(host, port=22, user=FRAME_USER):
 def write_config(host, port=22, user=FRAME_USER, expected=None):
     make_ssh_dir()
     try:
-        frame_devices.save_block(CONFIG, FRAME_ALIAS, config_block(host, port, user), expected)
+        # The running app watches for Terminal setup by config modification time.
+        frame_devices.save_block(CONFIG, FRAME_ALIAS, config_block(host, port, user), expected, refresh=True)
     except frame_ssh_config.Conflict as exc:
         raise SystemExit(str(exc)) from None
 
@@ -481,7 +482,9 @@ def main(argv):
     user = FRAME_USER if USER_FROM_ENV else (configured_user() or FRAME_USER)
     block = config_block(host, port, user)
     try:
-        before, _, _ = frame_ssh_config.plan(frame_ssh_config.read(CONFIG), FRAME_ALIAS, block)
+        before, _, legacy = frame_ssh_config.plan(frame_ssh_config.read(CONFIG), FRAME_ALIAS, block)
+        if legacy:
+            block = before
     except frame_ssh_config.Conflict as exc:
         raise SystemExit(str(exc)) from None
     say(f"==> ~/.ssh/config for '{FRAME_ALIAS}'")

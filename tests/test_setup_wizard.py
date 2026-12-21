@@ -251,10 +251,10 @@ class SetupKeysAndConfigTests(unittest.TestCase):
             self.assertIn("# >>> steam-frame (frame) >>>", text1)
             self.assertIn("  HostName 192.168.1.40", text1)
             self.assertIn("  User steamos", text1)
-            self.assertNotIn("  Port 22", text1)
+            self.assertIn("  Port 22\n", text1)
             self.assertTrue(text1.endswith("Host work\n  HostName 10.1.2.3\n  User alice\n"))
 
-            # Re-running updates in place with custom port & escapes IPv6 zone
+            # Re-running selects the custom port and escapes the IPv6 zone
             fs.write_managed_config("frame", "fe80::1%eth0", 2222, "deck", config_path=cfg)
             text2 = cfg.read_text(encoding="utf-8")
             self.assertEqual(text2.count("# >>> steam-frame (frame) >>>"), 1)
@@ -263,6 +263,72 @@ class SetupKeysAndConfigTests(unittest.TestCase):
             self.assertIn("  User deck", text2)
             self.assertNotIn("192.168.1.40", text2)
             self.assertTrue(text2.endswith("Host work\n  HostName 10.1.2.3\n  User alice\n"))
+
+    @unittest.skipUnless(shutil.which("ssh"), "requires OpenSSH configuration output")
+    def test_reviewed_route_wins_over_wildcards_for_both_writers(self):
+        wildcard = b"Host frame*\r\n  HostName 192.0.2.10\r\n  User alice\r\n  Port 2022\r\n"
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(fc, "SSH_DIR", Path(directory)), \
+                mock.patch.object(fc, "CONFIG", Path(directory) / "config"):
+            cfg = fc.CONFIG
+            for terminal in (True, False):
+                for port in (2223, 22):
+                    with self.subTest(terminal=terminal, port=port):
+                        cfg.write_bytes(b"")
+                        fc.write_config("192.0.2.40", 2222)
+                        cfg.write_bytes(wildcard + cfg.read_bytes())
+                        for _ in range(2):  # changed and identical re-pairing
+                            if terminal:
+                                fc.write_config("192.0.2.41", port, "steamos")
+                            else:
+                                fs.write_managed_config("frame", "192.0.2.41", port, config_path=cfg)
+                            out = subprocess.check_output(["ssh", "-G", "-T", "-F", str(cfg), "frame"], text=True)
+                            route = dict(line.split(" ", 1) for line in out.splitlines()
+                                         if line.startswith(("hostname ", "port ", "user ")))
+                            self.assertEqual(route, {"hostname": "192.0.2.41", "port": str(port), "user": "steamos"})
+                            self.assertTrue(cfg.read_bytes().endswith(wildcard))
+                            cfg.write_bytes(wildcard + cfg.read_bytes()[:-len(wildcard)])
+                        self.assertTrue(fd.remove_block("frame", cfg))
+                        self.assertEqual(cfg.read_bytes(), wildcard)
+            legacy = "\n".join(fc.config_block("192.0.2.41", 2223)) + "\n"
+            cfg.write_bytes(wildcard + legacy.encode())
+            with self.assertRaises(fs.SetupError):
+                fs.write_managed_config("frame", "192.0.2.41", 2223, config_path=cfg)
+            self.assertEqual(cfg.read_bytes(), wildcard + legacy.encode())
+
+    def test_legacy_default_port_can_only_be_reused_without_conflicts(self):
+        lines = [line for line in fc.config_block("frame.local") if line != "  Port 22"]
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = Path(directory) / "config"
+            legacy = "\n".join(lines) + "\n"
+            cfg.write_text(legacy)
+            target = dict(alias="frame", host="frame.local", port=22, user="steamos")
+            plan = fs._preview(cfg.parent, None, target)
+            self.assertTrue(plan["legacy"])
+            self.assertEqual(plan["after"], lines)
+            self.assertFalse(fs.write_managed_config(**target, config_path=cfg))
+            self.assertIsNone(fd.removal_token("frame", cfg))
+            cfg.write_text(legacy + "Host *\n  Port 2022\n")
+            with self.assertRaises(fs.SetupError):
+                fs._preview(cfg.parent, None, target)
+
+    def test_terminal_reimports_unchanged_alias_after_removal(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"FRAME_CONTROL_SSH_DIR": directory}), \
+                mock.patch.object(fc, "SSH_DIR", Path(directory)), mock.patch.object(fc, "CONFIG", Path(directory) / "config"):
+            fc.write_config("192.0.2.50", 2222)
+            original = fc.CONFIG.read_bytes()
+            reg = fd.Registry(path=Path(directory) / "devices.json", config=fc.CONFIG)
+            link = frame_link.Link(reg, env_alias=None, mux_base=[], control=None,
+                                   apply=lambda *args: None, explain=str)
+            link.watch_config()
+            frame_link.devices_action(link, {"action": "remove", "id": reg.by_alias("frame")["id"], "config": False}, None)
+            link.watch_config()
+            self.assertTrue(link.active_device()["none"])
+            frame_link.devices_action(link, {"action": "setup", "alias": "frame"}, lambda *args: "a terminal")
+            fc.write_config("192.0.2.50", 2222)
+            link.watch_config()
+            self.assertEqual(link.active_device()["alias"], "frame")
+            self.assertEqual(reg.by_alias("frame")["addresses"][0]["host"], "192.0.2.50")
+            self.assertEqual(fc.CONFIG.read_bytes(), original)
 
     def test_cleanup_preserves_other_bytes_and_detects_later_edits(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1173,6 +1239,27 @@ class SetupServerEndpointsTests(unittest.TestCase):
             self.assertFalse(res["ok"])
             self.assertEqual(res["status"], "unreachable")
             self.assertEqual(res["devkit_port"], closed_port)
+
+    def test_refused_retry_returns_current_attempt_and_stale_forget_cannot_clear_it(self):
+        def post(body):
+            code, _, raw = self.request("POST", "/api/setup/pair-devkit", body,
+                                        headers={"X-Frame-UI": "1", "Content-Type": "application/json"})
+            self.assertEqual(code, 200, raw)
+            return json.loads(raw)
+
+        target = dict(alias="frame", host="127.0.0.1", user="steamos", port=2222)
+        self.reg.remember_setup("first", target)
+        StubDevkitHandler.reply = (403, b"denied")
+        review = post(dict(target, action="preview"))["review"]
+        result = post(dict(target, defer_activation=True, review=review))
+        self.assertEqual(result["status"], "refused")
+        saved = self.reg.snapshot()["setup_pending"]
+        self.assertNotEqual(saved["attempt_id"], "first")
+        self.assertEqual(result["interrupted"], saved)
+        self.assertFalse(post(dict(action="dismiss", attempt_id="first"))["ok"])
+        self.assertEqual(self.reg.snapshot()["setup_pending"], saved)
+        self.assertTrue(post(dict(action="dismiss", attempt_id=saved["attempt_id"]))["ok"])
+        self.assertNotIn("setup_pending", fd.Registry(self.reg.path).snapshot())
 
     def test_review_interrupt_restart_reconnect_and_pre_uninstall_cleanup(self):
         headers = {"X-Frame-UI": "1", "Content-Type": "application/json"}

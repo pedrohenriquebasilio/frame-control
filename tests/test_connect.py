@@ -166,7 +166,7 @@ class ConfigBlock(unittest.TestCase):
         self.assertEqual(block[0], fc.BEGIN)
         self.assertEqual(block[-1], fc.END)
         self.assertIn("  User steamos", block)
-        self.assertNotIn("  Port 22", block)
+        self.assertIn("  Port 22", block)
         files = [line for line in block if line.startswith("  IdentityFile")]
         self.assertEqual(files, ["  IdentityFile ~/.ssh/id_ed25519_frame", "  IdentityFile ~/.ssh/id_rsa_frame_devkit"])
         self.assertIn("  IdentitiesOnly yes", block)
