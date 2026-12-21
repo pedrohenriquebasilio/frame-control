@@ -19,7 +19,16 @@ then an optional `--lan` address, then USB-C at `10.86.200.233`. SteamOS 0.5.6
 stopped publishing mDNS names, so use a known IP for `--lan` if `.local` no longer
 resolves. `--alias`, `--lan` and `--usb`
 override those defaults. It reports the successful path without printing its
-address. It neither discovers other devices nor enables Tailscale.
+address. If all SSH routes fail, the doctor checks whether NetworkManager
+reports networking disabled and reads local Tailscale status for a configured
+Tailscale address before suggesting pairing. It never changes network settings.
+
+On the desktop, open **Games → Missing PC games?** to check this computer’s
+Steam libraries, including other drives listed by Steam. Enter the PC name shown
+on the Frame to compare it with this computer’s hostname. Steam may use a
+different display name. The connection shown here carries Frame Control traffic.
+Steam may stream over a different route. Once connected, **Send to Frame** opens
+the file picker area without repeating setup.
 
 When the intended headset is not attached by USB, use **`--no-usb`** to skip
 that fallback. The configured alias and any explicit `--lan` address are still

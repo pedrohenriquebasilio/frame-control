@@ -1,14 +1,19 @@
 """Doctor tests never contact a headset or the user's SSH configuration."""
+import sandbox  # noqa: F401
 import importlib.util
 import io
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch, Mock
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'ui'))
+import frame_network
+
 spec = importlib.util.spec_from_file_location('frame_doctor', ROOT / 'scripts/frame_doctor.py')
 doctor = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(doctor)
@@ -19,10 +24,15 @@ def result(out='', code=0, err=''):
     return subprocess.CompletedProcess([], code, out, err)
 
 
+TAILSCALE_RUNNING = '{"BackendState":"Running"}'
+
+
 class FrameDoctor(unittest.TestCase):
     def main(self, responses, **kwargs):
         config = result('hostname private-tailnet.ts.net\nhostkeyalias pinned-frame\n')
-        with patch.object(doctor.shutil, 'which', return_value='/usr/bin/ssh'), \
+        with patch.object(frame_network, 'tailscale_cli', return_value='tailscale'), \
+                patch.object(frame_network, 'run', return_value=kwargs.get('network', TAILSCALE_RUNNING)), \
+                patch.object(doctor.shutil, 'which', return_value='/usr/bin/ssh'), \
                 patch.object(doctor, 'run', side_effect=[config, *responses]) as run, \
                 patch.object(doctor, 'port_open', return_value=kwargs.get('devkit', False),
                              side_effect=kwargs.get('port_probe')), \
@@ -38,6 +48,17 @@ class FrameDoctor(unittest.TestCase):
         self.assertNotIn('secret-token', text)
         self.assertNotIn('192.0.2.5', text)
         self.assertNotIn('private-tailnet', text)
+
+    def test_network_problem_precedes_pairing_when_devkit_answers(self):
+        for status, expected in [('Stopped', 'Tailscale is off'), ('NeedsLogin', 'sign in'),
+                                 ('NeedsMachineAuth', 'approval'), ('unrecognized', "Can't read")]:
+            with self.subTest(status=status):
+                data = json.dumps({'BackendState': status, 'Self': {'DNSName': 'private.example'}})
+                code, text, _ = self.main([result(code=255)] * 2, network=data, devkit=True)
+                self.assertEqual(code, 2)
+                self.assertIn(expected, text)
+                self.assertNotIn('Pair new host', text)
+                self.assertNotIn('private', text)
 
     def test_no_keys_and_devkit_available_never_registers(self):
         code, text, run = self.main([result(code=255, err='Permission denied')] * 3, devkit=True)

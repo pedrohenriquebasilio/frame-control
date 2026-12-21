@@ -1173,12 +1173,14 @@ class Link:
         bits = [net["name"]]
         if net.get("local_ip"):
             bits.append(f"this computer is {net['local_ip']}")
-        bits.append("Tailscale on" if ts.get("up") else "Tailscale off" if ts.get("installed") else "no Tailscale")
+        bits.append("Tailscale on" if ts.get("up") else "Tailscale off" if ts.get("state") == "Stopped"
+                    else "Tailscale status unknown" if ts.get("installed") else "Tailscale command not found")
         self.stage("network", "done" if net.get("gateway") or ts.get("up") else "failed", " · ".join(bits))
         if not net.get("gateway") and not ts.get("up"):
             with self.cond:
                 self.state["error"] = {"stage": "network", "raw": "",
-                                       "message": "This computer isn't connected to a network."}
+                                       "message": frame_network.NETWORK_DISABLED if net.get("networking_disabled")
+                                       else "No default IPv4 route detected. Checking direct connections."}
             # Keep going anyway: a headset on a direct link or loopback could still answer.
 
         # 2. find the headset
@@ -1291,6 +1293,15 @@ class Link:
         i = next((idx for idx, r in enumerate(results) if r and r["state"] == worst), 0)
         raw = probe_raw(ranked[i][0]["host"], port, results[i] or {"state": worst})
         message = self.explain(raw) or "The Frame isn't answering."
+        # Only diagnose a route when no SSH handshake was possible. A direct
+        # cable or LAN can work without a default route or Tailscale.
+        if worst != "refused":
+            if net.get("networking_disabled"):
+                message = frame_network.NETWORK_DISABLED
+            elif any(a["kind"] == "tailscale" for a, _ in ranked) and not ts.get("up"):
+                message = f'No address answered. {frame_network.tailscale_problem(ts)} You can also try a local address.'
+            elif not net.get("gateway") and not ts.get("up"):
+                message = "No address answered and no default IPv4 route was detected. Check Wi-Fi or Ethernet, then retry."
         self.fail("find", message, raw)
         return False
 
@@ -2081,10 +2092,8 @@ def tailscale_find(link, device_id=None):
     ts = frame_network.tailscale_status()
     device = link.reg.get(device_id) if device_id else link.active_device()
     known = {a["host"].rstrip(".").lower() for a in device.get("addresses") or []}
-    if not ts.get("installed"):
-        return {"up": False, "peers": [], "message": "Tailscale isn't installed on this computer."}
     if not ts.get("up"):
-        return {"up": False, "peers": [], "message": "Tailscale isn't running on this computer. Start it, then look again."}
+        return {"up": False, "peers": [], "message": frame_network.tailscale_problem(ts)}
     peers = []
     raw_peers = ts.get("peers")
     for p in raw_peers if isinstance(raw_peers, (list, tuple)) else ():

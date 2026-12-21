@@ -1004,10 +1004,13 @@
       $("connRetryBtn").textContent = isFailed ? "Retry now" : "Reconnect";
       $("connRetryBtn").title = isFailed ? "" : "Try the addresses again, in order";
       $("connSetup").hidden = connected;
+      if ($("connSend")) $("connSend").hidden = !connected;
       const n = s.network || {}, ts = n.tailscale || {};
       const facts = [["Network", n.ssid || n.name || "—"],
         ["This computer", n.local_ip || "—"], ["Router", n.gateway || "No default route"],
-        ["Tailscale", ts.up ? `On${ts.ip ? " · " + ts.ip : ""}` : ts.installed ? "Installed, not running" : "Not installed"]];
+        ["Tailscale", ts.up ? `On${ts.ip ? " · " + ts.ip : ""}` : ts.state === "Stopped" ? "Off"
+          : ts.state === "NeedsLogin" ? "Sign in required" : ts.state === "NeedsMachineAuth" ? "Approval required"
+          : ts.state === "Starting" ? "Starting" : ts.installed === false ? "Command not found" : "Status unknown"]];
       $("connNet").innerHTML = facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
       $("connStages").innerHTML = (s.stages || []).map(st => `<li class="${st.state}"><span class="ic">${STAGE_ICON[st.state] || ""}</span>
         <span class="lb">${esc(st.id === "login" && s.device && s.device.user ? "Logging in as " + s.device.user : st.label)}</span>
@@ -1033,6 +1036,7 @@
       win.connName = s.device ? s.device.name : null;
       if (link.device !== null && devId !== link.device) {
         closeTrust();
+        if ($("pcLibrary")) $("pcLibrary").open = false;
         log(`Now using ${s.device.name}`, "ok");
         invalidateStatus();
         if ($("desktopBatteryAlert")) $("desktopBatteryAlert").checked = false;
@@ -1078,6 +1082,11 @@
       }
       // After the other headset's status is cleared: the dialog's offer reads it.
       renderPill(); renderConnDlg();
+      if ($("pcRoute")) {
+        $("pcRoute").textContent = s.phase === "connected" ? `${s.device.name} via ${routeLabel(s)} · ${viaText(s.via)}`
+          : s.phase === "failed" ? s.error?.message || "Offline" : "Checking the connection…";
+        $("pcSend").hidden = s.phase !== "connected";
+      }
       win.frameSetupWizard?.connectionChanged(s);
       if (changed) {
         if (s.phase === "connected") {
@@ -1514,6 +1523,7 @@
         };
       }
       if ($("offDetails")) $("offDetails").onclick = () => $("conn")?.click();
+      if ($("connSend")) $("connSend").onclick = () => $("connDlg")?.close();
       if ($("connClose")) $("connClose").onclick = () => $("connDlg")?.close();
       if ($("connDevices")) $("connDevices").onclick = () => { $("connDlg")?.close(); if (loc) loc.hash = "devices"; };
       if ($("connRetryBtn")) $("connRetryBtn").onclick = retryNow;

@@ -323,6 +323,24 @@
   <div class="workspace-heading"><div><span class="eyebrow">Play on your Frame</span><h1>Games</h1><p>Your Steam library and games you add yourself.</p></div><button class="action add-install" data-open-install>＋ Add / Install</button></div>
   <div class="library-controls"><div class="library-nav"><div class="scope-tabs" id="libraryScope" aria-label="Game library"><button data-scope="installed" aria-pressed="true">Installed</button><button data-scope="owned" aria-pressed="false">Owned</button><button data-scope="store" aria-pressed="false">Store</button></div><form class="library-store-search" id="libraryStoreSearch"><input type="search" id="libraryStoreQ" aria-label="Search the Steam store from your library" placeholder="Find a game on Steam…" maxlength="100"><button class="action" type="submit">Search Steam</button></form></div>
     <div class="scope-tabs" id="librarySources" aria-label="Installed content source"><button data-library-source="all" aria-pressed="true">All</button><button data-library-source="steam" aria-pressed="false">Steam</button><button data-library-source="sideloaded" aria-pressed="false">Sideloaded</button></div></div>
+  <details id="pcLibrary" hidden style="overflow-wrap:anywhere">
+    <summary>Missing PC games? Check this computer’s Steam libraries</summary>
+    <div class="panel">
+      <div class="shelf-head"><h2 id="pcName" style="white-space:normal">This computer</h2><span class="spacer"></span>
+        <button class="small" id="pcRefresh">Check again</button></div>
+      <p class="sub">Installed shows games on the Frame. To check the streaming source, enter the PC name shown for the game in Steam on your headset.</p>
+      <div class="row"><label for="pcSelected">Selected PC</label>
+        <input id="pcSelected" style="max-width:260px" type="text" placeholder="Name shown in Steam" maxlength="255" autocomplete="off">
+        <span id="pcMatch" role="status" class="sub"></span></div>
+      <h3>Steam libraries on this computer</h3>
+      <div id="pcDrives" role="status"></div>
+      <h3>Frame Control connection</h3>
+      <div id="pcRoute" role="status">Checking the connection…</div>
+      <p class="sub">This SSH route carries files and controls. Steam can stream over a different route.</p>
+      <div class="row"><button class="small" id="pcConnection">Connection details</button>
+        <a href="#transfer" id="pcSend" hidden>Send to Frame →</a></div>
+    </div>
+  </details>
   <section class="panel now-running" id="nowRunning" aria-labelledby="nowRunningTitle" hidden>
     <div class="shelf-head"><h2 id="nowRunningTitle">Running now</h2><span class="spacer"></span><button class="small" id="runningCheck">Check again</button></div>
     <div class="list" id="runningList"></div>
@@ -1287,6 +1305,7 @@
   <h2 id="connTitle">Connection</h2>
   <div class="conn-now"><span class="dot" id="connDot"></span><div class="grow"><b id="connState"></b>
     <div class="sub" id="connWhy"></div></div></div>
+  <a href="#transfer" id="connSend" hidden>Send to Frame →</a>
   <div class="conn-offer" id="connOffer" hidden></div>
   <h3>Addresses <span class="h3-note">Frame Control tries them all at once; the first in the list wins a tie</span></h3>
   <div class="list" id="connAddrs"></div>
@@ -1346,6 +1365,7 @@
 <div class="toast" id="toast" popover="manual"></div>
 
 <script src="/connection-ui.js"></script>
+<script defer src="/pc-library.js"></script>
 <script src="/capture-ui.js"></script>
 <script src="/store-ui.js"></script>
 <script src="/input-pad.js"></script>
@@ -1747,6 +1767,7 @@ function applyHostWording(h) {
     link.href = "/wireless-doctor?key=" + encodeURIComponent(UI_KEY);
   }
   window.frameControlCenter?.host(h);
+  $("pcLibrary").hidden = !!h.mobile;
   $("desktopBatteryComfort").hidden = !!h.mobile || !window.frameApp?.notify;
   // The iPhone app: the server runs on the Frame, and saving goes to the phone's Photos.
   document.body.classList.toggle("mobile", !!h.mobile);

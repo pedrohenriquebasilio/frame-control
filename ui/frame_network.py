@@ -163,6 +163,7 @@ def tailscale_cli():
 def parse_tailscale(text):
     """`tailscale status --json` -> {"up", "ip", "name", "tailnet", "peers": [...]}.
 
+    Known non-running backend states are exposed as "state".
     Each peer: {"name", "dns" (MagicDNS name, no trailing dot), "ips", "os", "online"}.
     """
     try:
@@ -179,6 +180,9 @@ def parse_tailscale(text):
            "ip": next((ip for ip in me_ips if isinstance(ip, str) and "." in ip), None),
            "name": me_dns.rstrip(".") or None,
            "tailnet": tailnet, "peers": []}
+    state = data.get("BackendState")
+    if state in ("Stopped", "NeedsLogin", "NeedsMachineAuth", "Starting"):
+        out["state"] = state
     peers = data.get("Peer") if isinstance(data.get("Peer"), dict) else {}
     for p in peers.values():
         if not isinstance(p, dict):
@@ -191,6 +195,20 @@ def parse_tailscale(text):
                              "ips": [ip for ip in raw_ips if isinstance(ip, str)],
                              "os": os_name, "online": bool(p.get("Online"))})
     return out
+
+
+def tailscale_problem(ts):
+    """A missing CLI or unreadable daemon is not evidence the user switched it off."""
+    if ts.get("up"):
+        return None
+    if not ts.get("installed"):
+        return "Frame Control couldn't find the Tailscale command on this computer."
+    return {
+        "Stopped": "Tailscale is off on this computer. Connect it and retry.",
+        "NeedsLogin": "Tailscale needs you to sign in on this computer.",
+        "NeedsMachineAuth": "This computer needs approval in Tailscale.",
+        "Starting": "Tailscale is starting on this computer. Retry in a moment.",
+    }.get(ts.get("state"), "Can't read Tailscale status. Check the app on this computer.")
 
 
 def tailscale_status():
@@ -372,13 +390,22 @@ def fingerprint():
     return gw, iface, mac
 
 
+NETWORK_DISABLED = "NetworkManager reports networking is disabled. Check this computer's network settings and retry."
+
+
+def networking_disabled():
+    return frame_host.LINUX and run(["nmcli", "networking"]).strip() == "disabled"
+
+
 def current_network(fp=None, with_tailscale=True):
     """Everything the connection status shows about this computer's network."""
     gw, iface, mac = fp or fingerprint()
     ssid, is_wifi = wifi(iface) if gw else (None, None)
     net = {"id": network_id(gw, mac), "gateway": gw, "gateway_mac": mac, "interface": iface,
            "ssid": ssid, "wifi": is_wifi, "local_ip": local_ip(gw) if gw else None, "checked": time.time()}
+    if not gw and networking_disabled():
+        net["networking_disabled"] = True
     if with_tailscale:
         ts = tailscale_status()
-        net["tailscale"] = {k: ts.get(k) for k in ("up", "installed", "ip", "name", "tailnet")}
+        net["tailscale"] = {k: ts.get(k) for k in ("up", "installed", "ip", "name", "tailnet", "state")}
     return net

@@ -6,6 +6,7 @@ import sandbox  # noqa: F401  (first: keeps tests off real data and services)
 import json
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -188,6 +189,23 @@ class Parsers(unittest.TestCase):
         self.assertFalse(fn.parse_tailscale(json.dumps({"BackendState": "Stopped", "Self": {}}))["up"])
         self.assertEqual(fn.parse_tailscale("not json"), {"up": False, "peers": []})
         self.assertEqual(fn.parse_tailscale("[]"), {"up": False, "peers": []})
+
+    def test_disabled_network_and_stopped_tailscale_are_read_only(self):
+        def run(argv, **kwargs):
+            if argv == ["nmcli", "networking"]:
+                return "disabled\n"
+            self.assertEqual(argv, ["tailscale", "status", "--json"])
+            return '{"BackendState":"Stopped","Peer":{"key":{"HostName":"private"}}}'
+
+        with patch.object(fn.frame_host, "LINUX", True), patch.object(fn, "run", side_effect=run), \
+                patch.object(fn, "tailscale_cli", return_value="tailscale"):
+            net = fn.current_network((None, None, None))
+        self.assertTrue(net["networking_disabled"])
+        self.assertEqual(net["tailscale"]["state"], "Stopped")
+        self.assertNotIn("private", json.dumps(net))
+        with patch.object(fn, "run", return_value=""), patch.object(fn, "tailscale_cli", return_value="tailscale"):
+            self.assertFalse(fn.networking_disabled())
+            self.assertIn("Can't read", fn.tailscale_problem(fn.tailscale_status()))
 
     def test_address_kinds(self):
         cases = {"frame.local": "mdns", "frame.local.": "mdns", "frame.tail1234.ts.net": "tailscale",

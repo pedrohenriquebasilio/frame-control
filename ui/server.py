@@ -88,6 +88,7 @@ import frame_vr  # noqa: E402
 import frame_utilities  # noqa: E402
 import frame_wireless_doctor  # noqa: E402
 import frame_wired_doctor  # noqa: E402
+import frame_pc_library  # noqa: E402
 import frame_compat_db  # noqa: E402
 import frame_extensions  # noqa: E402
 import frame_decky  # noqa: E402
@@ -2098,7 +2099,9 @@ def _webinstall_frame_status():
             "message": raw_msg or f"{name} didn't accept this computer's SSH key. Run Set Up Connection to pair again.",
             "action": "setup",
         }
-    if (dev.get("id") == "none" or cat == "frame_not_set_up"
+    # DNS failure on a saved address (e.g. MagicDNS while offline) doesn't
+    # mean the user needs to run setup again.
+    if (dev.get("id") == "none" or (cat == "frame_not_set_up" and not snap.get("probes"))
             or "no headset is set up" in raw_msg.lower()
             or "has no addresses" in raw_msg.lower()):
         return {
@@ -3202,7 +3205,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_bytes((HERE / 'setup-wizard.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/community-card.js":
                 self.send_bytes((HERE / 'community-card.js').read_bytes(), 'text/javascript; charset=utf-8')
-            elif path in ("/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/voice-worker.js", "/phone-ui.js", "/travel-ui.js", "/phone-calls.js"):
+            elif path in ("/pc-library.js", "/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/voice-worker.js", "/phone-ui.js", "/travel-ui.js", "/phone-calls.js"):
                 self.send_bytes((HERE / path[1:]).read_bytes(), 'text/javascript; charset=utf-8')
             elif path in VOICE_VENDOR:
                 name, ctype = VOICE_VENDOR[path]
@@ -3234,6 +3237,10 @@ class Handler(BaseHTTPRequestHandler):
                 args = parse_qs(url.query)
                 self.send_json(frame_wireless_doctor.diagnose(
                     (args.get("device") or [None])[0], local=LOCAL))
+            elif path == "/api/host/steam-libraries":
+                if LOCAL:
+                    raise Failure("Check Steam libraries on your computer", 400)
+                self.send_json(frame_pc_library.diagnose())
             elif path == "/api/host/wired":
                 args = parse_qs(url.query)
                 try:

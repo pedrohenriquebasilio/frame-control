@@ -179,8 +179,22 @@ def failure(text):
     if 'Host key verification failed' in text:
         return 'SSH identity is untrusted; verify it through Set Up Connection or Devices > Check its key.'
     if 'Permission denied' in text:
-        return "SSH key rejected; use Set Up Connection, then Developer > Pair new host in the headset."
+        return "SSH key rejected. Check the selected headset and SSH user."
     return 'No SSH response; wake the headset, check the network/cable and enable Developer Mode.'
+
+
+def local_route_problem(host):
+    # Only the desktop has the checkout. The remote --probe stays standalone.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'ui'))
+    try:
+        import frame_network
+    finally:
+        sys.path.pop(0)
+    if frame_network.networking_disabled():
+        return frame_network.NETWORK_DISABLED
+    if frame_network.is_tailscale(host):
+        return frame_network.tailscale_problem(frame_network.tailscale_status())
+    return None
 
 
 def port_open(host, port):
@@ -376,7 +390,10 @@ def main(argv=None):
     # No /register call: an open devkit port cannot prove pairing mode is enabled.
     hosts = (settings.get('hostname', args.alias), args.lan, args.usb)
     # A missing host resolves to loopback, which says nothing about the Frame.
-    if any(port_open(host, 32000) for host in hosts if host):
+    problem = local_route_problem(hosts[0])
+    if problem:
+        print('WARN Network: ' + problem + ' Check the route before pairing again.')
+    elif any(port_open(host, 32000) for host in hosts if host):
         print('WARN Pairing: Devkit port responds. Use Set Up Connection and Developer > Pair new host; no pairing request was sent.')
     else:
         print('UNKNOWN Pairing: Devkit port did not respond. Needs your hands: wake headset, enable Developer Mode and check its address.')
