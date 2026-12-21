@@ -276,7 +276,7 @@ def status(serial=None, with_apps=True):
 
 # ---- Checking what was copied ---------------------------------------------------
 
-def inspect(package_name, base, splits=(), info=None):
+def inspect(package_name, base, splits=(), info=None, *, connected=False):
     """Refuse what can't run on the Frame (32-bit only, Android newer than Lepton's, splits
     that can't be merged), before anything is copied to it; warn about what may not run.
     A caller that already read the base manifest may pass info to avoid reading it twice."""
@@ -299,7 +299,7 @@ def inspect(package_name, base, splits=(), info=None):
         raise QuestError(f"{label} is a 32-bit-only build ({', '.join(abis)}). The Frame runs 64-bit ARM "
                          "(arm64-v8a) apps only; older Quest games are often 32-bit. Ask the developer "
                          "whether a 64-bit build exists.")
-    android.check_installable(dict(info, abis=abis), has_splits=bool(splits))  # Android version, features & libraries
+    android.check_installable(dict(info, abis=abis), has_splits=bool(splits), connected=connected)
     if splits:
         android.split_entries(base, splits)  # a split APK Frame Control can't merge fails now
     warnings = [ENTITLEMENT] if platform_sdk else []
@@ -569,7 +569,7 @@ def _import(serial, app, data, work, report, allow_downgrade=False):
     base = next((p for p in local if p.name == 'base.apk'), local[0])
     splits = [p for p in local if p != base]
     report('Checking it can run on the Frame', 27)
-    checked = inspect(pkg, str(base), [str(p) for p in splits])
+    checked = inspect(pkg, str(base), [str(p) for p in splits], connected=True)
     warnings = list(checked['warnings'])
     label = checked['label']
     # A merge stores what splits compressed: count it uncompressed, now the files are here.

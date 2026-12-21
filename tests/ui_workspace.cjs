@@ -967,3 +967,41 @@ test('R4 & R5: readShots and loadOwned restore dirty flags on matching-generatio
   await pOwned;
   assert.equal(o.connUI.tabDirty.owned, false, 'stale loadOwned failure must not dirty new headset');
 });
+
+test('Android launch checks keep the install separate, retry and clear on replacement or device switch', async () => {
+  const f = workspaceFixture();
+  const app = { package: 'org.example.player', label: 'Player', shortcut: 42, version_code: 7 };
+  const runtime = { name: 'Lepton 11', state: 'ready', api: 30, build: 'TEST' };
+  let probe = { install: 'Version 7 confirmed', launch: 'Not confirmed', detail: 'No foreground activity' };
+  const store = mountStore(f, {
+    act: (_, fn) => fn(),
+    api: async (path, body) => {
+      assert.equal(path, '/api/android');
+      if (!body) return { apps: [app], runtimes: [runtime, { name: 'Lepton 14', state: 'missing', appid: 5181730 }] };
+      assert.deepEqual(body, { action: 'probe', package: app.package });
+      return { probe };
+    },
+  });
+  await store.loadAndroid();
+  assert.match(f.el('androidRuntimes').textContent, /Lepton 11 .*API 30 .*TEST.*Lepton 14 .*Download missing/);
+  store.openInstalledApp(app.package);
+  const details = () => f.el('installedDetailBody').innerHTML;
+  const button = { dataset: { and: 'probe', pkg: app.package } };
+  const check = () => f.listeners['body-click']({ target: { closest: s => s === '[data-and]' ? button : null } });
+  assert.match(details(), /First launch.*Not verified/);
+  await check();
+  assert.match(details(), /Android install.*Version 7 confirmed/);
+  assert.match(details(), /No foreground activity/);
+  probe = { install: 'Version 7 confirmed', launch: 'Opened from Steam' };
+  await check();
+  assert.match(details(), /Opened from Steam/);
+  assert.doesNotMatch(details(), /No foreground activity/);
+  app.version_code = 8;
+  await store.loadAndroid();
+  assert.doesNotMatch(details(), /Opened from Steam/);
+  store.clearOnSwitch();
+  app.version_code = 7;
+  await store.loadAndroid();
+  store.openInstalledApp(app.package);
+  assert.match(details(), /First launch.*Not verified/);
+});

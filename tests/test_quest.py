@@ -731,7 +731,8 @@ class Import(unittest.TestCase):
             quest.import_game('org.example.old')
         fake.add(PKG, [apk_bytes(files=OPENXR)], obb={f'main.1.{PKG}.obb': b'big'})
         real_info = android.apk_info
-        with patch.object(android, 'apk_info', side_effect=lambda p: dict(real_info(p), min_sdk=31)):
+        with patch.object(android, 'runtimes', return_value=[]), \
+                patch.object(android, 'apk_info', side_effect=lambda p: dict(real_info(p), min_sdk=31)):
             with self.assertRaisesRegex(android.FrameError, 'API 31'):
                 quest.import_game(PKG)
         self.assertEqual(self.order, [])

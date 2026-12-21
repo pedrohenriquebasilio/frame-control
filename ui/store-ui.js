@@ -919,7 +919,7 @@
         if (job?.percent != null) $("detailProgress").value = job.percent; else $("detailProgress").removeAttribute("value");
       }
       if ($("detailInstallNote")) {
-        $("detailInstallNote").textContent = job?.result?.game_data ? (job.dataError || "Installed. It also needs its game data: open it once on the Frame, then choose Add game data.") : job?.result ? "✓ Installed. Find it in your Steam library." : job?.error || (job && !job.done ? "Installing. You can close this and keep browsing." : o.verdict?.tone === "works" ? "Adds to your Steam library." : "Compatibility can vary. Adds to your Steam library.");
+        $("detailInstallNote").textContent = job?.result?.game_data ? (job.dataError || "Installed. It also needs its game data: open it once on the Frame, then choose Add game data.") : job?.result ? "Steam shortcut added. Test on Frame in Installed apps verifies first launch." : job?.error || (job && !job.done ? "Installing. You can close this and keep browsing." : o.verdict?.tone === "works" ? "Adds to your Steam library." : "Compatibility can vary. Adds to your Steam library.");
       }
       $("detailOffers")?.querySelectorAll("input").forEach(input => input.disabled = !!job && !job.done);
     }
@@ -1002,7 +1002,35 @@
     }
 
     // ---- Installed Android apps & imported references library ----
-    let androidApps = [];
+    let androidApps = [], runtimes = [];
+    const launchChecks = new Map();
+
+    function runtimeLabel(tool) {
+      if (!tool) return "Runtime not checked";
+      if (tool.state === "ready") return `${tool.name} · API ${tool.api}${tool.build ? " · " + tool.build : ""}`;
+      return `${tool.name} · ${tool.state === "missing" ? "Download missing" : "Unavailable"} (Steam app ${tool.appid})`;
+    }
+
+    function checkKey(a) {
+      return [a.package, a.installed, a.version_code, a.shortcut].join("/");
+    }
+
+    async function testLaunch(a) {
+      const gen = shared.devGen, key = checkKey(a);
+      launchChecks.set(key, { install: "Checking Android…", launch: "Waiting for Steam…" });
+      if (installedPackage === a.package && $("installedDetail")?.open) openInstalledApp(a.package);
+      await act(`Test ${a.label || a.package}`, async () => {
+        try {
+          const reply = await api("/api/android", { action: "probe", package: a.package });
+          if (gen === shared.devGen) launchChecks.set(key, reply.probe);
+          return reply;
+        } catch (e) {
+          if (gen === shared.devGen) launchChecks.set(key, { detail: e.message });
+          throw e;
+        }
+      });
+      if (gen === shared.devGen) loadReports();
+    }
     let importedApps = [];
     let importedMeta = { target: null, steam_account: null, steam_account_state: null, steam_running: null };
     let androidSeq = 0, importedSeq = 0, installedPackage = null, installedImportedId = null;
@@ -1028,7 +1056,7 @@
       const o = { name, artwork: a.store_art || {} };
       const pending = androidPending.has(a.package);
       return `<article class="lib-card${a.running ? " running" : ""}" data-pkg="${pkg}">
-        ${storeIcon(o, esc)}<button class="lib-name" data-app-details="${pkg}"><strong>${esc(name)}</strong><small>${a.running ? "Running" : "Ready to open"}${a.vr && !a.flatscreen ? " · VR" : " · Flat-screen"}</small></button>
+        ${storeIcon(o, esc)}<button class="lib-name" data-app-details="${pkg}"><strong>${esc(name)}</strong><small>${a.running ? "Lepton running" : "Added to Steam"}${a.vr && !a.flatscreen ? " · VR" : " · Flat-screen"}</small></button>
         <button class="${a.running ? "stop" : "play"}" data-and="${a.running ? "stop" : "launch"}" data-pkg="${pkg}" data-name="${esc(name)}" ${pending ? 'disabled aria-busy="true"' : ""}>${pending ? "Wait…" : a.running ? "Stop" : "Open"}</button>
         <button class="lib-overflow" data-app-details="${pkg}" aria-label="More for ${esc(name)}">⋯</button></article>`;
     }
@@ -1070,15 +1098,26 @@
     function openInstalledApp(pkg) {
       const a = androidApps.find(app => app.package === pkg);
       if (!a) return;
+      const runtime = runtimes.find(t => t.api === (a.lepton_api ?? 30));
+      const check = launchChecks.get(checkKey(a));
       installedPackage = pkg;
       installedImportedId = null;
       const name = a.label || a.package, data = `data-pkg="${esc(pkg)}" data-name="${esc(name)}"`, pending = androidPending.has(pkg);
       if ($("installedDetailBody")) {
-        $("installedDetailBody").innerHTML = `<span class="eyebrow">Installed on this Frame</span><h2 id="installedTitle">${esc(name)}</h2><p>${a.running ? "Running" : "Ready to open"}${a.vr && !a.flatscreen ? " · VR" : " · Flat-screen"}</p>
+        $("installedDetailBody").innerHTML = `<span class="eyebrow">Installed on this Frame</span><h2 id="installedTitle">${esc(name)}</h2><p>${a.running ? "Lepton running" : "Added to Steam"}${a.vr && !a.flatscreen ? " · VR" : " · Flat-screen"}</p>
           <div class="row"><button class="${a.running ? "stop" : "play"}" data-and="${a.running ? "stop" : "launch"}" ${data} ${pending ? 'disabled aria-busy="true"' : ""}>${pending ? "Wait…" : a.running ? "Stop" : "Open"}</button><a href="#display" class="workspace-link" data-installed-display>Display settings</a></div>
           ${(a.vr_issues || []).length ? `<p class="hint">${esc(a.vr_issues.join(" "))}</p>` : ""}
+          <h3>Launch check</h3><dl class="facts" aria-live="polite">
+            <dt>Runtime</dt><dd>${esc(runtimeLabel(runtime))}</dd>
+            <dt>Steam shortcut</dt><dd>${a.shortcut ? "#" + esc(a.shortcut) : "Missing · reinstall this APK"}</dd>
+            <dt>Android install</dt><dd>${esc(check?.install || "Not verified")}</dd>
+            <dt>First launch</dt><dd>${esc(check?.launch || "Not verified")}</dd>
+          </dl>
+          ${check?.detail ? `<p class="hint">${esc(check.detail)}</p>` : ""}
+          <button class="small" style="margin-top:12px" data-and="probe" ${data} ${pending || a.running ? "disabled" : ""}>Test on Frame</button>
+          <p class="hint">${a.running ? "Stop the app before testing a fresh launch." : "Opens the Steam shortcut and checks the app in Android for 20 seconds."}</p>
           <h3>App information</h3><dl class="facts"><dt>Package</dt><dd>${esc(pkg)}</dd><dt>Version</dt><dd>${esc(a.version || "Unknown")}</dd><dt>Source</dt><dd>${esc(a.source || "Sideloaded APK")}</dd></dl>
-          <h3>Compatibility &amp; maintenance</h3><div class="detail-actions"><button data-and="artwork" ${data}>Custom artwork…${(a.custom_artwork || []).length ? ` (${a.custom_artwork.length})` : ""}</button><button data-and="probe" ${data}>Test on Frame</button><button data-and="rate" ${data} data-ver="${esc(a.version)}" data-src="${esc(a.source || "")}">Report how it worked</button>${a.art_missing ? `<button data-and="refresh-art" ${data}>Add artwork</button>` : ""}<button class="danger" data-and="remove" ${data}>Remove app &amp; data…</button></div>`;
+          <h3>Compatibility &amp; maintenance</h3><div class="detail-actions"><button data-and="artwork" ${data}>Custom artwork…${(a.custom_artwork || []).length ? ` (${a.custom_artwork.length})` : ""}</button><button data-and="rate" ${data} data-ver="${esc(a.version)}" data-src="${esc(a.source || "")}">Report how it worked</button>${a.art_missing ? `<button data-and="refresh-art" ${data}>Add artwork</button>` : ""}<button class="danger" data-and="remove" ${data}>Remove app &amp; data…</button></div>`;
       }
       if ($("installedDetail") && !$("installedDetail").open) $("installedDetail").showModal();
     }
@@ -1430,6 +1469,8 @@
           const result = await api("/api/android");
           if (seq !== androidSeq || gen !== shared.devGen) return;
           androidApps = Array.isArray(result.apps) ? result.apps : [];
+          runtimes = Array.isArray(result.runtimes) ? result.runtimes : [];
+          if ($("androidRuntimes")) $("androidRuntimes").textContent = runtimes.map(runtimeLabel).join("  •  ") || "Could not check Lepton. Retry when connected.";
           androidLoaded = true;
           if (impSeq === importedSeq) {
             if (Array.isArray(result.imported)) importedApps = result.imported;
@@ -1472,11 +1513,10 @@
     }
 
     async function offerTest(m) {
-      if (!m.package || !confirmFn(`${m.label || m.package} is installed. Test it now?\n\nIt opens in the headset for about 20 seconds `
-        + "and records whether it stays up.")) return;
+      if (!m.package || !confirmFn(`${m.label || m.package} was added to Steam. Test it now?\n\nFrame Control opens the Steam shortcut `
+        + "and checks the app in Android after 20 seconds. The app stays open.")) return;
       toast(`Testing ${m.label || m.package}: launching it and watching for 20 s…`);
-      await act(`Test ${m.label || m.package}`, () => api("/api/android", { action: "probe", package: m.package }));
-      loadReports();
+      await testLaunch(m);
     }
 
     // ---- Import from Quest ----
@@ -1593,6 +1633,8 @@
       gm.start = 0; gm.total = null; gm.hasMore = false; gm.storeDraft = ""; gm.owned = null; gm.byId = new Map();
       gm.results = []; gm.store = []; gm.storeQ = null; gm.shown = 0; gm.shownBySource = { owned: 0, store: 0 }; gm.seq++;
       androidApps = []; importedApps = []; importedMeta = { target: null, steam_account: null, steam_account_state: null, steam_running: null };
+      runtimes = []; launchChecks.clear();
+      if ($("androidRuntimes")) $("androidRuntimes").textContent = "";
       androidLoaded = false; latestTitleIds.clear();
       androidSeq++; importedSeq++; androidInFlight = null; importedInFlight = null;
       androidPending.clear(); importedPending.clear();
@@ -1821,6 +1863,7 @@
       if ($("libFilters")) $("libFilters").onclick = e => { const b = e.target.closest("[data-lib]"); if (b) { libState.filter = b.dataset.lib; if ($("libFilterMenu")) $("libFilterMenu").open = false; renderLibrary(); } };
       if ($("libQ")) $("libQ").oninput = e => { libState.q = e.target.value; renderLibrary(); };
       if ($("andApps")) $("andApps").addEventListener("click", e => { if (e.target.closest("[data-store-go]")) showAndroidTab("browse"); });
+      if ($("runtimeRetry")) $("runtimeRetry").onclick = loadAndroid;
       if ($("androidRetry")) $("androidRetry").onclick = loadAndroid;
       if ($("existingImportClose")) $("existingImportClose").onclick = closeExistingImport;
       if ($("existingImportCancel")) $("existingImportCancel").onclick = closeExistingImport;
@@ -1967,10 +2010,11 @@
               await act(`Remove ${b.dataset.name}`, () => api("/api/android", { action, package: pkg }), b);
             } else if (action === "refresh-art") {
               await runJob(`Add Steam artwork for ${b.dataset.name}`, "art-" + pkg, () => api("/api/android", { action, package: pkg }));
+            } else if (action === "probe") {
+              const app = androidApps.find(a => a.package === pkg);
+              if (app) await testLaunch(app);
             } else {
-              if (action === "probe") toast(`Testing ${pkg}: launching it and watching for 20 s…`);
               await act(`${action[0].toUpperCase() + action.slice(1)} ${pkg}`, () => api("/api/android", { action, package: pkg }), primaryAction ? null : b);
-              if (action === "probe") loadReports();
             }
             await loadAndroid();
           } finally {
@@ -2081,7 +2125,7 @@
           const bar = $("metaProgress");
           if (b.dataset.metaTest) {
             const pkg = b.dataset.metaTest, key = "meta:" + (metaLib.apps.find(a => a.package === pkg) || {}).id;
-            if (!confirmFn("Test it now?\n\nIt opens in the headset for about 30 seconds and records whether it stays up.")) return;
+            if (!confirmFn("Test it now?\n\nIt opens in the headset for about 30 seconds and checks the app in Android after 20 seconds. The app stays open.")) return;
             b.disabled = true;
             const r = await runJob(`Test ${pkg}`, key, () => api("/api/meta", { action: "test", package: pkg }));
             if (r && r.message) metaLib.results.set(pkg, r.message);

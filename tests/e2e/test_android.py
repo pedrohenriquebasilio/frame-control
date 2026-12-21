@@ -42,6 +42,7 @@ class AndroidApps(harness.FrameTestCase):
         ctr = f"lepton-steamlaunch-{meta['instance']}"
         running = wait_for(lambda: state()['lepton'].get(ctr), 20, 'the Lepton instance')
         self.assertTrue(running['flatscreen'])
+        self.assertTrue(running['apk'].startswith(f"{HOME}/.local/share/Steam/steamapps/compatdata/{meta['instance']}/frame-apk."))
         self.assertGreaterEqual(running['port'], 5556)
         call = next(c for c in harness.calls('lepton') if 'env' in c)
         self.assertEqual(call['env']['SteamAppId'], str(meta['instance']))
@@ -65,11 +66,14 @@ class AndroidApps(harness.FrameTestCase):
     def test_launch_without_lepton_installed_fails_on_the_frame(self):
         meta = upload(self.build_apk(), 'apk')[1]['app']
         harness.ctl('runtime', 'lepton', 'missing')
-        ok('POST', '/api/android', {'action': 'launch', 'package': PKG})
-        run = wait_for(lambda: next((r for r in state()['launches'] if r.get('appid') == meta['shortcut']
-                                     and r.get('exit') is not None), None), 20, 'launch.sh to exit')
-        self.assertEqual(run['exit'], 1)   # launch.sh: "Lepton isn't installed (Steam app 3056000)"
+        status, out, _ = harness.api('POST', '/api/android', {'action': 'launch', 'package': PKG})
+        self.assertGreaterEqual(status, 400)
+        self.assertIn('Lepton 11 download missing', str(out))
         self.assertEqual(state()['lepton'], {})
+        harness.ctl('runtime', 'lepton', 'installed')
+        ok('POST', '/api/android', {'action': 'launch', 'package': PKG})
+        wait_for(lambda: state()['lepton'].get(f"lepton-steamlaunch-{meta['instance']}"), 20, 'retry')
+        ok('POST', '/api/android', {'action': 'stop', 'package': PKG})
 
 
 if __name__ == '__main__':

@@ -31,6 +31,7 @@ class EntryPoints(unittest.TestCase):
                      'vr':False, 'repairable':False, 'launchable':True, 'min_sdk':24, 'abis':[], 'icon_png':None}
         self.stack.enter_context(patch.object(android, 'apk_info', return_value=self.info))
         self.stack.enter_context(patch.object(android, 'read_meta', return_value=None))
+        self.stack.enter_context(patch.object(android, 'runtimes', return_value=[{'api': 30, 'state': 'ready'}]))
         self.stack.enter_context(patch.object(android, '_copy'))
         self.stack.enter_context(patch.object(android, 'ssh', return_value='/home/steamos'))
         self.stack.enter_context(patch.object(artwork, 'prepare', return_value=({}, [])))

@@ -331,5 +331,8 @@ def recent_reports(limit=200):
 
 def probe_and_report(pkg):
     r = frame_android.probe(pkg)
-    add_report(pkg, r.get('version'), result=r['result'], notes=r.get('detail', ''), via='probe')
+    # Inconclusive checks are not crashes. The existing report format assumes
+    # the default runtime and must not count Lepton 14 as a Lepton 11 success.
+    if r['result'] == 'runs' and r.get('lepton_api') == frame_android.LEPTON_API:
+        add_report(pkg, r.get('version'), result=r['result'], notes=r.get('detail', ''), via='probe')
     return r

@@ -339,6 +339,7 @@
         <div class="lib-tools"><input id="libQ" type="search" aria-label="Filter your apps" placeholder="Filter your apps">
           <details id="libFilterMenu" class="library-filter-menu"><summary id="libFilterLabel">Filters</summary><div class="store-chips" id="libFilters"><button data-lib="all" aria-pressed="true">All apps</button><button data-lib="vr" aria-pressed="false">VR</button><button data-lib="flat" aria-pressed="false">Flat-screen</button><button data-lib="running" aria-pressed="false">Running</button><button data-lib="imported" aria-pressed="false">Imported</button></div></details>
           <button type="button" class="small" id="importExistingBtn" data-import-existing title="Find apps already sideloaded on this Frame before Frame Control">Import existing…</button></div></div>
+      <div class="row"><span class="sub" role="status" id="androidRuntimes"></span><button type="button" class="small" id="runtimeRetry">Check runtimes</button></div>
       <div id="androidLoadError" class="inline-error" role="status" hidden><span id="androidLoadMessage"></span><button id="androidRetry">Retry</button></div><div class="lib-grid" id="andApps"><div class="sub">Loading…</div></div>
     </div>
   <section class="panel" id="sideloaded">
@@ -2481,7 +2482,7 @@ async function importAndroidFiles(files, dev, probe = false) {
     let read;
     const paths = files.map(f => window.frameApp?.pathForFile?.(f) || "");
     if (paths.every(Boolean)) {
-      read = await api("/api/android/backup", {action:"inspect", paths, probe}, dev);
+      read = await api("/api/android/backup", {action:"inspect", paths, probe, checkRuntime:true}, dev);
       if (read.android === false) { dlg.close(); await finished; return false; }
       token = read.token;
     } else {
@@ -2492,7 +2493,7 @@ async function importAndroidFiles(files, dev, probe = false) {
         $("androidImportProgress").hidden = false;
         await upload(file, "android-backup", dev, token, percent => { $("androidImportProgress").value = percent; }, controller.signal);
       }
-      read = await api("/api/android/backup", {action:"inspect", token}, dev);
+      read = await api("/api/android/backup", {action:"inspect", token, checkRuntime:true}, dev);
     }
     if (!dlg.open) return true;
     const plan = read.plan;
@@ -2505,7 +2506,10 @@ async function importAndroidFiles(files, dev, probe = false) {
     $("androidImportNote").textContent = plan.obb.length
       ? "Frame Control will start the game, copy its data to the right place, and close it. Then you can open it from your Steam library."
       : "No game-data files selected. If your backup includes .obb files, cancel and choose them with the APK. In the desktop app, matching files beside the APK are found automatically.";
-    $("androidImportWarnings").textContent = (plan.warnings || []).join(" ");
+    $("androidImportWarnings").textContent = [
+      plan.runtime && `${plan.runtime.name} ready · Android API ${plan.runtime.api}${plan.min_sdk ? ` · App requires API ${plan.min_sdk}` : ""}. First launch has not been tested.`,
+      ...(plan.warnings || []),
+    ].filter(Boolean).join(" ");
     $("androidImportState").textContent = "";
     $("androidImportProgress").hidden = true;
     $("androidImportGo").textContent = plan.obb.length ? "Import game & data" : "Install game app";

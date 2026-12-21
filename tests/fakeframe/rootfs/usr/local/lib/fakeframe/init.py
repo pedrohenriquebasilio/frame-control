@@ -254,8 +254,12 @@ def runtimes(state):
         os.makedirs(os.path.dirname(fs.LEPTON), exist_ok=True)
         shutil.copy(f'{LIB}/lepton.py', fs.LEPTON)
         os.chmod(fs.LEPTON, 0o755)
+        write(f'{apps}/appmanifest_3029110.acf', '"appid" "3029110"\n"StateFlags" "4"\n"installdir" "Lepton"\n')
+        write(os.path.dirname(fs.LEPTON) + '/images/rootfs/system/build.prop',
+              'ro.build.version.sdk=30\nro.build.version.release=11\nro.product.cpu.abilist=arm64-v8a\n')
     elif os.path.exists(fs.LEPTON):
         os.unlink(fs.LEPTON)
+        os.unlink(f'{apps}/appmanifest_3029110.acf')
     for app in state['steam']['apps']:
         acf = f"{apps}/appmanifest_{app['appid']}.acf"
         if app['installed']:

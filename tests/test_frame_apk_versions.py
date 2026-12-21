@@ -177,10 +177,10 @@ class VersionsTest(unittest.TestCase):
         info = {'package': 'org.example.app', 'label': 'Example', 'version': '5.0',
                 'version_code': 50, 'min_sdk': 33, 'abis': ['arm64-v8a']}
         description = versions.describe(info)
-        for text in ['org.example.app', '5.0', 'code 50', 'Android 13', 'arm64-v8a', 'cannot install']:
+        for text in ['org.example.app', '5.0', 'code 50', 'Android 13', 'arm64-v8a', 'Blocked by the offline Lepton 11 checks']:
             self.assertIn(text, description)
         info.update(min_sdk=30, abis=[])
-        self.assertIn('can install', versions.describe(info))
+        self.assertIn('Passes the offline Lepton 11 checks', versions.describe(info))
         info['abis'] = ['armeabi-v7a']
         self.assertIn('no arm64-v8a build', versions.describe(info))
 
@@ -418,6 +418,11 @@ class VersionsTest(unittest.TestCase):
 
 
 class UploadVersionsTest(unittest.TestCase):
+    def setUp(self):
+        runtime = patch.object(frame_android, 'runtimes', return_value=[])
+        runtime.start()
+        self.addCleanup(runtime.stop)
+
     def test_endpoint_validation(self):
         import server
         for query in ('', 'package=', 'package=foo', 'package=a..b', 'package=a.1b',

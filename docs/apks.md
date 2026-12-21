@@ -25,8 +25,9 @@ Each APK becomes its own app, the way T3 Code is set up (see the instance
 section below), instead of going into Lepton Development:
 
 1. `ui/frame_apk.py` reads the package, label, version, ABIs and icon
-   (a stdlib parser of the binary manifest and resource table, so no Android SDK). APKs that need
-   API > 30 or have no `arm64-v8a` build are refused.
+   (a stdlib parser of the binary manifest and resource table, so no Android SDK).
+   Native code needs an `arm64-v8a` build. The installer checks the minimum
+   API against the [installed runtime](#when-an-app-needs-a-newer-android).
 2. The APK, `frame/android/lepton-app.sh` (as `launch.sh`), `instance.id`,
    `meta.json`, the icon and the `lepton-show-flatscreen` marker go to
    `~/Applications/Android/<package>/` on the Frame.
@@ -54,7 +55,7 @@ Lepton Development aren't involved.
 Apps installed that way are deleted when it exits (see below). No pairing or
 "Allow debugging?" prompt is needed for either path.
 
-Lepton Development must be installed once. Over SSH,
+For the old `--dev` path, install Lepton Development once. Over SSH,
 `ssh frame 'steam steam://install/3056000'` queues it, but the install still
 needs to be confirmed or started in the headset.
 
@@ -65,8 +66,32 @@ reinstalling or modifying their files. See
 
 ## When an app needs a newer Android
 
-Lepton is Android 11 (API 30), with arm64-v8a only. If Frame Control refuses
-an APK, it shows compatible versions from F-Droid's main and archive repos and
+**Games → Installed apps → Check runtimes** or `python3 ui/frame_android.py runtimes`
+checks the default Steam library. For new local APK and Quest USB installs,
+Frame Control uses Lepton 11 (Steam app 3029110) through API 30 and checks
+Lepton 14 (5181730) for API 31–34. It requires a downloaded Steam tool,
+an executable launcher and matching Android release, SDK and ARM64 support
+in the image’s `system/build.prop`. A missing download or unrecognized layout
+blocks the install. Install or verify the named tool in Steam and check again.
+Frame Control does not download a runtime or migrate existing Android data.
+
+Adding a shortcut copies the APK to the Frame. Android installs it at launch.
+**Test on Frame** in the installed app’s details checks the Steam shortcut
+target and starts it with the app stopped. It checks the Android version code
+and foreground activity in that instance, then checks again after 20 seconds.
+The result stays in this session until you switch headsets or replace the app.
+If the launcher predates this check, reinstall the APK to refresh it. The
+launcher now stages the current APK and flat-screen marker under Steam’s
+mounted compatdata directory for the session.
+
+On SteamOS build `20261103.6153824`, the Steam shortcut opened a locally
+signed test Activity under Lepton 3.0.5, Android 11 build `RQ3A.211001.001`.
+The same Frame refused an API 32 build before copying it because Lepton 14
+was missing. The Lepton 14 path has fixture coverage only. Rendering,
+controllers and app-specific compatibility still need testing.
+
+Offline inspection, store filtering, Meta library checks and version suggestions
+still target Lepton 11. For a blocked APK, Frame Control shows compatible versions from F-Droid's main and archive repos and
 IzzyOnDroid. It shows at most eight version names, newest first, preferring an
 arm64-only build, and says how many compatible builds it found in total.
 Each index is reduced to its compatible builds once a day and cached (about

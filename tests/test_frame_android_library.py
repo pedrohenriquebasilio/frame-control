@@ -33,17 +33,29 @@ class LauncherTests(unittest.TestCase):
             app = d / 'Applications/Android/org.test.app'
             app.mkdir(parents=True)
             (app / 'launch.sh').write_bytes((ROOT / 'frame/android/lepton-app.sh').read_bytes())
-            (app / 'app.apk').touch()
+            (app / 'app.apk').write_bytes(b'apk')
+            (app / 'meta.json').write_text('{}')
+            (app / 'lepton-show-flatscreen').touch()
             (app / 'instance.id').write_text('2800000001')
             (app / 'shortcut.id').write_text('3346865537')
             bin_dir = d / 'bin'
             bin_dir.mkdir()
             lepton = d / '.local/share/Steam/steamapps/common/Lepton/lepton'
             lepton.parent.mkdir(parents=True)
+            (lepton.parents[2] / 'appmanifest_3029110.acf').write_text(
+                '"appid" "3029110"\n"StateFlags" "6"\n"installdir" "Lepton"')
+            props = lepton.parent / 'images/rootfs/system/build.prop'
+            props.parent.mkdir(parents=True)
+            props.write_text('ro.build.version.sdk=30\nro.build.version.release=11\nro.product.cpu.abilist=arm64-v8a\n')
             def script(path, body):
                 path.write_text('#!' + sys.executable + '\n' + body)
                 path.chmod(0o755)
-            script(lepton, 'import os,time\nfrom pathlib import Path\n'
+            script(lepton, 'import os,time,sys\nfrom pathlib import Path\n'
+                   'stage=Path(os.environ["STEAM_COMPAT_INSTALL_PATH"])\n'
+                   'assert stage.parent == Path(os.environ["STEAM_COMPAT_DATA_PATH"])\n'
+                   'assert sys.argv[1:] == ["waitforexitandrun","--",str(stage/"app.apk")]\n'
+                   'assert (stage/"app.apk").read_bytes() == b"apk" and (stage/"lepton-show-flatscreen").exists()\n'
+                   'assert "/usr/bin" in os.environ["PATH"].split(":")\n'
                    'assert os.environ["SteamAppId"] == "2800000001"\n'
                    'assert os.environ["LEPTON_ENV_SteamAppId"] == "3346865537"\n'
                    'Path(os.environ["HOME"],"started").write_text(str(os.getpid()))\n'
@@ -85,6 +97,7 @@ class LauncherTests(unittest.TestCase):
                 self.assertIn('stop -t 5 lepton-steamlaunch-2800000001', calls, err.decode())
                 self.assertEqual(calls.count('stop -t 5'), 2 if orphan else 1)
                 self.assertEqual(proc.returncode, 128 + sig if terminate else 23)
+                self.assertFalse(list(saved.parents[1].glob('frame-apk.*')))
                 self.assertEqual(saved.read_text(), 'saved game')
                 self.assertTrue((app / 'app.apk').exists())
             finally:
@@ -510,6 +523,9 @@ class ArtworkTests(unittest.TestCase):
 
 class InstallTests(unittest.TestCase):
     def setUp(self):
+        runtime = patch.object(android, 'runtimes', return_value=[{'api': 30, 'state': 'ready'}])
+        runtime.start()
+        self.addCleanup(runtime.stop)
         self.responses = json.loads((FIXTURES / 'steam-responses.json').read_text())
         self.info = {'package': 'org.test.vr', 'label': 'VR', 'version': '1', 'icon_png': None,
                      'vr': True, 'launchable': True, 'repairable': False, 'abis': [], 'min_sdk': 24}

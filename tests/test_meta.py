@@ -580,7 +580,7 @@ class Library(unittest.TestCase):
         public = meta._public(app)
         self.assertEqual(public['min_sdk'], 32)
         self.assertIn('needs Android API 32', public['incompatible'])
-        self.assertIn("isn't a setting you can change", public['incompatible'])
+        self.assertIn("Choose an arm64-v8a build", public['incompatible'])
 
     def test_binary_query_when_the_list_doesnt_say_what_data_there_is(self):
         fake = connected(self)
@@ -814,7 +814,7 @@ class Install(unittest.TestCase):
         fake = connected(self)
         real = android.apk_info
         with patch.object(android, 'apk_info', side_effect=lambda p: dict(real(p), min_sdk=31)):
-            with self.assertRaisesRegex(android.FrameError, "API 31.*isn't a setting you can change"):
+            with self.assertRaisesRegex(android.FrameError, "API 31.*Choose an arm64-v8a build"):
                 meta.install('111')
         downloaded = len(fake.downloads())
         self.assertGreater(downloaded, 0)  # the manifest is only available after this first APK download
@@ -831,7 +831,7 @@ class Install(unittest.TestCase):
         fake = connected(self)
         fake.entitlements['data']['viewer']['user']['active_entitlements']['nodes'][0]['item'][
             'latest_supported_binary']['min_sdk'] = 32
-        with self.assertRaisesRegex(meta.MetaError, "API 32.*isn't a setting you can change"):
+        with self.assertRaisesRegex(meta.MetaError, "API 32.*Choose an arm64-v8a build"):
             meta.install('111')
         self.assertEqual(fake.downloads(), [])
         self.assertEqual(self.order, [])

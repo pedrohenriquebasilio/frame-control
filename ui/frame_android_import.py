@@ -380,7 +380,7 @@ def inspect(paths, discover=False):
         info = android.apk_info(str(apk))
         if not splits:
             try:
-                android.check_installable(info, has_splits=False)
+                android.check_installable(info, has_splits=False, connected=True)
             except android.FrameError as error:
                 error.apk = {'package': info['package'], 'version_code': info.get('version_code'),
                              'blocker': str(error)}
@@ -406,12 +406,13 @@ def inspect(paths, discover=False):
                     'Choose only the arm64-v8a split for the Frame.'
                 )
             try:
-                android.check_installable(dict(info, abis=all_abis), has_splits=True)
+                android.check_installable(dict(info, abis=all_abis), has_splits=True, connected=True)
             except android.FrameError as error:
                 error.apk = {'package': info['package'], 'version_code': info.get('version_code'),
                              'blocker': str(error)}
                 raise
-        checked = quest.inspect(info['package'], str(apk), [str(p) for p in splits], info=info)
+        checked = quest.inspect(info['package'], str(apk), [str(p) for p in splits], info=info, connected=True)
+        checked['min_sdk'] = info.get('min_sdk')
         pkg = checked['package']
         if discover and len(files) == 1:
             try:
@@ -550,7 +551,7 @@ def install(plan, display='auto', progress=None):
         if not plan['obb']:
             report('Done', 100)
             warnings = list(checked['warnings']) + list(meta.get('vr_issues') or [])
-            return {'message': f'Installed {label}. Open it from your Steam library.', 'app': meta,
+            return {'message': f'Added {label} to Steam. Use Test on Frame in Installed apps to verify Android installation and launch.', 'app': meta,
                     'needs_game_data': False, 'warnings': warnings}
         try:
             if not quest._running(pkg):

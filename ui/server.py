@@ -1418,7 +1418,7 @@ def android(body):
 
             def work():
                 m = frame_apk_versions.install(pkg, url) if url else frame_catalog.install(pkg)
-                message = f"Installed {m['label']}. It's in the Steam library; launching it opens its own panel."
+                message = f"Installed {m['label']}. Steam shortcut added. Use Test on Frame to verify Android installation and launch."
                 return {"message": f"{message} {frame_android.layer_note(m)}".strip(), "app": m}
             return queue_job(f"Install {pkg}", work)
         if action == "refresh-art":
@@ -1437,7 +1437,7 @@ def android(body):
             return {"message": f"Removed {m['label']}"}
         if action == "probe":
             r = frame_catalog.probe_and_report(pkg)
-            word = {"runs": "runs", "crashes": "crashed", "instance_failed": "didn't start"}.get(r["result"], r["result"])
+            word = {"runs": "runs", "crashes": "crashed", "instance_failed": "launch unconfirmed"}.get(r["result"], r["result"])
             return {"message": f"{pkg} {word}" + (f": {r['detail']}" if r.get("detail") else ""), "probe": r}
         if action == "report":
             # Any APK, not only catalogue or installed ones: package, did it work, how it was run.
@@ -1766,6 +1766,9 @@ def android_backup(body):
                 entry['dirs'].append(folder)
                 paths = frame_android_import.unpack_bundle(bundles[0], folder)
             entry['plan'] = frame_android_import.inspect(paths, discover=not entry['dirs'])
+            if body.get('checkRuntime') and entry['plan']['apk']:
+                checked = entry['plan']['checked']
+                checked['runtime'] = frame_android.install_runtime(checked, frame_android.read_meta(checked['package']))
         except (frame_android.FrameError, OSError) as error:
             with _android_backups_lock:
                 _android_backups.pop(token, None)
@@ -3289,6 +3292,10 @@ class Handler(BaseHTTPRequestHandler):
                 with working(meant):
                     ensure_master()
                     apps = frame_android.list_apps()
+                    try:
+                        runtimes = frame_android.runtimes()
+                    except frame_android.FrameError:
+                        runtimes = []
                     backfill_art(apps=apps)
                     imported_error = None
                     try:
@@ -3302,6 +3309,7 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     art = {}
                 payload = {
+                    "runtimes": runtimes,
                     "apps": [dict(a, store_art=art[a['package']]) if a.get('package') in art else a
                              for a in apps],
                     "imported": imported_data["items"],
@@ -3703,7 +3711,7 @@ class Handler(BaseHTTPRequestHandler):
                     frame_android._after_install(None, None, e, start)
                     raise Failure(str(e), 400)
                 try:
-                    frame_android.check_installable(info)
+                    frame_android.check_installable(info, connected=True)
                 except frame_android.FrameError as e:
                     frame_android._after_install(info, None, e, start)
                     raise Failure(str(e), 400, {"package": info["package"], "version_code": info.get("version_code"), "blocker": str(e)})
