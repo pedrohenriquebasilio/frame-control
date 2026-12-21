@@ -76,6 +76,7 @@ import frame_power  # noqa: E402
 import frame_report  # noqa: E402
 import frame_setup  # noqa: E402
 import frame_store  # noqa: E402
+import frame_game_reports  # noqa: E402
 import frame_telemetry  # noqa: E402
 import frame_update_health  # noqa: E402
 import frame_titles  # noqa: E402
@@ -2936,6 +2937,7 @@ POST = {
     "/api/headset/cast": headset_cast,
     "/api/headset/phone-screen": headset_phone_screen,
     "/api/vr": vr,
+    "/api/steam/reports": frame_game_reports.handle,
     "/api/comfort": comfort, "/api/phone": phone, "/api/travel": travel, "/api/media": media, "/api/agent/call": agent_call,
     "/api/agent/approval": agent_approval, "/api/assistant/chat": assistant_chat,
     "/api/input": remote_input, "/api/touch": remote_touch,
@@ -3184,6 +3186,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_bytes((HERE / 'connection-ui.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/capture-ui.js":
                 self.send_bytes((HERE / 'capture-ui.js').read_bytes(), 'text/javascript; charset=utf-8')
+            elif path == "/game-reports.js":
+                self.send_bytes((HERE / "game-reports.js").read_bytes(), "text/javascript; charset=utf-8")
             elif path == "/store-ui.js":
                 self.send_bytes((HERE / 'store-ui.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/input-pad.js":

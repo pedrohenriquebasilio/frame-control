@@ -2,9 +2,9 @@
  * installed Android apps, Quest/Meta import, install queue, Flatpak ARM64 quick
  * installs, First-Day Essentials onboarding card, and Add/Install chooser. */
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.FrameStoreUI = factory();
-})(typeof window === 'object' ? window : globalThis, function () {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./game-reports.js'));
+  else root.FrameStoreUI = factory(root.FrameGameReports);
+})(typeof window === 'object' ? window : globalThis, function (gameReports) {
   'use strict';
 
   const QUICK = [
@@ -526,7 +526,7 @@
           const own = gm.byId.get(g.id), d = gm.dl && gm.dl.appid === g.id ? gm.dl : null;
           if (gm.src === "store") return `<article class="cat-card game-card">
             <button class="steam-art-link" data-steam-detail="${g.id}" aria-label="Details for ${esc(g.name)}">${steamArt(g, "", esc)}</button><div class="steam-result-info"><button class="steam-title" data-steam-detail="${g.id}" aria-label="Details for ${esc(g.name)}">${esc(g.name)}</button>
-            <div class="steam-result-meta"><span>${steamType(g)}</span>${g.release ? `<time>${esc(g.release)}</time>` : ""}${g.review_summary ? `<span class="steam-reviews" title="${esc(g.review_summary)}">${esc(g.review_summary.split("\n")[0])}</span>` : ""}<span class="${FCLASS[g.frame] ?? FCLASS[0]}" title="${g.frame ? "Valve’s Steam Frame compatibility rating" : "Frame compatibility has not been confirmed"}">${FLABEL[g.frame] ?? FLABEL[0]}</span><span>${own ? (own.installed ? "Installed on Frame" : "In your library") : (gm.owned ? "Not in your library" : "Ownership not checked")}</span></div></div>
+            <div class="steam-result-meta"><span>${steamType(g)}</span>${g.release ? `<time>${esc(g.release)}</time>` : ""}${g.review_summary ? `<span class="steam-reviews" title="${esc(g.review_summary)}">Steam reviews · ${esc(g.review_summary.split("\n")[0])}</span>` : ""}<span class="${FCLASS[g.frame] ?? FCLASS[0]}" title="${g.frame ? "Valve’s Steam Frame compatibility rating" : "Frame compatibility has not been confirmed"}">${FLABEL[g.frame] ?? FLABEL[0]}</span><span>${own ? (own.installed ? "Installed on Frame" : "In your library") : (gm.owned ? "Not in your library" : "Ownership not checked")}</span></div></div>
             <div class="steam-price price">${steamPrice(g, esc)}</div>
             ${d ? `<div class="bar"><i style="width:${d.percent ?? 0}%"></i></div>` : ""}
             <div class="row">${gameButtons(g.id, g.name, g.free === true)}</div></article>`;
@@ -719,28 +719,35 @@
         <div class="steam-detail-gallery" aria-label="Select trailer or screenshot">${items.map((m, i) => `<button type="button" data-steam-media="${i}" aria-label="Show ${m.kind === "movie" ? "trailer: " : ""}${esc(m.name)}" aria-pressed="false">${/^https:\/\//.test(m.thumbnail || "") ? `<img loading="lazy" src="${esc(m.thumbnail)}" alt="">` : ""}${m.kind === "movie" ? '<span class="steam-trailer-badge" aria-hidden="true">▶</span>' : ""}</button>`).join("")}</div><p class="sub" id="steamMediaError" role="status"></p><a href="https://store.steampowered.com/app/${g.id}/" target="_blank" rel="noopener">Media on Steam ↗</a>`;
     }
 
-    function renderSteamDetail(g, note = "") {
+    function renderSteamDetail(g, note = "", loading = false) {
+      const showReports = gameReports && Number.isSafeInteger(g.id) && g.id > 0 && (!g.type || ["game", "unknown"].includes(g.type));
       stopSteamMedia();
       const own = steamOwnership(g.id), base = g.base_game;
       const vr = (g.categories || []).filter(c => /VR|Controller/.test(c)).join(" · ");
       const vrRequirement = (g.requirements?.minimum || "").split("\n").find(line => /^VR Support:/i.test(line));
       const reviewText = (g.review_summaries || []).length
         ? g.review_summaries.map(r => `${r.label} ${r.rating} · ${r.description}`).join("\n")
-        : g.review_summary || "Steam user reviews unavailable.";
+        : g.review_summary || "Unavailable";
       if ($("steamDetailBody")) {
         $("steamDetailBody").innerHTML = `<h1 id="steamDetailTitle">${esc(g.name)}</h1>
           <div class="steam-detail-top"><div>${steamMediaViewer(g)}</div>
           <div><div class="steam-result-meta"><span>${steamType(g)}</span><span class="${FCLASS[g.frame] ?? FCLASS[0]}" title="${g.frame ? "Valve’s Steam Frame compatibility rating" : "Frame compatibility has not been confirmed"}">${FLABEL[g.frame] ?? FLABEL[0]}</span><span>${own ? (own.installed ? "Installed on Frame" : "In your library") : (gm.owned ? "Not in your library" : "Ownership not checked")}</span></div>
-          <p class="price">${steamPrice(g, esc)}</p>${vr || vrRequirement ? `<p>${esc([vr, vrRequirement].filter(Boolean).join(" · "))}</p>` : ""}<p class="steam-reviews">${esc(reviewText)}</p>
+          <p class="price">${steamPrice(g, esc)}</p>${vr || vrRequirement ? `<p>${esc([vr, vrRequirement].filter(Boolean).join(" · "))}</p>` : ""}<p class="steam-reviews"><strong>Steam player reviews</strong><br>${esc(reviewText)}</p>
           <p>${esc(storeText(g.description || "No description available from Steam. Open its Steam page for more information."))}</p>
           ${base ? `<p>DLC requires the base game${base.name ? `: ${esc(base.name)}` : ""}. Check Steam for requirements.</p>` : g.type === "dlc" ? "<p>This is additional content. Check Steam for the required base game.</p>" : ""}
-          <p class="sub">${g.frame === 0 || g.frame == null ? "Frame compatibility has not been confirmed. Unknown does not mean supported." : "Compatibility is Valve’s Steam Frame rating."}</p>
+          <p class="sub">${g.frame === 0 || g.frame == null ? "Frame compatibility has not been confirmed. Unknown does not mean supported." : "Valve rates Frame compatibility. The tested build and date are unavailable."}</p>
           <div class="row" id="steamDetailActions">${gameButtons(g.id, g.name, g.free === true, true)}</div><p role="status">${esc(note)}</p></div></div>
+          ${showReports ? gameReports.cloudSummary(g.id) + '<div class="game-reports"></div>' : ""}
           ${g.tags?.length ? `<p class="sub">Popular user tags from Steam</p><div class="steam-tags">${g.tags.map(t => `<span class="store-badge">${esc(t)}</span>`).join("")}</div>` : '<p class="sub">User tags unavailable from Steam.</p>'}
           <details class="steam-about"><summary>About this game</summary><p>${esc(g.about || "Full description unavailable from Steam. Open its Steam page for more information.")}</p></details>
           <dl><dt>DLC</dt><dd>${Number.isInteger(g.dlc_count) ? `${g.dlc_count} downloadable content items listed by Steam` : "Count unavailable from Steam"}</dd><dt>VR / features</dt><dd>${esc(g.categories?.join(" · ") || "Unavailable from Steam")}</dd><dt>Developer</dt><dd>${esc(g.developers?.join(", ") || "Unavailable")}</dd><dt>Publisher</dt><dd>${esc(g.publishers?.join(", ") || "Unavailable")}</dd><dt>Release date</dt><dd>${esc(g.release || "Unavailable")}</dd><dt>Genres</dt><dd>${esc(g.genres?.join(", ") || "Unavailable")}</dd>${g.metascore ? `<dt>Metacritic</dt><dd>${esc(g.metascore)}</dd>` : ""}</dl>
           <details><summary>PC / VR system requirements from Steam</summary><div class="steam-requirements">${esc(g.requirements?.minimum || "Minimum requirements unavailable from Steam.")}</div>${g.requirements?.recommended ? `<div class="steam-requirements">${esc(g.requirements.recommended)}</div>` : ""}<p class="sub">PC requirements describe the Steam release; use the separate Frame rating for headset compatibility.</p></details>
           <p class="sub">Purchases happen on Steam in your browser or headset. Install downloads an owned title to the Frame with Steam’s default options; answer license prompts in the headset. After a purchase, use Refresh library.</p>`;
+        const reports = $("steamDetailBody").querySelector(".game-reports");
+        if (reports && !loading) {
+          const installed = shared.state?.games?.find(item => String(item.appid) === String(g.id));
+          gameReports.mount(reports, g.id, installed?.buildid || "", api, esc, confirmFn);
+        }
       }
       selectSteamMedia(gm.mediaIndex || 0);
     }
@@ -751,7 +758,7 @@
       if (!g) return;
       const seq = ++gm.detailSeq;
       gm.detail = g; gm.mediaIndex = 0;
-      renderSteamDetail(g, typeof g.id === "number" ? "Loading current Steam details…" : "Open Steam for full package details.");
+      renderSteamDetail(g, typeof g.id === "number" ? "Loading current Steam details…" : "Open Steam for full package details.", true);
       if ($("steamDetail") && !$("steamDetail").open) $("steamDetail").showModal();
       if (typeof g.id !== "number") return;
       try {

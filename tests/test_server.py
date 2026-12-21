@@ -122,6 +122,7 @@ class ServerGuards(unittest.TestCase):
             ('/app.css', 'text/css', b':root {'),
             ('/connection-ui.js', 'text/javascript', b'FrameConnectionUI'),
             ('/capture-ui.js', 'text/javascript', b'FrameCaptureUI'),
+            ('/game-reports.js', 'text/javascript', b'FrameGameReports'),
             ('/store-ui.js', 'text/javascript', b'FrameStoreUI'),
             ('/input-pad.js', 'text/javascript', b'FrameInputPad'),
             ('/community-card.js', 'text/javascript', b'FrameCommunityCard'),

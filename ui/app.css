@@ -545,6 +545,20 @@
   .steam-detail-top { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); gap:20px; align-items:start; }
   .steam-detail-top p { margin:10px 0; }
   .steam-reviews { color:var(--link); font-size:13px; white-space:pre-line; }
+  .game-cloud, .game-reports { margin:16px 0; overflow-wrap:anywhere; }
+  .game-cloud { padding:12px 16px; background:#1e3548; border-left:3px solid var(--link); }
+  .game-cloud p, .game-reports p { margin:5px 0; }
+  .game-tests { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr)); gap:12px; margin-top:10px; }
+  .game-tests > div { min-width:0; background:var(--bg-deep); border-radius:6px; padding:14px; }
+  .game-tests dl { display:grid; grid-template-columns:auto 1fr; gap:4px 14px; margin:10px 0; }
+  .game-tests dt { color:var(--muted); }
+  .game-tests dd { margin:0; }
+  .game-tests summary { padding:8px 0; margin:0; }
+  .game-tests form { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr)); gap:10px; margin:8px 0; align-items:end; }
+  .game-tests label { min-width:0; font-size:13px; }
+  .game-tests :is(input,select) { width:100%; min-width:0; min-height:38px; margin-top:4px; }
+  .game-tests input[type=date] { background:#0004; border:0; padding:8px; font:inherit; color:var(--text); }
+  .game-tests [role=status] { color:var(--warn); }
   .steam-requirements { white-space:pre-line; font-size:13px; line-height:1.6; color:var(--muted); }
   .steam-pager { display:flex; align-items:center; gap:12px; margin-top:12px; }
   .library-nav { display:flex; flex-wrap:wrap; align-items:center; gap:10px 20px; }

@@ -345,3 +345,49 @@ test('native VR-only detail actions suppress the flat-to-VR mod while eligible i
   assert.match(f.el('gmGrid').innerHTML,/title="Frame compatibility has not been confirmed"/);
   assert.equal(StoreUI.FLABEL[0], 'Frame Unknown');
 });
+
+test('Steam sentiment and Frame rating do not supply play tests or transfer evidence', async () => {
+  const f = fixture();
+  const title = { ...game(77, 'Title'), review_summary:'Very Positive', categories:['Steam Cloud'] };
+  f.gm.store = [title];
+  f.run('filterGames()');
+  assert.match(f.el('gmGrid').innerHTML, /Steam reviews · Very Positive/);
+  f.context.api = async () => { throw Error('offline'); };
+  await f.storeUI.openSteamDetail(title.id);
+  const detail = f.el('steamDetailBody').innerHTML;
+  assert.match(detail, /Steam player reviews.*Very Positive/);
+  assert.match(detail, /Frame Verified/);
+  assert.match(detail, /Transfer unknown/);
+  assert.doesNotMatch(detail, /Shared saves|Progress appeared/);
+  for (const [id, rule, build] of [[413150,'Shared saves',16826371],[49520,'Separate saves',9218157]]) {
+    f.storeUI.renderSteamDetail(game(id, 'Title', 'game', 0));
+    const html = f.el('steamDetailBody').innerHTML;
+    assert.ok(html.includes(rule + ' for Windows ↔ Linux builds'));
+    assert.ok(html.includes('Public build ' + build));
+    assert.ok(html.includes('https://api.steamcmd.net/v1/info/' + id));
+    assert.match(html, /standalone ARM is unknown/);
+  }
+  for (const type of ['dlc', 'bundle', 'package']) {
+    f.storeUI.renderSteamDetail(game(413150, 'Other', type));
+    assert.doesNotMatch(f.el('steamDetailBody').innerHTML, /game-reports|Shared saves/);
+  }
+});
+
+test('reports distinguish enjoyment from input failures and scope progress to one direction', () => {
+  const { card } = require('../ui/game-reports.js');
+  const esc = fixture().context.esc;
+  const report = {version:'1.2', tested:'2025-04-03', enjoyment:'Recommend', launch:'Launched',
+    controls:'Unusable', performance:'Uneven', transfer:'Progress missing', sourceVersion:'2.1'};
+  const html = card('frame', report, '4356', esc);
+  const summary = html.split('<details>')[0];
+  assert.match(summary, /Standalone Frame \(ARM\).*Version \/ build 1.2 · Tested 2025-04-03/s);
+  assert.match(summary, /Enjoyment<\/dt><dd>Recommend.*Launch<\/dt><dd>Launched.*Controls<\/dt><dd>Unusable.*Performance<\/dt><dd>Uneven/s);
+  assert.match(summary, /Progress missing.*PC 2.1 → Standalone Frame \(ARM\) 1.2 only/s);
+  assert.match(html, /value="4356"/);
+  assert.match(summary, /Installed on Frame · Build 4356/);
+  assert.doesNotMatch(card('frame', report, '1.2', esc), /Check the tested version/);
+  assert.match(card('pc', {...report, controls:'', performance:''}, '', esc), /Controls<\/dt><dd>Not tested/);
+  assert.match(card('pc', report, '', esc), /Standalone Frame \(ARM\) 2.1 → PC 1.2 only/);
+  assert.match(card('frame', null, '', esc), /No test recorded/);
+  assert.match(card('pc', {unreadable:true}, '', esc), /Unreadable report/);
+});

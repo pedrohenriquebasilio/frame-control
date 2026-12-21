@@ -187,11 +187,13 @@ def games():
     out = []
     for f in glob.glob(os.path.join(STEAM, "steamapps/appmanifest_*.acf")):
         text = read(f) or ""
-        fields = dict(re.findall(r'^\s*"(appid|name|SizeOnDisk)"\s+"([^"]*)"', text, re.M))
+        fields = dict(re.findall(r'^\s*"(appid|name|SizeOnDisk|buildid)"\s+"([^"]*)"', text, re.M))
         appid = fields.get("appid", "")
         size_s = fields.get("SizeOnDisk", "")
         if appid.isascii() and appid.isdigit() and not TOOL_NAME.match(fields.get("name", "")):
+            build = fields.get("buildid", "")
             out.append({"appid": appid, "name": fields.get("name", appid),
+                        "buildid": build if re.fullmatch(r"[1-9][0-9]{0,15}", build) else None,
                         "size": int(size_s) if size_s.isascii() and size_s.isdigit() else 0})
     return sorted(out, key=lambda g: g["name"].lower())
 
