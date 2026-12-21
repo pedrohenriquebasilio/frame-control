@@ -712,6 +712,7 @@ def pump(proc, fwd, display, call, save, icons=None):
         while True:
             # A message is complete once the next starts, or output pauses.
             ended, events = False, sel.select(0.2 if held or display.busy() else TICK)
+            awaiting_argument = False
             if icons and any(key.fileobj is icons for key, _ in events):
                 icons.read()
             if any(key.fileobj is proc.stdout for key, _ in events):
@@ -722,7 +723,16 @@ def pump(proc, fwd, display, call, save, icons=None):
                 starts = [i for i, line in enumerate(held) if line and not line[0].isspace()]
                 cut = len(held) if ended else (starts[-1] if starts else 0)
             else:
-                cut = 0 if events else len(held)  # only icons: dbus-monitor hasn't paused yet
+                cut = 0
+            # A withdrawal must take effect before a newly free overlay slot is
+            # reused. These signals have fixed arity, even without a next header.
+            header = _HEADER.fullmatch(held[cut]) if cut < len(held) else None
+            if header and header[3] in ("notificationRemoved", "reachableChanged", "allNotificationsRemoved"):
+                awaiting_argument = header[3] != "allNotificationsRemoved" and cut + 1 == len(held)
+                if not awaiting_argument:
+                    cut = len(held)
+            elif not events and not buf:
+                cut = len(held)
             ready, held = held[:cut], held[cut:]
             # An action can change the setting while we're waiting on D-Bus
             # or while a previous SteamVR overlay owns the notification slot.
@@ -737,7 +747,7 @@ def pump(proc, fwd, display, call, save, icons=None):
             for sig in parse_monitor(ready):
                 deliver(sig, fwd, display, call, save)
             shown = display.shown
-            error = display.poll()
+            error = None if awaiting_argument or buf else display.poll()
             if error or display.shown != shown:
                 save(error)
             if ended:
@@ -776,8 +786,10 @@ def deliver(sig, fwd, display, call, save):
 # ---- the CLI ----------------------------------------------------------------------
 
 def status(call=None):
-    config, state = read_config(), read_json(STATE / "state.json")
-    out = {**config, "worker": worker_running(), "daemon": False, "name": None, "pairingRequests": [], "phones": [],
+    config, running = read_config(), worker_running()
+    # A worker we are about to start has no counters or error yet.
+    state = read_json(STATE / "state.json") if running or not config["enabled"] else {}
+    out = {**config, "worker": running, "daemon": False, "name": None, "pairingRequests": [], "phones": [],
            "shown": state.get("shown", 0), "skipped": state.get("skipped", 0),
            "restarts": state.get("restarts", 0), "error": state.get("error")}
     if not config["enabled"]:

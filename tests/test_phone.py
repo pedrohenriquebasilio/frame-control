@@ -17,6 +17,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -391,14 +392,14 @@ class Display(unittest.TestCase):
 
     def setUp(self):
         self.now, self.started = [0.0], []
-
-        def start(message):
-            self.started.append(message)
-            self.proc = self.Vrcmd()
-            return self.proc
-        self.display = phone.Display(start, clock=lambda: self.now[0])
+        self.display = phone.Display(self.start, clock=lambda: self.now[0])
         self.bus = FakeBus()
         self.fwd = phone.Forwarder(self.bus.call)
+
+    def start(self, message):
+        self.started.append(message)
+        self.proc = self.Vrcmd()
+        return self.proc
 
     def finish(self, out=None):
         if out is not None:
@@ -439,6 +440,33 @@ class Display(unittest.TestCase):
         self.send("allNotificationsRemoved", device=ASKING)
         self.display.poll()
         self.assertEqual(self.started, ["Messages: Sam — See you at 6"])
+
+    @unittest.skipIf(sys.platform == "win32", "the Frame monitors a pipe with selectors")
+    def test_pump_handles_final_withdrawal_before_reusing_overlay_slot(self):
+        for interface, member, argument in (
+                (phone.NOTIFICATIONS, "notificationRemoved", '   string "1"\n'),
+                (phone.NOTIFICATIONS, "allNotificationsRemoved", ""),
+                (phone.DEV, "reachableChanged", "   boolean false\n")):
+            with self.subTest(member=member):
+                self.started.clear()
+                self.display = phone.Display(self.start)
+                self.fwd = phone.Forwarder(self.bus.call)
+                self.display.add(True, "Prior alert")
+                self.display.poll()
+                self.send("notificationPosted", "1")
+                self.assertIsNotNone(self.display.latest)
+                self.proc.done = True
+                path = phone.device_path(PHONE) + ("/notifications" if interface == phone.NOTIFICATIONS else "")
+                signal = f"signal time=1 path={path}; interface={interface}; member={member}\n{argument}"
+                reader, writer = os.pipe()
+                with os.fdopen(reader, "rb") as stream, mock.patch.object(
+                        phone, "read_config", return_value={"enabled": True, "privacy": "full"}):
+                    with os.fdopen(writer, "wb") as output:
+                        output.write(signal.encode())
+                    self.assertTrue(phone.pump(SimpleNamespace(stdout=stream), self.fwd, self.display,
+                                               self.bus.call, lambda *args: None))
+                self.assertEqual(self.started, ["Prior alert"])
+                self.assertFalse(self.display.busy())
 
     def test_disconnect_drops_waiting_text_and_allows_fresh_alert_with_reused_id(self):
         self.send("notificationPosted", "1")
@@ -646,6 +674,19 @@ class OnTheFrame(unittest.TestCase):
             spawn.assert_called_once()
         self.assertEqual((on["enabled"], on["privacy"], on["worker"], on["name"]), (True, "app", True, "Steam Frame"))
         self.assertEqual([p["id"] for p in on["pairingRequests"]], [ASKING])
+
+    def test_rearm_does_not_report_previous_worker_counts_or_error(self):
+        phone.write_json(phone.CONFIG, {"enabled": True, "privacy": "app"})
+        state = phone.STATE / "state.json"
+        phone.write_json(state, {"shown": 9, "skipped": 2, "restarts": 7, "error": "Previous error"})
+        with mock.patch.object(phone, "spawn_worker"):
+            first = phone.status(FakeBus().call)
+        self.assertTrue(first["worker"])
+        self.assertEqual((first["shown"], first["skipped"], first["restarts"], first["error"]), (0, 0, 0, None))
+        phone.write_json(state, {"heartbeat": time.time(), "shown": 1, "restarts": 2})
+        with mock.patch.object(phone, "worker_running", return_value=True):
+            current = phone.status(FakeBus().call)
+        self.assertEqual((current["shown"], current["restarts"]), (1, 2))
 
     def test_enable_installs_then_turns_on_and_failures_leave_it_off(self):
         calls = []
