@@ -225,6 +225,7 @@ class WindowsArgvBudget(unittest.TestCase):
         import frame_android as android
         import frame_android_data as android_data
         import frame_backup as backup
+        import frame_dictation as dictation
         import server
         import server_ssh
 
@@ -262,6 +263,20 @@ class WindowsArgvBudget(unittest.TestCase):
             ("frame_android_data restore", backup_opts,
              android_data._data_command("restore", {"package": "com.example.game", "instance": 1})),
         ]
+        # Both dictation requests use a fixed bootstrap. Even a full draft
+        # and the helper source must travel over stdin, outside the command line.
+        self.addCleanup(dictation.reset)
+        ssh = mock.Mock(side_effect=['{"identity":"field","target":"Notes"}', '"inserted"'])
+        review = dictation.action({"action": "check"}, "frame", ssh)
+        draft = "A" * 1000
+        result = dictation.action({"action": "insert", "token": review["token"], "text": draft}, "frame", ssh)
+        self.assertEqual(result, {"status": "inserted"})
+        check, insert = ssh.call_args_list
+        self.assertEqual(check.args[0], insert.args[0])
+        self.assertNotIn(draft, insert.args[0])
+        self.assertIn(draft, insert.kwargs["stdin"])
+        commands.append(("frame_dictation check and insert", ssh_opts, insert.args[0]))
+
         part = '"$HOME"/Downloads/.frame-transfer-0123456789ab.part'
         name = "'" * 251 + ".bin"
         for replace in (False, True):
@@ -283,6 +298,7 @@ class WindowsArgvBudget(unittest.TestCase):
             "frame_android_data.py": 1,
             "frame_backup.py": 1,
             "frame_backup_remote.py": 2,  # comments/docstrings only
+            "frame_dictation.py": 1,
             "server.py": 1,
             "server_input.py": 2,
             "server_ssh.py": 1,
