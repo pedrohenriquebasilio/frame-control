@@ -155,12 +155,13 @@ def report(raw):
             if 'libavformat.so.61' in missing and 'libavformat.so.62' in available:
                 reason = ('FFmpeg mismatch. The player needs libavformat.so.61. SteamOS provides'
                           ' libavformat.so.62 instead, which can prevent startup.')
+                if version and tuple(map(int, version.lstrip('v').split('.'))) < (1, 11, 0):
+                    update = ('In Desktop Mode, update the player to the latest ARM64 release'
+                              ' (v1.11.0 or later). Leave system libraries unchanged.')
             else:
-                reason = 'Missing FFmpeg libraries can prevent startup. SteamOS lacks ' + ', '.join(missing) + '.'
-            update = 'In Desktop Mode, update the player to the latest ARM64 release'
-            if 'libavformat.so.61' in missing and version and tuple(map(int, version.lstrip('v').split('.'))) < (1, 11, 0):
-                update += ' (v1.11.0 or later)'
-            update += '. Leave system libraries unchanged.'
+                reason = ('This player requires FFmpeg libraries missing from this SteamOS build'
+                          f' ({", ".join(missing)}). This can prevent startup.'
+                          ' Check which SteamOS builds the publisher supports. Leave system libraries unchanged.')
         else:
             reason = 'SteamOS has the FFmpeg libraries checked here. Other startup problems are still possible.'
     else:

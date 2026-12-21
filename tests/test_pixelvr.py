@@ -68,11 +68,27 @@ class Player(unittest.TestCase):
         self.assertFalse(pixel.report(json.dumps(self.probe()))['update'])
         (self.lib / 'libavformat.so.61').unlink()
         self.version.write_text('v1.11.0')
-        self.assertTrue(pixel.report(json.dumps(self.probe()))['update'])
+        report = pixel.report(json.dumps(self.probe()))
+        self.assertIn('libavformat.so.61', report['reason'])
+        self.assertFalse(report['update'])
         self.binary.write_bytes(arm64('libavformat.so.62'))
         self.assertFalse(pixel.report(json.dumps(self.probe()))['update'])
         self.binary.write_bytes(arm64('libc.so.6'))
         self.assertEqual(self.probe()['state'], 'no-match')
+
+    def test_current_player_on_older_frame_reports_missing_libraries_without_update(self):
+        self.version.write_text('v1.24.0')
+        self.release.write_text('VERSION_ID=0.5.6\nBUILD_ID=20261022.6153909\n')
+        (self.lib / 'libavformat.so.62').unlink()
+        required = []
+        for name, (old, new) in pixel.FFMPEG.items():
+            (self.lib / f'{name}.so.{old}').touch()
+            required.append(f'{name}.so.{new}')
+        self.binary.write_bytes(arm64(*required))
+        report = pixel.report(json.dumps(self.probe()))
+        self.assertFalse(report['update'])
+        for name in required:
+            self.assertIn(name, report['reason'])
 
     def test_absent_unreadable_or_untrusted_is_inconclusive(self):
         self.binary.unlink()
@@ -101,7 +117,8 @@ class Player(unittest.TestCase):
         for _ in range(2):
             report = pixel.report(json.dumps(self.probe()))
             self.assertEqual(report['facts'].count('unknown'), 3)
-            self.assertTrue(report['update'])
+            self.assertIn('libavformat.so.61', report['reason'])
+            self.assertFalse(report['update'])
             self.release.unlink(missing_ok=True)
             self.version.unlink(missing_ok=True)
 
