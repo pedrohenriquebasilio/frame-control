@@ -182,9 +182,13 @@ class Judge:
         self.model, self.effort, self.url, self.key_file, self.timeout = model, effort, url, key_file, timeout
         self.opener = opener
 
-    def __call__(self, instructions, payload, schema, name):
+    def __call__(self, instructions, payload, schema, name, images=()):
+        text = json.dumps(payload, ensure_ascii=False)
+        if images:   # data: URLs
+            text = [{'role': 'user', 'content': [{'type': 'input_text', 'text': text}]
+                     + [{'type': 'input_image', 'image_url': u} for u in images]}]
         body = {'model': self.model, 'reasoning': {'effort': self.effort}, 'store': False,
-                'instructions': instructions, 'input': json.dumps(payload, ensure_ascii=False),
+                'instructions': instructions, 'input': text,
                 'text': {'format': {'type': 'json_schema', 'name': name, 'strict': True, 'schema': schema}}}
         try:
             if self.opener:

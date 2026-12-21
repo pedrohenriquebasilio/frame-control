@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Frame Control Discord bot: /ask, /report, release posts, owner-only PM handoff and improvement requests.
+"""Frame Control Discord bot: answers mentions, /ask, /report, release posts, owner-only PM requests.
 
 Runs on lxso2 as frame-discord-bot.service. The token is read into memory from 1Password via
 op-agent on lxso1 at start and never written anywhere. No privileged intents. See
@@ -9,8 +9,6 @@ import argparse
 import asyncio
 import json
 import logging
-import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -29,7 +27,7 @@ DEFAULTS = {
     'application_id': None,
     'guild_id': 1580157673855262783,
     'owner_user_id': None,
-    # Channels (by name) where the bot answers and takes reports. Start with the private test
+    # Channels (by name) where the bot answers mentions and commands and takes reports. Start with the private test
     # channel; add 'help' etc. after the test run.
     'channels': ['bot-test'],
     'releases_channel_id': None,      # exact #releases announcement channel, never selected by name
@@ -62,20 +60,6 @@ def load_config(path=CONFIG_FILE, *, offline=False):
         raise SystemExit(f'config refused: {e}') from None
 
 
-def read_token(cfg):
-    if os.environ.get('FRAME_DISCORD_BOT_TOKEN'):   # local testing only
-        return os.environ['FRAME_DISCORD_BOT_TOKEN']
-    ref = cfg['token_op_ref']
-    if not ref.startswith('op://') or "'" in ref:
-        raise SystemExit('token_op_ref is not set in the config')
-    p = subprocess.run(['ssh', '-n', '-o', 'BatchMode=yes', cfg['op_host'], f"/usr/local/bin/op-agent read '{ref}'"],
-                       capture_output=True, text=True, timeout=60)
-    token = p.stdout.strip()
-    if p.returncode or not token:
-        raise SystemExit(f'op-agent read failed (exit {p.returncode})')
-    return token
-
-
 NO_MENTIONS = discord.AllowedMentions.none()
 OWNER_ONLY = 'Only the bot owner can use this.'
 
@@ -86,13 +70,16 @@ class StartupRefused(RuntimeError):
 
 class Bot(discord.Client):
     def __init__(self, cfg):
-        super().__init__(intents=discord.Intents(guilds=True))
+        # guild_messages is not privileged: Discord leaves the text empty except in messages that
+        # mention the bot (a reply to it counts) and its own.
+        super().__init__(intents=discord.Intents(guilds=True, guild_messages=True),
+                         activity=discord.CustomActivity(name='Mention me with a question'))
         self.cfg = cfg
         self.tree = app_commands.CommandTree(self)
         self.guild_obj = discord.Object(id=int(cfg['guild_id']))
         self.store = core.Store(cfg['state_dir'])
         self.limits = core.RateLimiter(core.DEFAULT_LIMITS)
-        self.answerer, self.vocab, self.tasks = None, frozenset(), set()
+        self.answerer, self.talk, self.vocab, self.tasks = None, None, frozenset(), set()
         self.owner_verified = False   # set only by verify_identity(); privileged paths fail closed until then
         self.issues, self.issues_at = [], 0.0
         register(self)
@@ -107,6 +94,7 @@ class Bot(discord.Client):
                 raise RuntimeError('daily model cap reached')
             return judge(*a, **k)
         self.answerer = core.Answerer(core.Index(chunks), capped)
+        self.talk = core.Conversation(self.answerer.index, capped)
         self.vocab = frozenset(self.answerer.index.idf)
         log.info('knowledge loaded: %d passages', len(chunks))
 
@@ -135,6 +123,7 @@ class Bot(discord.Client):
     async def setup_hook(self):
         await self.verify_identity()
         await asyncio.to_thread(self.load_knowledge)
+        self.add_view(ReportView(self))   # buttons on older replies keep working after a restart
         self.tree.copy_global_to(guild=self.guild_obj)
         synced = await self.tree.sync(guild=self.guild_obj)
         log.info('synced %d commands to the guild', len(synced))
@@ -164,7 +153,9 @@ class Bot(discord.Client):
         if (inter.application_id != self.cfg['application_id'] or inter.guild is None
                 or inter.guild.id != self.cfg['guild_id']):
             return False
-        ch = inter.channel
+        return self.listed(inter.channel)
+
+    def listed(self, ch):
         if isinstance(ch, discord.Thread):
             ch = ch.parent
         return isinstance(ch, discord.TextChannel) and ch.name in self.cfg['channels']
@@ -175,6 +166,92 @@ class Bot(discord.Client):
 
     async def refuse_rate(self, inter, wait):
         await inter.response.send_message(f'Slow down a little: try again in {wait} s.', ephemeral=True)
+
+    # ---- conversation
+    async def on_message(self, message):
+        """Someone mentioned the bot or replied to it. Everything else is ignored."""
+        if (message.author.bot or message.webhook_id or message.guild is None
+                or message.guild.id != self.cfg['guild_id'] or self.talk is None or self.user is None
+                or message.type not in (discord.MessageType.default, discord.MessageType.reply)
+                or self.user.id not in [u.id for u in message.mentions]):
+            return
+        # The same exact-id check as every owner command.
+        owner = core.owner_allowed(self.cfg, message.guild.id, message.author.id, self.application_id,
+                                   self.owner_verified)
+        if not owner and not self.listed(message.channel):
+            return
+        wait = self.limits.check('owner-chat' if owner else 'chat', message.author.id)
+        if wait:
+            if not self.limits.check('slow', message.author.id):
+                await self.say(message, f'Slow down a little: try again in {wait} s.')
+            return
+        try:
+            async with message.channel.typing():
+                await self.converse(message, owner)
+        except Exception as e:  # noqa: BLE001 - one bad message never stops the bot
+            log.warning('reply failed: %s', type(e).__name__)
+            try:
+                await self.say(message, 'Something went wrong on my side. Please try again in a minute.')
+            except discord.HTTPException:
+                pass
+
+    async def say(self, message, text, **kw):
+        await message.reply(text[:2000], mention_author=False, allowed_mentions=NO_MENTIONS, suppress_embeds=True, **kw)
+
+    async def replied_to(self, message):
+        """The message this one replies to, or None."""
+        ref = message.reference
+        if ref is None or ref.message_id is None or ref.channel_id != message.channel.id:
+            return None
+        if isinstance(ref.resolved, discord.Message):
+            return ref.resolved
+        try:
+            return await message.channel.fetch_message(ref.message_id)
+        except discord.HTTPException:
+            return None
+
+    async def converse(self, message, owner):
+        text = core.strip_self(message.content, self.user.id)
+        usable = [a for a in message.attachments
+                  if a.content_type in core.IMAGE_TYPES and a.size <= core.IMAGE_MAX_BYTES]
+        images = [core.data_url(a.content_type, await a.read()) for a in usable[:core.IMAGE_MAX_COUNT]]
+        parent = await self.replied_to(message)
+        if not text and not images:
+            if parent is not None and parent.author.id != self.user.id:
+                return await self.say(message, "I can only read messages that mention me, so I can't see that one. "
+                                               'Mention me with the question and I will look it up.')
+            if message.attachments:
+                return await self.say(message, 'I can only read PNG, JPEG, WebP or GIF images up to 5 MB. '
+                                               'Tell me in words what is going on?')
+            return await self.say(message, 'Hi! Mention me with a question about Frame Control, attach a screenshot '
+                                           'if it helps, or use `/report` to send a bug or an idea.')
+        earlier = []
+        if parent is not None and parent.author.id == self.user.id:
+            before = await self.replied_to(parent)
+            if before is not None:
+                earlier.append(core.strip_self(before.content, self.user.id))
+            earlier.append(parent.content)
+        out = await asyncio.to_thread(self.talk.reply, text, earlier, images)
+        if owner and out['kind'] in ('request', 'idea'):
+            return await self.owner_request(message, parent, text, out['title'])
+        buttons = {'view': ReportView(self)} if out['kind'] in ('problem', 'idea', 'request', 'unknown') else {}
+        await self.say(message, out['text'], **buttons)
+        log.info('replied kind=%s images=%d', out['kind'], len(images))
+
+    async def owner_request(self, message, parent, text, title):
+        """The owner's own words go to the PM thread. That is all the bot does with them."""
+        title = title or text[:80]
+        rid = core.owner_request_id(title)
+        about = parent if parent is not None and parent.author.id not in (self.user.id, message.author.id) else None
+        if message.attachments:
+            text += f'\n[{len(message.attachments)} attachment(s) on the Discord message]'
+        sent = await self.send_pm(core.owner_chat_message(text, message.jump_url, rid,
+                                                          about.jump_url if about else '',
+                                                          about.content if about else ''))
+        await asyncio.to_thread(self.store.log_owner_request, 'chat', title, sent, rid)
+        await self.say(message, f'Passed to the project manager ({rid}).' if sent else
+                       f"I couldn't reach the project manager ({rid}), so nothing was sent. Please try again later.")
+        log.info('owner request %s sent=%s', rid, sent)
 
     async def open_issues(self):
         loop_now = self.loop.time()
@@ -259,6 +336,41 @@ class Bot(discord.Client):
                 raise
             self.store.mark_release(tag)
             log.info('posted release %s', tag)
+
+
+class ReportView(discord.ui.View):
+    """Under a reply the docs couldn't settle: opens the same form as /report."""
+
+    def __init__(self, bot):
+        super().__init__(timeout=None)
+        self.bot = bot
+
+    async def open(self, inter, kind):
+        if not self.bot.channel_ok(inter):
+            return await self.bot.refuse_channel(inter)
+        wait = self.bot.limits.check('report', inter.user.id)
+        if wait:
+            return await self.bot.refuse_rate(inter, wait)
+        # Only the person who wrote the message gets it prefilled.
+        ref = inter.message.reference if inter.message else None
+        asked = (ref.cached_message or ref.resolved) if ref else None
+        mine = isinstance(asked, discord.Message) and asked.author.id == inter.user.id
+        prefill = core.strip_self(asked.content, self.bot.user.id) if mine else ''
+        await inter.response.send_modal(ReportModal(self.bot, kind, prefill=prefill))
+
+    @discord.ui.button(label='Report a bug', custom_id='frame-control:report:bug', style=discord.ButtonStyle.secondary)
+    async def bug(self, inter, _button):
+        await self.open(inter, 'bug')
+
+    @discord.ui.button(label='Suggest an idea', custom_id='frame-control:report:idea',
+                       style=discord.ButtonStyle.secondary)
+    async def idea(self, inter, _button):
+        await self.open(inter, 'idea')
+
+    @discord.ui.button(label='Ask the maintainer', custom_id='frame-control:report:question',
+                       style=discord.ButtonStyle.secondary)
+    async def question(self, inter, _button):
+        await self.open(inter, 'question')
 
 
 class ReportModal(discord.ui.Modal):
@@ -431,7 +543,7 @@ def main(argv=None):
         print(core.Answerer(core.Index(chunks), judge).answer(args.ask)[0])
         return 0
     try:
-        Bot(cfg).run(read_token(cfg), log_handler=None)
+        Bot(cfg).run(core.read_token(cfg), log_handler=None)
     except StartupRefused as e:
         log.error('startup refused: %s', e)
         return 2

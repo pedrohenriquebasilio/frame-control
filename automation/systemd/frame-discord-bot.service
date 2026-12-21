@@ -1,5 +1,5 @@
 [Unit]
-Description=Frame Control Discord bot: /ask, /report, release posts (saphid/frame-control)
+Description=Frame Control Discord bot: mentions, /ask, /report, release posts (saphid/frame-control)
 After=network-online.target
 
 [Service]
