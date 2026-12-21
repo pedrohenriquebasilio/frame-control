@@ -3175,6 +3175,21 @@ class _CdpPage:
         res = self.call("Page.captureScreenshot", {"format": "png"})
         Path(path).write_bytes(base64.b64decode(res["data"]))
 
+    def click(self, selector):
+        # A DOM click also works on hidden or covered buttons. Hit-test the rendered control.
+        point = self.wait_for(f"""(() => {{
+            const el = document.querySelector({json.dumps(selector)});
+            if (!el || el.disabled) return;
+            el.scrollIntoView({{block: 'center', behavior: 'instant'}});
+            const rect = el.getBoundingClientRect();
+            const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+            if (el.contains(document.elementFromPoint(x, y))) return {{x, y}};
+        }})()""")
+        for event in ("mousePressed", "mouseReleased"):
+            self.call("Input.dispatchMouseEvent", {
+                "type": event, "button": "left", "clickCount": 1, **point,
+            })
+
 
 def _free_port():
     with socket.socket() as s:
@@ -3893,12 +3908,70 @@ class RealServerAndBrowserE2ETest(unittest.TestCase):
         self.addCleanup(_cleanup)
         return listener
 
+    def _check_empty_library_and_import_routes(self, page, proof_dir):
+        def capture(name):
+            if proof_dir:
+                Path(proof_dir).mkdir(parents=True, exist_ok=True)
+                page.screenshot(Path(proof_dir) / name)
+
+        def check_scan_and_cancel(proof=None):
+            page.wait_for("document.querySelector('#existingImportDlg').open && "
+                          "document.querySelector('#existingImportList').innerText.includes('Quest Media Player')")
+            self.assertFalse(page.eval("document.querySelector('#installChooser').open"))
+            self.assertTrue(page.eval("document.querySelector('#existingImportError').hidden"))
+            self.assertFalse(page.eval("document.querySelector('#existingImportGo').disabled"))
+            if proof:
+                capture(proof)
+            self.assertTrue(page.eval("""(() => {
+                const go = document.querySelector('#existingImportGo');
+                const rect = go.getBoundingClientRect();
+                return document.elementFromPoint(rect.left + rect.width / 2, rect.bottom - 1) === go;
+            })()"""), "Import selected should be visible without scrolling the dialog")
+            page.click("#existingImportCancel")
+            page.wait_for("!document.querySelector('#existingImportDlg').open")
+
+        page.wait_for("!!document.querySelector('#andApps .lib-empty [data-import-existing]')")
+        capture("empty-apps.png")
+        page.click("#andApps .lib-empty [data-import-existing]")
+        check_scan_and_cancel()
+
+        page.click('[data-page="apps"] [data-open-install]')
+        capture("choose-import.png")
+        page.click("#installImportExisting")
+        check_scan_and_cancel()
+
+        page.click('#nav a[href="#games"]')
+        page.click('#libraryScope [data-scope="installed"]')
+        page.click('#librarySources [data-library-source="sideloaded"]')
+        page.wait_for("!document.querySelector('#titleList').textContent.includes('Loading…')")
+        capture("sideloaded.png")
+        page.click("#sideloadImportExisting")
+        check_scan_and_cancel()
+
+        page.click('[data-page="games"] [data-open-install]')
+        page.call("Network.enable")
+        page.call("Network.setBlockedURLs", {"urls": ["*/api/imported"]})
+        page.click("#installImportExisting")
+        page.wait_for("!document.querySelector('#existingImportError').hidden")
+        capture("scan-failed.png")
+        self.assertIn("Rescan", page.eval("document.querySelector('#existingImportStatus').innerText"))
+        self.assertEqual(page.eval("document.querySelector('#existingImportSelectionNote').innerText"), "")
+        self.assertTrue(page.eval("document.querySelector('#existingImportGo').disabled"))
+        page.call("Network.setBlockedURLs", {"urls": []})
+        page.click("#existingImportScan")
+        check_scan_and_cancel("rescan.png")
+        page.click('#nav a[href="#apps"]')
+        page.wait_for("!!document.querySelector('#andApps .lib-empty')")
+
     def test_full_ui_import_cancel_reload_open_stale_and_remove_flow(self):
         proof_dir = os.environ.get("FRAME_PROOF_DIR")
         with tempfile.TemporaryDirectory(prefix="fc-e2e-existing-") as tmp:
             tmp_path = Path(tmp)
             hs = make_synthetic_headset(tmp_path / "headset", machine_id="headset-browser-e2e-01")
             before_tree = snapshot_tree(hs["home"])
+            # Start with only external apps, then put the managed fixture back for the populated view.
+            managed = hs["home"] / "Applications/Android/org.fc.managed"
+            managed.rename(tmp_path / "managed")
 
             data_dir = tmp_path / "data"
             ssh_dir = tmp_path / "ssh_dir"
@@ -4056,8 +4129,15 @@ sys.exit(p.returncode)
                 page = _CdpPage(ws_url)
                 page.call("Page.enable")
                 page.call("Emulation.setDeviceMetricsOverride", {
+                    "width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": True,
+                })
+                self._check_empty_library_and_import_routes(page, proof_dir)
+                (tmp_path / "managed").rename(managed)
+                self.assertEqual(before_tree, snapshot_tree(hs["home"]))
+                page.call("Emulation.setDeviceMetricsOverride", {
                     "width": 1280, "height": 900, "deviceScaleFactor": 1, "mobile": False,
                 })
+                page.call("Page.reload", {"ignoreCache": True})
 
                 # 1. BEFORE import: Apps -> Installed shows only FC Managed App; external apps are invisible!
                 page.wait_for("document.querySelector('#andApps')?.textContent?.includes('FC Managed App')")
@@ -4070,7 +4150,7 @@ sys.exit(p.returncode)
                     page.screenshot(Path(proof_dir) / "01-before-import.png")
 
                 # 2. Click Import existing… -> modal opens and discovers external apps
-                page.eval("document.getElementById('importExistingBtn').click()")
+                page.click("#importExistingBtn")
                 page.wait_for("document.getElementById('existingImportDlg').open && document.querySelectorAll('#existingImportList input[type=checkbox]').length >= 4")
                 modal_text = page.eval("document.getElementById('existingImportDlg').textContent")
                 self.assertIn("Quest Media Player", modal_text)
@@ -4082,14 +4162,17 @@ sys.exit(p.returncode)
                     page.screenshot(Path(proof_dir) / "02-import-modal-discovered.png")
 
                 # 3. Cancel flow: clicking Cancel closes modal and imports ZERO items
-                page.eval("document.getElementById('existingImportCancel').click()")
+                page.click("#existingImportCancel")
                 page.wait_for("!document.getElementById('existingImportDlg').open")
                 self.assertEqual(page.eval("document.querySelectorAll('[data-imp-card]').length"), 0)
 
                 # 4. Re-open, select recommended items, click Import selected
-                page.eval("document.getElementById('importExistingBtn').click()")
+                page.click("#importExistingBtn")
                 page.wait_for("document.getElementById('existingImportDlg').open && !document.getElementById('existingImportGo').disabled")
-                page.eval("document.getElementById('existingImportGo').click()")
+                page.click("#existingImportSelectNone")
+                self.assertTrue(page.eval("document.querySelector('#existingImportGo').disabled"))
+                page.click("#existingImportSelectRec")
+                page.click("#existingImportGo")
                 page.wait_for("!document.getElementById('existingImportDlg').open && document.querySelectorAll('[data-imp-card]').length >= 3")
 
                 # 5. FULL PAGE RELOAD: verify imported apps persist in the normal Apps -> Installed library!
@@ -4133,12 +4216,9 @@ sys.exit(p.returncode)
                 # 7. Stale target refresh in UI: remove Heroic binary on synthetic headset -> Refresh status shows Target missing
                 saved_heroic = hs["heroic"].read_bytes()
                 hs["heroic"].unlink()
-                page.eval("""(() => {
-                  const card = [...document.querySelectorAll('[data-imp-card]')].find(el => el.textContent.includes('Heroic Games'));
-                  card.querySelector('[data-imp-details]').click();
-                })()""")
+                page.click('[data-imp-card] [aria-label="More for Heroic Games"]')
                 page.wait_for("document.getElementById('installedDetail').open && document.getElementById('installedDetailBody').textContent.includes('Heroic Games')")
-                page.eval("document.querySelector('#installedDetailBody [data-imp=\"refresh\"]').click()")
+                page.click('#installedDetailBody [data-imp="refresh"]')
                 page.wait_for(
                     "(() => {"
                     " const body = document.getElementById('installedDetailBody');"
@@ -4154,8 +4234,13 @@ sys.exit(p.returncode)
                 hs["heroic"].write_bytes(saved_heroic)
                 hs["heroic"].chmod(0o755)
 
-                # 8. Remove reference ONLY from UI (override window.confirm -> true)
-                page.eval("window.confirm = () => true; document.querySelector('#installedDetailBody [data-imp=\"remove\"]').click()")
+                # 8. Declining keeps the reference. Confirming removes only the local entry.
+                page.eval("window.confirm = message => { window.promptText = message; return false; }")
+                page.click('#installedDetailBody [data-imp="remove"]')
+                self.assertIn("Only the reference", page.eval("window.promptText"))
+                self.assertTrue(page.eval("document.querySelector('#installedDetail').open"))
+                page.eval("window.confirm = () => true")
+                page.click('#installedDetailBody [data-imp="remove"]')
                 page.wait_for("!document.getElementById('installedDetail').open && !document.getElementById('andApps').textContent.includes('Heroic Games')")
 
                 # Reload page: Heroic Games stays removed, Quest Media Player stays persisted!
@@ -4164,6 +4249,10 @@ sys.exit(p.returncode)
                 reloaded_text = page.eval("document.querySelector('#andApps').textContent")
                 self.assertNotIn("Heroic Games", reloaded_text)
                 self.assertIn("Quest Media Player", reloaded_text)
+                page.click("#importExistingBtn")
+                page.wait_for("document.querySelector('#existingImportList').innerText.includes('Heroic Games')")
+                self.assertNotIn("Quest Media Player", page.eval("document.querySelector('#existingImportList').innerText"))
+                page.click("#existingImportCancel")
 
                 # Data preservation proof: synthetic headset files & saves are byte-for-byte identical!
                 self.assertEqual(before_tree, snapshot_tree(hs["home"]))
