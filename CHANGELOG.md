@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Phone notifications**: Turn on works on a Frame that has never had KDE
+  Connect. It used to fail every time with "KDE Connect isn't on the Frame yet"
+  unless you had already used Frame Control's keyboard or trackpad.
+
 - **Phone notifications**: KDE Connect on the Frame no longer crashes when
   the phone drops off Wi-Fi, or clears a notification, while that
   notification's icon is still arriving. A tester with a Samsung foldable hit
