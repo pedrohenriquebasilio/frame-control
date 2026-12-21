@@ -36,7 +36,10 @@
   };
   const PAD_MODIFIERS = [["ctrlKey", [29, 97]], ["altKey", [56, 100]], ["shiftKey", [42, 54]], ["metaKey", [125, 126]]];
   const PAD_MODIFIER_CODES = new Set(PAD_MODIFIERS.flatMap(([, codes]) => codes));
-  const PAD_SHORTCUTS = { copy: [29, 46], paste: [29, 47], undo: [29, 44], switch: [56, 15], terminal: [29, 56, 20], super: [125] };
+  const PAD_SHORTCUTS = {
+    copy: [29, 46], paste: [29, 47], undo: [29, 44], switch: [56, 15],
+    nextTab: [29, 15], previousTab: [29, 42, 15], terminal: [29, 56, 20], super: [125],
+  };
   const PAD_SPEED = 1.6, PAD_SCROLL_STEP = 18;
 
   const isMoveEvent = e => ("fx" in e || "dx" in e) && !("button" in e) && !("key" in e);
@@ -499,20 +502,24 @@
       padShow({ state: "off" });
     }
 
-    async function padFlush() {
-      if (pad.sending || !pad.queue.length || pad.state !== "ready") return;
+    async function padFlush(shortcut = null) {
+      if (pad.sending || (!shortcut && !pad.queue.length) || pad.state !== "ready") return;
       pad.sending = true;
       const gen = shared.devGen;
-      const events = pad.queue.splice(0, 200);
+      const events = shortcut || pad.queue.splice(0, 200);
       try {
         const status = await api("/api/input", { events });
         if (gen !== shared.devGen) return;
+        if (!status.sent && shortcut) {
+          padShow({ state: "error", message: status.message || "Shortcut not sent. Reconnect and check the focused panel." });
+          return;
+        }
         if (!status.sent) padKeep(events);
         if (status.state !== "ready" || status.queued) padShow(status);
       } catch (e) {
         if (gen !== shared.devGen) return;
-        padKeep(events);
-        padShow({ state: "error", message: e.message });
+        if (!shortcut) padKeep(events);
+        padShow({ state: "error", message: shortcut ? "Shortcut unconfirmed. Check the headset before sending again." : e.message });
       } finally {
         if (gen === shared.devGen) {
           pad.sending = false;
@@ -569,9 +576,32 @@
 
     function padShortcut(name) {
       const codes = PAD_SHORTCUTS[name] || (/^F([1-9]|1[0-2])$/.test(name) ? [EVDEV[name]] : null);
-      if (!codes || pad.state !== "ready" || padKeyboardBusy()) return;
-      codes.forEach(code => padSend({ keyCode: code, down: true }));
-      [...codes].reverse().forEach(code => padSend({ keyCode: code, down: false }));
+      if (!Array.isArray(codes) || pad.state !== "ready" || padKeyboardBusy()) return;
+      if (pad.keys.size) {
+        $("padHint").textContent = "Release held keys before sending a shortcut.";
+        return;
+      }
+      // Send the whole chord in one request. Replaying after reconnect could
+      // switch twice or act on a different panel.
+      padFlush([
+        ...codes.map(keyCode => ({ keyCode, down: true })),
+        ...[...codes].reverse().map(keyCode => ({ keyCode, down: false })),
+      ]);
+    }
+
+    async function showDashboard() {
+      const button = $("padDashboard"), gen = shared.devGen;
+      padStopCapture();
+      if (padKeyboardBusy()) return toast("Wait for queued input to finish before switching panels.", true);
+      button.disabled = true;
+      try {
+        await api("/api/panels", { action: "focus", key: "valve.steam.gamepadui.main" });
+        if (gen === shared.devGen) toast("Asked SteamVR to show the dashboard.");
+      } catch (e) {
+        if (gen === shared.devGen) toast(e.message, true);
+      } finally {
+        button.disabled = false;
+      }
     }
 
     function padLift(e) {
@@ -672,6 +702,7 @@
 
       // Pad bindings
       if ($("padOn")) $("padOn").onclick = padStart;
+      if ($("padDashboard")) $("padDashboard").onclick = showDashboard;
       if ($("padSendShortcut")) $("padSendShortcut").onclick = () => padShortcut($("padShortcut").value);
       const padArea = $("padArea");
       if (padArea?.addEventListener) {

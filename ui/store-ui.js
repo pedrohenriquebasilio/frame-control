@@ -32,7 +32,7 @@
     { id: "moonlight", kind: "flatpak", flatpak: "com.moonlight_stream.Moonlight", name: "Moonlight", desc: "Stream PC games to a floating panel" },
     { id: "vlc", kind: "flatpak", flatpak: "org.videolan.VLC", name: "VLC", desc: "Play local videos and network media" },
     { id: "firefox", kind: "flatpak", flatpak: "org.mozilla.firefox", name: "Firefox", desc: "Desktop web browser on the Frame" },
-    { id: "chromium", kind: "flatpak", flatpak: "org.chromium.Chromium", name: "Chromium", desc: "Web apps and WebXR in the headset" },
+    { id: "chromium", kind: "flatpak", flatpak: "org.chromium.Chromium", name: "Chromium", desc: "Web apps in a panel. Chromium XR is a separate install." },
     { id: "android-browse", kind: "nav", target: "browse", name: "Android & F-Droid store", desc: "Browse VR, emulator and panel APKs", cta: "Browse" },
     { id: "sideload", kind: "action", action: "install", name: "Sideload an APK or game", desc: "Install a file, SideQuest backup or catalog", cta: "Add & install" },
   ];

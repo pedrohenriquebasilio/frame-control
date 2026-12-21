@@ -9,6 +9,34 @@ a build script for an x86-64 Linux host, the SO_PEERCRED patch, and a
 Frame-side installer that adds "Chromium XR" to the Steam library. This page
 keeps the findings and what was verified on this Frame.
 
+## Get back to a browser tab
+
+1. Use the player's **Exit VR** control. If you can't reach it, open
+   **Tools → Type on the headset → Show Steam dashboard** on the companion.
+   This requests the SteamVR dashboard and leaves the browser running.
+2. In [Panel switcher](panels.md#frame-controls-panel-switcher), choose **Show**
+   beside the browser. Check which panel has focus before sending keys.
+   Use the **Esc** button if the player handles Escape. Physical Esc releases
+   keyboard capture on the companion.
+3. Use **Send shortcut** for Ctrl+Tab or Ctrl+Shift+Tab to switch tabs and
+   return to the player. Alt+Tab switches windows inside a desktop. For a
+   shared Mac or Windows display, use the viewer's own switch button.
+   Switching focus alone doesn't guarantee an XR session ends. Only try
+   **Enter VR** again after the player returns to its ordinary controls.
+
+For local side-by-side or over-under files, choose [Media player](vr-video.md).
+It accepts half and full packing in either eye order. A 2D desktop panel
+doesn't acquire stereo depth by switching layouts.
+
+**Frame check, 2026-12-21.** On build `20261103.6153824`, the sandboxed
+Chromium XR 157.0.8088.0 binary ran a local test player with a generated stereo
+video stream, a private profile and a virtual X display. WebXR delivered two
+views. Both the player's exit button and its Escape handler ended a session.
+The same page kept playing through a tab switch and back, with controls
+enabled. **Re-entry remains unreliable.** Chromium accepted a second session
+but it ended before delivering another frame. The page survived. This check
+didn't exercise the Steam launcher, a third-party player, or worn visibility.
+
 ## Why Flathub Chromium can't
 
 **Verified 2026-09-25** (Frame BUILD_ID 20260922.6101926, Flathub

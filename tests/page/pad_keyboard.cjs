@@ -10,8 +10,8 @@ function between(start, end) {
   assert.ok(a >= 0 && b > a, start);
   return html.slice(a, b);
 }
-function fixture() {
-  const sent = [], listeners = {}, elements = {};
+function fixture(request) {
+  const sent = [], listeners = {}, elements = {}, notices = [], shared = {devGen: 0};
   const on = (target, name, fn) => (listeners[target + ':' + name] ||= []).push(fn);
   const el = id => elements[id] ||= {
     id, textContent: '', value: '', hidden: false, disabled: false,
@@ -33,13 +33,14 @@ function fixture() {
     document: doc,
     window: win,
     $: el,
-    api: (_path, body) => {
+    api: (path, body) => {
       if (body?.events) sent.push(...body.events.map(e => JSON.parse(JSON.stringify(e))));
-      return new Promise(() => {});
+      return request ? request(body, path) : new Promise(() => {});
     },
     setTimeout: () => 0,
     clearTimeout() {},
-    shared: {devGen: 0},
+    toast: (...args) => notices.push(args),
+    shared,
   });
   ui.pad.state = 'ready';
   ui.pad.captured = true;
@@ -50,7 +51,7 @@ function fixture() {
     return e;
   }
   return {
-    ui,
+    ui, notices, shared,
     context: {pad: ui.pad, document: doc, window: win},
     get events() { return [...sent, ...ui.pad.queue.map(e => JSON.parse(JSON.stringify(e)))]; },
     el,
@@ -92,7 +93,10 @@ function vectors() {
     [...codes].reverse().forEach((code,i)=>f.key(code,false,i===0?flags:
       code==='AltLeft'&&codes.includes('ControlLeft')?{ctrlKey:true}:{}));
   });
-  for (const [name,codes] of Object.entries({copy:[29,46],paste:[29,47],undo:[29,44],switch:[56,15],terminal:[29,56,20],super:[125]})) {
+  for (const [name,codes] of Object.entries({
+    copy:[29,46],paste:[29,47],undo:[29,44],switch:[56,15],
+    nextTab:[29,15],previousTab:[29,42,15],terminal:[29,56,20],super:[125],
+  })) {
     scenario('menu-'+name,tap(codes),f=>f.shortcut(name));
   }
   for (let i=1;i<=12;i++) scenario('menu-F'+i,tap([i<=10?58+i:76+i]),f=>f.shortcut('F'+i));
@@ -144,6 +148,72 @@ else {
       if (v.events.every(e=>'keyCode' in e)) assert.deepEqual(v.events.map(e=>[e.keyCode,e.down]),v.expected,v.name);
     }
   });
+  test('menu sends a complete chord together and never repeats it after a lost reply', async () => {
+    const requests = [];
+    const f = fixture(body => {
+      requests.push(body.events.map(e => [e.keyCode, e.down]));
+      return requests.length === 1 ? Promise.reject(Error('Lost reply')) : Promise.resolve({state:'ready',sent:true});
+    });
+    f.shortcut('switch');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(requests, [tap([56,15])]);
+    assert.equal(f.ui.pad.state, 'error');
+    f.ui.padShow({state:'ready'});
+    assert.deepEqual(requests, [tap([56,15])]);
+    f.shortcut('previousTab');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(requests, [tap([56,15]), tap([29,42,15])]);
+    assert.equal(f.ui.pad.sending, false);
+  });
+  test('held keys block a shortcut and refused input is discarded on reset', async () => {
+    const f = fixture(async () => ({state:'starting', sent:false}));
+    f.ui.pad.keys.add(29);
+    f.shortcut('nextTab');
+    assert.deepEqual(f.events, []);
+    f.ui.pad.keys.clear();
+    f.shortcut('nextTab');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.ui.pad.state, 'error');
+    assert.deepEqual(f.ui.pad.queue, []);
+    f.ui.padReset();
+    assert.equal(f.ui.pad.state, 'off');
+    assert.equal(f.ui.pad.sending, false);
+    assert.deepEqual(f.events.map(e=>[e.keyCode,e.down]), tap([29,15]));
+  });
+  test('dashboard works with typing off, recovers from failure and ignores old device replies', async () => {
+    const requests = [];
+    const f = fixture((body,path) => new Promise((resolve,reject) => requests.push({body,path,resolve,reject})));
+    f.ui.padReset();
+    const button = f.el('padDashboard');
+    const failed = button.onclick();
+    assert.equal(button.disabled, true);
+    assert.equal(requests[0].path, '/api/panels');
+    assert.deepEqual(requests[0].body, {action:'focus',key:'valve.steam.gamepadui.main'});
+    requests[0].reject(Error('Dashboard unavailable'));
+    await failed;
+    assert.equal(button.disabled, false);
+    assert.deepEqual(f.notices, [['Dashboard unavailable',true]]);
+    const retry = button.onclick();
+    requests[1].resolve({});
+    await retry;
+    assert.match(f.notices[1][0], /Asked SteamVR/);
+    const old = button.onclick();
+    f.shared.devGen++;
+    f.ui.padReset();
+    requests[2].reject(Error('Old headset'));
+    await old;
+    assert.equal(f.notices.length, 2);
+    assert.equal(button.disabled, false);
+    assert.equal(f.ui.pad.state, 'off');
+    assert.deepEqual(f.events, []);
+  });
+  test('dashboard cannot redirect pending typing', async () => {
+    const f = fixture(() => assert.fail('unexpected dashboard request'));
+    f.ui.pad.queued = 1;
+    await f.el('padDashboard').onclick();
+    assert.equal(f.ui.pad.captured, false);
+    assert.match(f.notices[0][0], /Wait for queued input/);
+  });
   test('Esc releases capture instead of claiming the browser can forward it',()=>{
     const f=fixture();f.key('ControlLeft',true,{ctrlKey:true});f.key('Escape',true);
     assert.equal(f.context.pad.captured,false);
@@ -165,6 +235,8 @@ else {
   });
   test('host-reserved shortcut note and controls live inside the typing tool',()=>{
     const section=between('id="pad"','</section>');
-    for(const text of ['padShortcut','padSendShortcut','Esc stops mouse/keyboard capture','Alt+Tab','Command sends Linux Super']) assert.ok(section.includes(text),text);
+    for(const text of ['padShortcut','padSendShortcut','Esc stops mouse/keyboard capture','Alt+Tab',
+      'value="nextTab"','value="previousTab"','Command sends Linux Super','id="padDashboard"',
+      'href="#panels"','href="#media"']) assert.ok(section.includes(text),text);
   });
 }

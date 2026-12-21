@@ -49,13 +49,15 @@ def run(args):
 
 def parse_overlays(text):
     """Only main dashboard panels, never their thumbnails, layers or cursors.
-    vrcmd output verified on SteamVR 2.18.1, BUILD_ID 20260925.6191901.
+    BUILD_ID 20261103.6153824 puts the flags and handle on the main line.
+    On 20260925.6191901 they were on the following line.
     """
     if not isinstance(text, str) or '---- OVERLAYS ----' not in text:
         raise PanelError('SteamVR did not return its panel list. Is the headset awake?')
     panels = []
     for line in text.splitlines():
-        m = re.fullmatch(r"'([^']+)' -- '(.*)', (.*?) VROverlayType_Dashboard_Main\s*", line)
+        m = re.fullmatch(r"'([^']+)' -- '(.*)', (.*?) VROverlayType_Dashboard_Main"
+                         r"(?:\s+flags=0x[0-9a-fA-F]+\b.*)?\s*", line)
         if m and KEY.fullmatch(m[1]):
             panels.append({'key': m[1], 'title': 'Panel switcher' if m[1] == PANEL_KEY else m[2] or m[1],
                            'visible': 'not_visible' not in m[3]})

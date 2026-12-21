@@ -706,6 +706,8 @@
         <option value="paste">Ctrl+V — Paste headset clipboard</option>
         <option value="undo">Ctrl+Z — Undo</option>
         <option value="switch">Alt+Tab — Switch window</option>
+        <option value="nextTab">Ctrl+Tab — Next tab</option>
+        <option value="previousTab">Ctrl+Shift+Tab — Previous tab</option>
         <option value="terminal">Ctrl+Alt+T — Open terminal</option>
         <option value="super">Super / Windows / Command</option>
         <optgroup label="Function keys">
@@ -723,6 +725,12 @@
       install and no internet needed. Accents and emoji go through KDE Connect, which comes with Frame Control and starts
       the first time you type one (it copies Valve's build for the Frame, 3.6 MB, into your home folder there). <a href="#" data-about>Licences</a></div>
     </div>
+    <div class="shelf-head" style="margin-top:18px"><h2>SteamVR controls</h2><span class="spacer"></span>
+      <button class="small" id="padDashboard">Show Steam dashboard</button>
+    </div>
+    <div class="hint">Opening the dashboard keeps the app running. For WebXR, bring the browser forward
+      with the <a href="#panels">Panel switcher</a> and use the player's Exit VR control. Esc and tab shortcuts
+      go to the focused panel and may leave VR running. For local SBS or over-under files, open <a href="#media">Media player</a>.</div>
     <div class="shelf-head" style="margin-top:18px"><h2>Clipboard</h2></div>
     <textarea id="clipText" placeholder="Text to put on the Frame's clipboard…"></textarea>
     <div class="row" style="margin-top:8px">

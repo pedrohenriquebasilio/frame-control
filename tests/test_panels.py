@@ -57,6 +57,19 @@ class Panels(unittest.TestCase):
                 panels.focus(key)
         self.assertEqual(run.call_count, 1)  # only valid-looking 'missing' enumerates
 
+    def test_dashboard_recovery_rechecks_inline_flags_and_rejects_thumbnail_only(self):
+        key = 'valve.steam.gamepadui.main'
+        header = '---- OVERLAYS ----\n'
+        main = (f"'{key}' -- 'Steam', size=0x0 not_visible VROverlayType_Dashboard_Main "
+                "flags=0x69a28000 dashboard, smooth_scroll, is_premult overlayhandle=0x0000002800000019\n")
+        thumb = main.replace(key, key + '.thumb').replace('_Main ', '_Thumbnail ')
+        with patch.object(panels, 'run', side_effect=[header + thumb, header + thumb + main, '']) as run:
+            with self.assertRaises(panels.PanelError):
+                panels.focus(key)
+            self.assertEqual(panels.focus(key)['requested'], key)
+            self.assertEqual([c.args[0] for c in run.call_args_list],
+                             [[panels.VRCMD, '--overlays']] * 2 + [[panels.VRCMD, '--showdashboard', key]])
+
     def test_run_uses_utf8_replace_and_parse_overlays_guards_non_string(self):
         seen = {}
 

@@ -122,6 +122,7 @@ test('First-day essentials stays hidden when offline or invalid, shows on connec
   assert.match(listHtml, /Installed ✓/);
   assert.match(listHtml, /Installing…/);
   assert.match(listHtml, /data-quick="org\.chromium\.Chromium"/);
+  assert.match(listHtml, /Chromium XR is a separate install/);
   assert.doesNotMatch(listHtml, /data-quick="com\.moonlight_stream\.Moonlight"/);
   assert.match(listHtml, /2 on Frame/);
 
