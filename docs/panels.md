@@ -203,6 +203,45 @@ the shared lock. The device results elsewhere in this page are the earlier
 HTTP focus is not evidence of worn-headset laser input. Follow the
 [shared-device test procedure](testing.md#headset-smoke-test) for the next run.
 
+## Reopen panels by group
+
+In the computer app, open **Tools → Panel switcher → New group**. Enter a
+name such as *Couch*, check the open panels you want and choose **Save group**.
+Select the group again to refresh its members. Check the current titles and
+choose **Reopen** on the panel you want to bring forward. SteamVR takes one
+focus request at a time. Selecting a group or reconnecting never requests focus.
+**Delete group** removes the saved list and leaves the panels alone.
+
+Groups live on this computer under the paired headset's ID. Only the name
+and Steam dashboard or Gamescope app keys are saved. Viewer keys derived
+from temporary window IDs are excluded. The shared Gamescope desktop can
+contain several windows. Its key identifies the whole desktop. Check what
+is on it before showing it. A title change after the list loads or an
+ambiguous key blocks reopening until you refresh and review the panel.
+
+If a panel is **Missing**, open its source yourself and choose **Refresh**.
+Frame Control never searches by title, launches a closed app, installs
+software or restores a capture session. A chat app such as Discord needs
+an existing dashboard panel or a desktop that already shows it. The
+companion can send a request without Frame controller input. SteamVR
+controls dashboard dismissal, placement and size. This does not provide
+keyboard passthrough or guarantee visibility over a game.
+
+**Verified 2026-12-21** on SteamOS 0.5.7, BUILD_ID `20261103.6153824`.
+The old parser found zero of four main panels because `vrcmd --overlays`
+now prints flags on the same line. The updated helper found all four,
+including Gamescope and Steam. The read-only OpenVR probe measured widths
+of 2.67 m and 2.667 m respectively. Both were hidden dashboard tabs, with
+error 18 from both transform getters. Battery was 100% before and after.
+The test released its shared lock and made no focus, size or runtime changes.
+
+**Offline checks** cover selecting, saving, reopening, missing panels,
+reconnecting and deletion with synthetic dashboard data. A worn check is
+still needed for a larger floating panel and for opening and dismissing a
+desktop with Lighthouse controllers during PC VR. Use a test desktop with
+no private windows, check visibility before and after game launch, and
+confirm that the game continues submitting frames and regains input.
+
 ## Saved spatial layouts: blocked on the current panel route
 
 **Rechecked 2026-10-24**, SteamOS 0.5.6, BUILD_ID `20261015.6141207`,
@@ -248,7 +287,7 @@ reopens; viewer tickets and reconnect keys must not go into a layout file.
 The base Mac stream reconnects after a network break, but that is different
 from recreating windows and their room positions after a reboot.
 
-There is consequently no Save/Restore control yet. A durable layout needs a
+Panel groups save no spatial state. A durable spatial layout needs a
 working transform restore path, stable source identity, and a fresh capture
 permission/ticket flow. The tested gamescope-owned overlay route denies that
 transform operation. A future Frame Control-owned overlay renderer, or a

@@ -3,6 +3,7 @@
 Chromium, not an overlay app. Spatial layout limitations: docs/panels.md.
 """
 import argparse
+import hashlib
 import hmac
 import json
 import os
@@ -27,6 +28,10 @@ class PanelError(Exception):
     pass
 
 
+class PanelChanged(PanelError):
+    """Refresh the list before requesting focus again."""
+
+
 class MissingPrerequisite(PanelError):
     """Something the headset needs installed first: what to do, not a fault."""
     NEEDS = ('chromium',)
@@ -49,13 +54,15 @@ def run(args):
 
 def parse_overlays(text):
     """Only main dashboard panels, never their thumbnails, layers or cursors.
-    vrcmd output verified on SteamVR 2.18.1, BUILD_ID 20260925.6191901.
+    BUILD_ID 20261103.6153824 puts the flags and handle on the main line.
+    On 20260925.6191901 they were on the following line.
     """
     if not isinstance(text, str) or '---- OVERLAYS ----' not in text:
         raise PanelError('SteamVR did not return its panel list. Is the headset awake?')
     panels = []
     for line in text.splitlines():
-        m = re.fullmatch(r"'([^']+)' -- '(.*)', (.*?) VROverlayType_Dashboard_Main\s*", line)
+        m = re.fullmatch(r"'([^']+)' -- '(.*)', (.*?) VROverlayType_Dashboard_Main"
+                         r"(?:\s+flags=0x[0-9a-fA-F]+\b.*)?\s*", line)
         if m and KEY.fullmatch(m[1]):
             panels.append({'key': m[1], 'title': 'Panel switcher' if m[1] == PANEL_KEY else m[2] or m[1],
                            'visible': 'not_visible' not in m[3]})
@@ -66,11 +73,19 @@ def state():
     return {'panels': parse_overlays(run([VRCMD, '--overlays']))}
 
 
-def focus(key):
+def revision(panel):
+    """A short-lived check on the displayed title, never a saved identity."""
+    return hashlib.sha256((panel['key'] + '\0' + panel['title']).encode()).hexdigest()
+
+
+def focus(key, expected=None):
     if not isinstance(key, str) or not KEY.fullmatch(key):
         raise PanelError('Choose an open panel.')
-    if key not in {p['key'] for p in state()['panels']}:
-        raise PanelError('That panel has closed. Refresh the list.')
+    matches = [p for p in state()['panels'] if p['key'] == key]
+    if not matches:
+        raise PanelChanged('That panel has closed. Refresh the list.')
+    if len(matches) != 1 or (expected is not None and revision(matches[0]) != expected):
+        raise PanelChanged('That panel changed. Refresh and check it before reopening.')
     run([VRCMD, '--showdashboard', key])
     # vrcmd acknowledges dispatch, not final focus (a game or the user can
     # switch again). Do not report a focus success without observing it.
@@ -336,6 +351,7 @@ def open_switcher(timeout=35):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--focus')
+    parser.add_argument('--expected')
     parser.add_argument('--open', action='store_true')
     parser.add_argument('--serve', action='store_true')
     args = parser.parse_args()
@@ -343,7 +359,11 @@ def main():
         if args.serve:
             serve()
         else:
-            print(json.dumps(open_switcher() if args.open else focus(args.focus) if args.focus else state()))
+            result = open_switcher() if args.open else focus(args.focus, args.expected) if args.focus else state()
+            print(json.dumps(result))
+    except PanelChanged as e:
+        print(json.dumps({'error': str(e), 'changed': True}), flush=True)
+        return 1
     except (PanelError, OSError) as e:
         needs = {'needs': e.needs} if isinstance(e, MissingPrerequisite) else {}
         print(json.dumps({'error': str(e), **needs}), flush=True)

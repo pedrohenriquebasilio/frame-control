@@ -70,6 +70,7 @@ import frame_pcview  # noqa: E402
 import frame_steam_pipewire  # noqa: E402
 import frame_media  # noqa: E402
 import frame_panels  # noqa: E402
+import frame_panel_groups  # noqa: E402
 import frame_quest  # noqa: E402
 import frame_meta  # noqa: E402
 import frame_power  # noqa: E402
@@ -2377,7 +2378,38 @@ def _sweep_one(prefix, d, own=False):
 
 # ---- Panel switcher (same helper on the companion and in the headset) ----
 
-def panels_action(body):
+def panel_group_action(body):
+    """Only the companion asks for groups. Keep the generic list and agent API unchanged."""
+    device = LINK.active_device() if LINK else None
+    action = body.get('action')
+    if not device or device.get('transient'):
+        if action == 'list':
+            return {**panels_action(body), 'groupError': 'Pair this headset to save panel groups.'}
+        raise Failure('Choose a paired headset.', 409)
+    try:
+        if action in ('saveGroup', 'deleteGroup'):
+            groups = frame_panel_groups.groups_for(device['id'], action, body.get('name'), body.get('keys'))
+            return {'groups': groups}
+        groups = frame_panel_groups.groups_for(device['id'])
+    except (ValueError, OSError) as e:
+        message = str(e) if isinstance(e, ValueError) else 'Cannot access panel groups on this computer.'
+        if action == 'list':
+            return {**panels_action(body), 'groupError': message}
+        raise Failure(message, 409) from None
+    if action == 'list':
+        result = panels_action(body)
+        for panel in result['panels']:
+            if frame_panel_groups.eligible(panel['key']):
+                panel['revision'] = frame_panels.revision(panel)
+        return {**result, 'groups': groups}
+    name, key, revision = body.get('name'), body.get('key'), body.get('revision')
+    if (action != 'reopen' or not isinstance(name, str) or key not in groups.get(name, [])
+            or not isinstance(revision, str) or not re.fullmatch('[0-9a-f]{64}', revision)):
+        raise Failure('Refresh and choose a panel in a saved group.', 409)
+    return panels_action({'action': 'focus', 'key': key}, expected=revision)
+
+
+def panels_action(body, expected=None):
     action = body.get("action", "list")
     script = (HERE / "frame_panels.py").read_text(encoding="utf-8")
     if action == "open":
@@ -2393,6 +2425,8 @@ def panels_action(body):
         if not isinstance(key, str) or not frame_panels.KEY.fullmatch(key):
             raise Failure("Choose an open panel.", 400)
         remote = "python3 - --focus " + shlex.quote(key)
+        if expected is not None:
+            remote += " --expected " + shlex.quote(expected)
     else:
         raise Failure("Unknown panel action", 400)
     try:
@@ -2427,7 +2461,8 @@ def _panel_error(stdout):
         return None
     if not isinstance(said, dict) or "error" not in said:
         return None
-    return Failure(str(said["error"]), 409 if said.get("needs") in frame_panels.MissingPrerequisite.NEEDS else 502)
+    expected = said.get("changed") is True or said.get("needs") in frame_panels.MissingPrerequisite.NEEDS
+    return Failure(str(said["error"]), 409 if expected else 502)
 
 
 # ---- Backup and recovery kit (frame_backup.py) ------------------------------
@@ -3202,7 +3237,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_bytes((HERE / 'setup-wizard.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/community-card.js":
                 self.send_bytes((HERE / 'community-card.js').read_bytes(), 'text/javascript; charset=utf-8')
-            elif path in ("/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/voice-worker.js", "/phone-ui.js", "/travel-ui.js", "/phone-calls.js"):
+            elif path in ("/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/voice-worker.js", "/phone-ui.js", "/travel-ui.js", "/phone-calls.js", "/panel-groups.js"):
                 self.send_bytes((HERE / path[1:]).read_bytes(), 'text/javascript; charset=utf-8')
             elif path in VOICE_VENDOR:
                 name, ctype = VOICE_VENDOR[path]
@@ -3495,6 +3530,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise Failure("request body must be a JSON object", 400)
             if path == '/api/power' and body.get('action') == 'start' and LINK and not meant:
                 raise Failure('Observation start needs the intended X-Frame-Device headset', 400)
+            if path == '/api/panels' and body.get('groups') is True:
+                if not meant:
+                    raise Failure('Choose a headset before using panel groups.', 400)
+                handler = panel_group_action
             # Not headset work: switching headsets mustn't wait for (or refuse) these.
             with (contextlib.nullcontext() if path in NOT_HEADSET_WORK else working(meant)):
                 result = handler(body)

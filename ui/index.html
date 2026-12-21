@@ -907,8 +907,8 @@
         <button class="small" id="panelsRefresh">Refresh</button></div>
       <div class="list" id="panelList"><div class="sub">Refresh to see open panels.</div></div>
       <div class="row" style="margin-top:12px"><button class="small action" id="panelsOpen">Open in headset</button></div>
-      <div class="hint">Choose a panel to show it in SteamVR. The headset switcher stays available from Steam's dashboard.
-        Saved spatial layouts are not available yet.</div>
+      <div class="hint">Show requests one SteamVR panel at a time. Groups reopen existing panels only.
+        Use SteamVR for size, placement and returning to your game.</div>
     </section>
 
     <section class="panel" id="storage" hidden>
@@ -1346,6 +1346,7 @@
 <div class="toast" id="toast" popover="manual"></div>
 
 <script src="/connection-ui.js"></script>
+<script src="/panel-groups.js"></script>
 <script src="/capture-ui.js"></script>
 <script src="/store-ui.js"></script>
 <script src="/input-pad.js"></script>
@@ -2987,16 +2988,33 @@ api("/api/host").then(applyHostWording).catch(() => {});
 
 // ---- Panel switcher: our UI over SteamVR's panel API ----
 let panelSeq = 0;
+let panelGroup = "";
+function clearPanelSwitcher(switched) {
+  ++panelSeq;
+  if (switched) panelGroup = "";
+  $("panelList").innerHTML = '<div class="wait">Waiting for the Frame</div>';
+}
 async function loadPanelSwitcher() {
-  const seq = ++panelSeq;
+  const seq = ++panelSeq, device = window.connDevice, list = $("panelList");
+  list.innerHTML = '<div class="wait">Reading open panels…</div>';
+  const request = body => api("/api/panels", {...body, groups: !!device}, device);
+  const showRow = p => `<div class="item"><div class="grow"><div class="t">${esc(p.title)}</div></div>
+    <button class="small" data-panel="${esc(p.key)}">Show</button></div>`;
   try {
-    const s = await api("/api/panels", {action: "list"});
+    const s = await request({action: "list"});
     if (seq !== panelSeq) return;
-    $("panelList").innerHTML = s.panels.length ? s.panels.map(p =>
-      `<div class="item"><div class="grow"><div class="t">${esc(p.title)}</div></div>
-       <button class="small" data-panel="${esc(p.key)}">Show</button></div>`).join("")
-      : '<div class="sub">No open panels.</div>';
-  } catch (e) { if (seq === panelSeq) failed($("panelList"), e); }
+    if (s.groups) {
+      const select = name => {
+        if (seq !== panelSeq) return;
+        panelGroup = name;
+        return loadPanelSwitcher();
+      };
+      renderPanelGroups(s, panelGroup, {list, esc, request, select, showRow});
+    } else {
+      list.innerHTML = (s.groupError ? `<p class="sub">${esc(s.groupError)}</p>` : "") +
+        (s.panels.map(showRow).join("") || '<div class="sub">No open panels.</div>');
+    }
+  } catch (e) { if (seq === panelSeq) failed(list, e); }
 }
 $("panelsRefresh").onclick = loadPanelSwitcher;
 $("panelsOpen").onclick = e => act("Open panel switcher in headset",
@@ -4289,7 +4307,7 @@ connUI = FrameConnectionUI.mount({
     loadTitles, loadRunning, loadDisplays,
     loadShots: q => captureUI?.loadShots(q),
     loadClips: () => captureUI?.loadClips(),
-    loadSteamPipewire, loadMacView, loadPanelSwitcher, loadExtensions,
+    loadSteamPipewire, loadMacView, loadPanelSwitcher, clearPanelSwitcher, loadExtensions,
     loadDecky, loadHeadsetPanel, loadBackups, loadStorage, loadPower,
     renderFirstDay: s => storeUI?.renderFirstDay(s),
     wiConnectionUpdated,

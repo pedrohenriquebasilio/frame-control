@@ -44,6 +44,19 @@ class Panels(unittest.TestCase):
             panels.parse_overlays('SteamVR not running')
         self.assertEqual(panels.parse_overlays('---- OVERLAYS ----'), [])
 
+    def test_inline_flags_on_steamos_057_do_not_hide_dashboard_panels(self):
+        flags = 'flags=0x29a20000 smooth_scroll, is_premult, enable_keyboard, click_stab, no_back overlayhandle=0x12'
+        rows = panels.parse_overlays(f"""---- OVERLAYS ----
+'valve.steam.desktopgame.0' -- 'Gamescope', not_visible VROverlayType_Dashboard_Main {flags}
+'valve.steam.desktopgame.0.thumb' -- 'Thumb', visible VROverlayType_Dashboard_Thumbnail {flags}
+'valve.steam.gamepadui.main' -- 'SteamVR', size=0x0 visible VROverlayType_Dashboard_Main {flags}
+'unrelated' -- 'Other', visible VROverlayType_Dashboard_MainExtra {flags}
+""")
+        self.assertEqual(rows, [
+            {'key': 'valve.steam.desktopgame.0', 'title': 'Gamescope', 'visible': False},
+            {'key': 'valve.steam.gamepadui.main', 'title': 'SteamVR', 'visible': True},
+        ])
+
     @patch.object(panels, 'run', return_value=OVERLAYS)
     def test_focus_revalidates_and_dispatches_without_shell(self, run):
         key = 'valve.steam.desktopgame.12'
