@@ -7,7 +7,7 @@ The software list is a separate, optional convenience.
 
 This is **part of [#25](https://github.com/saphid/frame-control/issues/25)**,
 not completion of the issue. Playspace controls remain blocked on the device
-checks below. The PR stays draft.
+checks below.
 
 ## Our performance HUD
 
@@ -54,7 +54,48 @@ its own xterm, avoiding other threads' windows. Stop checks both PID and Linux
 process start time before sending SIGTERM. It does not stop Steam or SteamVR,
 edit their settings, install a service, or need sudo.
 
-## Playspace, seated height and recenter: paused
+## Check passthrough and seated controls
+
+In **Tools → VR tools → Check button shortcuts**, Frame Control reads the
+installed SteamVR compositor action manifest and default bindings. Custom
+bindings, a streaming host and the game can change what actually happens.
+Missing or unfamiliar mappings get manual guidance.
+
+On SteamOS 0.5.7 (build `20261103.6153824`), the defaults we found were
+
+| Input | SteamVR action |
+|---|---|
+| Headset System, double press | Toggle Room View (passthrough). A single press opens the dashboard. |
+| Gamepad Back, double press | Toggle Room View. A wheel would have to send this gamepad input to SteamVR. |
+| Either Frame controller, double press System | Toggle Room View |
+| Either Frame controller, hold System | Quick recenter. This can overwrite the saved center. |
+
+**Practice while parked.** Pause a VR game, stop recording and sharing, and
+start with Room View off. Select **Check Room View events**. Try the headset
+shortcut once to see the room and again to return. Steer and shift normally
+while stationary. If the view changes unexpectedly or the button is hard to
+use, stay paused and lift the headset. Keep a controller within reach.
+
+The 12-second check uses a background OpenVR client. It counts Room View
+shown/hidden and dashboard activation events in its own queue. One show
+followed by one hide without a dashboard opening is the expected sequence.
+SteamVR can omit events, especially outside a scene app. Verify both views
+yourself. The check cannot identify which button caused a change, see camera
+images or predict whether a shortcut will fire during a race.
+
+**Seated and reclined play.** Prefer the game's seated mode and explicit
+reset view command. SteamVR's seated reset applies to apps using that origin.
+It changes position and yaw while keeping real-world up. For side-lying
+play, check for in-game tilt or roll support. Frame Control never invokes
+`vrcmd --recenter` or OpenVR's `ResetZeroPose`, remaps buttons, watches
+head motion or changes boundaries.
+
+**Verified 2026-12-21** on the locked, unworn Frame above. Both read-only
+checks ran in standby and the event check returned inconclusive with no
+events. The physical gestures, wheel mapping, in-game delivery and accidental
+triggers during a race remain unverified.
+
+## Playspace writes, seated height and remote recenter remain paused
 
 **Verified 2026-09-28:** SteamVR exposes `IVRChaperoneSetup_006` and
 `IVRChaperone_004`. An initial 1 cm seated zero-pose translation committed,

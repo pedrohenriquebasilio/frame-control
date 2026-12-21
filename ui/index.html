@@ -611,8 +611,17 @@
       <button class="small" id="hudStop">Close HUD</button>
     </div>
     <div class="hint">The HUD is ours and uses the Frame’s built-in tools. Place its panel with SteamVR’s Float in World or controller docking controls. It updates every two seconds until closed.</div>
-    <h3>Playspace and seated comfort</h3>
-    <p class="sub" id="comfortNote">Tracking-origin controls are not available yet: reversible changes still need an idle-headset test. Use SteamVR’s recenter and room setup for now. A seated origin only affects apps that use seated tracking; it cannot force a game into seated mode.</p>
+    <h3>Passthrough and seated play</h3>
+    <p class="sub">Read this Frame’s SteamVR defaults without switching views or moving the playspace. Custom bindings and streamed games may differ.</p>
+    <button class="small" id="vrCheck">Check button shortcuts</button>
+    <div id="vrShortcuts" role="status"></div>
+    <div id="vrPractice" hidden>
+      <p class="sub"><strong>Practice while parked.</strong> Pause the game and stop sharing or recording first. Room View can expose your surroundings. Start with it off, try the shortcut to see the room, then repeat to return. Steer and shift to check for stray triggers.</p>
+      <button class="small" id="vrTest">Check Room View events (12 s)</button>
+      <p id="vrResult" role="status"></p>
+    </div>
+    <p class="sub"><strong>Keep a fallback.</strong> If the shortcut is awkward or fires unexpectedly, pause and lift the headset to see the room. Keep a controller within reach.</p>
+    <p class="sub"><strong>Seated or reclined?</strong> Choose seated mode in the game, face forward and use its reset view control. SteamVR’s seated reset affects games using a seated origin and keeps the horizon level. To play on your side, look for tilt or roll in the game.</p>
     <div class="hint">For motion comfort, choose snap-turn, teleport movement and a movement vignette in each game’s settings. SteamVR has no verified universal snap-turn or locomotion-vignette switch.</div>
     <details style="margin-top:16px"><summary>Optional VR software</summary>
       <p class="sub">None of Frame Control’s features needs these apps. Compatibility reports and account ownership are separate. Paid apps can only be installed here when already owned.</p>
@@ -1868,6 +1877,7 @@ function offerTest(m) { return storeUI?.offerTest(m); }
 
 // ---- our VR HUD and optional third-party catalogue ----
 function renderPerformance(s) {
+  if (!s) resetVrChecks();
   const p = s?.performance || {};
   const values = [["Compositor FPS", p.compositorFps, ""], ["Compositor period", p.frameMs, " ms"],
     ["Application FPS", p.appFps, ""], ["Render GPU time", p.gpuMs, " ms"],
@@ -1878,6 +1888,59 @@ function renderPerformance(s) {
 }
 $("hudStart").onclick = () => act("Open HUD", () => api("/api/vr", {action: "hud-start"}), $("hudStart"));
 $("hudStop").onclick = () => act("Close HUD", () => api("/api/vr", {action: "hud-stop"}), $("hudStop"));
+let vrCheckId = 0;
+function resetVrChecks() {
+  vrCheckId++;
+  $("vrShortcuts").replaceChildren();
+  $("vrResult").textContent = "";
+  $("vrPractice").hidden = true;
+  $("vrCheck").disabled = $("vrTest").disabled = false;
+}
+$("vrCheck").onclick = async () => {
+  resetVrChecks();
+  const id = vrCheckId, list = $("vrShortcuts");
+  $("vrCheck").disabled = true;
+  list.textContent = "Checking SteamVR defaults…";
+  try {
+    const d = await api("/api/vr", {action:"comfort-check"});
+    if (id !== vrCheckId) return;
+    const lines = [];
+    if (d.headsetDouble === true) lines.push("Double-press the headset System button to toggle Room View (passthrough)." +
+      (d.headsetDashboard === true ? " A single press opens the dashboard." : ""));
+    if (d.gamepadDouble === true) lines.push("Double-press gamepad Back for Room View. A wheel needs to send that same input to SteamVR.");
+    if (d.controllerDouble === true) lines.push("Double-press System on either Frame controller for Room View.");
+    $("vrPractice").hidden = !lines.length;
+    if (!lines.length) lines.push("No matching Room View shortcut found. Check the bindings in SteamVR.");
+    lines.push(d.controllerHold === true ? "To recenter in SteamVR, face forward and hold System on either Frame controller. This can replace your saved center."
+      : "No controller hold confirmed for recenter. Check the game’s view settings.");
+    list.replaceChildren(...lines.map(text => {
+      const p = document.createElement("p");
+      p.textContent = text;
+      return p;
+    }));
+  } catch {
+    if (id === vrCheckId) list.textContent = "Couldn’t check shortcuts. Reconnect and try again, or check bindings in SteamVR.";
+  } finally {
+    if (id === vrCheckId) $("vrCheck").disabled = false;
+  }
+};
+$("vrTest").onclick = async () => {
+  const id = vrCheckId, result = $("vrResult");
+  $("vrCheck").disabled = $("vrTest").disabled = true;
+  result.textContent = "Stay parked. Try Room View on and off, then check for accidental switches.";
+  try {
+    const data = await api("/api/vr", {action:"room-view-test"});
+    if (id !== vrCheckId) return;
+    result.textContent = data.result === "cycle" ? "SteamVR reported one show and one hide. Confirm you saw both views and no accidental switches before driving."
+      : data.result === "unexpected" ? `SteamVR reported ${data.changes} Room View changes and ${data.dashboards} dashboard openings. Check your view and bindings before retrying.`
+      : data.result === "unknown" ? "No events reported. SteamVR may omit them. Check both views yourself before relying on the shortcut."
+      : "Event check unavailable. Check SteamVR is running and try again.";
+  } catch {
+    if (id === vrCheckId) result.textContent = "Check interrupted. Verify your view, reconnect and try again.";
+  } finally {
+    if (id === vrCheckId) $("vrCheck").disabled = $("vrTest").disabled = false;
+  }
+};
 async function loadUtilities() {
   $("vrUtilitiesRefresh").disabled = true;
   try {
@@ -4250,7 +4313,7 @@ const sharedState = {
   get stateReceivedAt() { return stateReceivedAt; }, set stateReceivedAt(v) { stateReceivedAt = v; },
   get stateRead() { return stateRead; }, set stateRead(v) { stateRead = v; },
   get online() { return online; }, set online(v) { online = v; },
-  get devGen() { return devGen; }, set devGen(v) { devGen = v; },
+  get devGen() { return devGen; }, set devGen(v) { devGen = v; resetVrChecks(); },
   get statusReady() { return statusReady; }, set statusReady(v) { statusReady = v; },
   get telemetryReady() { return telemetryReady; }, set telemetryReady(v) { telemetryReady = v; },
   get volTimer() { return volTimer; }, set volTimer(v) { volTimer = v; },

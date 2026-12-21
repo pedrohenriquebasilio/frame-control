@@ -1,8 +1,9 @@
-"""Frame Control's optional performance HUD, using Frame platform tools only.
+"""Frame Control's performance HUD and read-only SteamVR shortcut checks.
 
 Controls remain blocked pending idle-headset verification; no playspace writes
 are exposed. See docs/vr-utilities.md for the probe evidence and follow-up.
 """
+import ctypes as C
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ import subprocess
 import sys
 import time
 
-from frame_status import battery, max_temp, performance
+from frame_status import OpenVR, battery, max_temp, performance
 
 ROOT = Path.home() / '.local/share/frame-control/vr'
 APPID = '2000250025'
@@ -20,8 +21,8 @@ APPID = '2000250025'
 
 def validate(body):
     action = body.get('action') if isinstance(body, dict) else None
-    if action not in ('hud-start', 'hud-stop'):
-        raise ValueError('VR action must be hud-start or hud-stop; playspace controls are not yet verified')
+    if action not in ('hud-start', 'hud-stop', 'comfort-check', 'room-view-test'):
+        raise ValueError('Unknown VR action. Playspace controls are disabled.')
     return action
 
 
@@ -53,6 +54,111 @@ def _read_saved(path):
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+STEAMVR = Path('/opt/steamvr')
+COMPOSITOR = 'openvr.component.vrcompositor'
+ROOM_VIEW = '/actions/system/in/toggleroomview'
+RECENTER = '/actions/quickrecenter/in/recenter'
+
+
+def _rows(obj, key):
+    rows = obj.get(key) if isinstance(obj, dict) else None
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def _bindings(manifest, device):
+    """Follow only known, local default profiles, never a URL supplied by a binding."""
+    name = f'vrcompositor_bindings_{device}.json'
+    if device == 'gamepad':
+        directory = STEAMVR / 'resources/config'
+        defaults = [r for r in _rows(manifest, 'default_bindings') if r.get('controller_type') == device]
+    else:
+        directory = STEAMVR / 'drivers' / device / 'resources/input'
+        profile = _read_saved(directory / ('input_profile.json' if device == 'frame_hmd'
+                                           else 'frame_controller_profile.json'))
+        inputs = profile.get('input_source')
+        system = inputs.get('/input/system') if isinstance(inputs, dict) else None
+        if (profile.get('controller_type') != device or not isinstance(system, dict)
+                or system.get('type') != 'button' or system.get('click') is not True):
+            return {}
+        defaults = [r for r in _rows(profile, 'default_bindings') if r.get('app_key') == COMPOSITOR]
+    if len(defaults) != 1 or defaults[0].get('binding_url') != name:
+        return {}
+    doc = _read_saved(directory / name)
+    if doc.get('app_key') != COMPOSITOR or doc.get('controller_type') != device:
+        return {}
+    bindings = doc.get('bindings')
+    return bindings if isinstance(bindings, dict) else {}
+
+
+def comfort_controls():
+    manifest = _read_saved(STEAMVR / 'resources/config/vrcompositor_actions.json')
+    actions = {str(a.get('name')).lower() for a in _rows(manifest, 'actions')
+               if a.get('type') == 'boolean' and a.get('scope') == 'global'}
+    head = _bindings(manifest, 'frame_hmd')
+    hands = _bindings(manifest, 'frame_controller')
+    pad = _bindings(manifest, 'gamepad')
+
+    def bound(bindings, path, gesture, action):
+        sources = _rows(bindings.get(action.split('/in/')[0]), 'sources')
+        matches = [s for s in sources if s.get('path') == path]
+        if action not in actions or len(matches) != 1 or matches[0].get('mode') not in ('button', 'complex_button'):
+            return False
+        inputs = matches[0].get('inputs')
+        target = inputs.get(gesture) if isinstance(inputs, dict) else None
+        return isinstance(target, dict) and str(target.get('output')).lower() == action
+
+    def both(gesture, action):
+        return all(bound(hands, f'/user/hand/{side}/input/system', gesture, action)
+                   for side in ('left', 'right'))
+
+    return {
+        'headsetDouble': bound(head, '/user/head/input/system', 'double', ROOM_VIEW),
+        'headsetDashboard': bound(head, '/user/head/input/system', 'single', '/actions/system/in/opendashboard'),
+        'gamepadDouble': bound(pad, '/user/gamepad/input/back', 'double', ROOM_VIEW),
+        'controllerDouble': both('double', ROOM_VIEW),
+        'controllerHold': both('long', RECENTER),
+    }
+
+
+# Valve openvr_capi.h, IVRSystem_026::PollNextEvent. Linux packs VREvent_t
+# at 4 bytes. Ignore the payload, including any unrelated input events.
+class _Event(C.Structure):
+    _pack_ = 4
+    _fields_ = [('kind', C.c_uint32), ('device', C.c_uint32), ('age', C.c_float),
+                ('data', C.c_uint64 * 6)]
+
+
+def room_view_test():
+    shown, hidden, dashboard = 526, 527, 502
+    changes = dashboards = 0
+    first = last = None
+    try:
+        with OpenVR() as vr:
+            poll = vr.function('IVRSystem_026', 30, C.c_bool, C.POINTER(_Event), C.c_uint32)
+            event = _Event()
+            start = time.monotonic()
+            while time.monotonic() - start < 12:
+                if not poll(C.byref(event), C.sizeof(event)):
+                    time.sleep(.05)
+                    continue
+                if event.kind == 700:  # VREvent_Quit
+                    return {'result': 'unavailable'}
+                if not 0 <= event.age <= time.monotonic() - start:
+                    continue
+                if event.kind in (shown, hidden):
+                    changes += 1
+                    first = first or event.kind
+                    last = event.kind
+                elif event.kind == dashboard:
+                    dashboards += 1
+    except (OSError, RuntimeError):
+        return {'result': 'unavailable'}
+    if changes == 2 and first == shown and last == hidden and not dashboards:
+        return {'result': 'cycle'}
+    return {'result': 'unexpected' if changes or dashboards else 'unknown',
+            'changes': changes, 'dashboards': dashboards}
 
 
 def panel(action):
@@ -131,8 +237,12 @@ def hud():
 
 
 def dispatch(body):
-    import fcntl  # Frame only; validation is also imported by Windows hosts
     action = validate(body)
+    if action == 'comfort-check':
+        return comfort_controls()
+    if action == 'room-view-test':
+        return room_view_test()
+    import fcntl  # Only the persistent HUD needs a lock on the Frame.
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (ROOT / 'control.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
