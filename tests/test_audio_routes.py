@@ -49,6 +49,24 @@ class Routes(unittest.TestCase):
         self.assertFalse(mic['monitor'])
         self.assertTrue(monitor['monitor'])
 
+    def test_monitor_relation_and_device_class_take_priority_over_name(self):
+        data = dict(sources=[
+            dict(name='voice.monitor', monitor_source='', properties={'device.class': 'abstract'}),
+            dict(name='loopback', monitor_source='speaker'),
+            dict(name='capture.monitor', properties={'device.class': 'sound'}),
+            dict(name='tap', properties={'device.class': 'monitor'}),
+            dict(name='speaker.monitor'),
+        ])
+        devices = routes.direction(data, {}, 'source', 'source_outputs')['devices']
+        self.assertEqual([d['monitor'] for d in devices], [False, True, False, True, True])
+
+    def test_pactl_null_placeholders_use_endpoint_and_app_fallbacks(self):
+        data = dict(sinks=[dict(endpoint(1, 'usb'), description='(null)')],
+                    sink_inputs=[dict(sink=1, properties={'application.name': '(null)'})])
+        device = routes.direction(data, {}, 'sink', 'sink_inputs')['devices'][0]
+        self.assertEqual(device['label'], 'usb')
+        self.assertEqual(device['apps'], ['Unknown app'])
+
     def test_unknown_empty_and_zero_are_distinct(self):
         device = dict(endpoint(4, 'input'), volume={'left': {'value': 0}}, mute='false')
         data = dict(sources=[device], sinks=[], source_outputs=[{'source': 'bad'}])

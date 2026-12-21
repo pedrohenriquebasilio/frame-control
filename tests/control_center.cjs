@@ -676,6 +676,22 @@ test('manual route checks compare both directions across dashboard, call and sam
   for (const label of ['Default changed','Added','Removed','Game']) assert.ok(html().includes(label));
   assert.deepEqual(calls,Array(4).fill(['/api/audio-routes',undefined,'frame-a']));
 });
+test('duplicate output descriptions identify the old and new default in either direction', async t => {
+  const devices = ['speaker','dock','<usb>'].map(id=>audioDevice(id,{label:'Null Output'}));
+  for (const [before,after] of [['speaker','dock'],['dock','speaker']]) {
+    const defaults = [before,after];
+    const f = mounted({api:async()=>({output:{default:defaults.shift(),devices}})});
+    t.after(()=>f.ui.destroy());
+    await f.element('ccBefore').onclick();
+    await f.element('ccAfter').onclick();
+    const html = f.element('ccRoutes').innerHTML;
+    const rows = html.split('<div class="route-endpoint">').slice(1);
+    assert.match(rows.find(row=>row.includes('Null Output (' + before + ')')), /Before.*?Default · .*?After/s);
+    assert.match(rows.find(row=>row.includes('Null Output (' + after + ')')), /After.*?Default · /s);
+    assert.match(html, /<summary>Null Output \(&lt;usb&gt;\)<\/summary>/);
+    assert.doesNotMatch(html, /<usb>/);
+  }
+});
 test('audio read failures clear the last comparison, keep before for retry and never infer removal from unknown', async t => {
   const partial = audioSample();
   partial.input = null;

@@ -48,6 +48,11 @@
       const a = new Map(first?.devices.map(d => [d.id, d]));
       const b = new Map(last?.devices.map(d => [d.id, d]));
       const ids = new Set([last?.default, first?.default, ...b.keys(), ...a.keys()]);
+      // Count each displayed endpoint once, including devices that disappeared.
+      const labelCounts = new Map();
+      for (const {label} of new Map([...a, ...b]).values()) {
+        labelCounts.set(label, (labelCounts.get(label) || 0) + 1);
+      }
       const notes = [];
       if (!first) notes.push('Before unknown');
       if (after && !last) notes.push('After unknown');
@@ -61,7 +66,8 @@
         if (!id) continue;
         const old = a.get(id), current = b.get(id), device = current || old;
         const change = first && last ? difference(old, current) : '';
-        const label = esc(device.label) + (device.monitor ? ' (playback monitor)' : '');
+        const identity = labelCounts.get(device.label) > 1 ? ` (${esc(id)})` : '';
+        const label = esc(device.label) + identity + (device.monitor ? ' (playback monitor)' : '');
         const row = `<div class="route-endpoint"><strong>${label}</strong>
           ${change ? `<em>${change}</em>` : ''}
           ${old ? reading(old, 'Before', key, first.default === id) : ''}

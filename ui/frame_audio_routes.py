@@ -22,7 +22,18 @@ def read(command):
 
 
 def label(value):
-    return value.strip()[:120] if isinstance(value, str) and value.strip() else None
+    text = value.strip() if isinstance(value, str) else ""
+    return text[:120] if text and text != "(null)" else None
+
+
+def is_monitor(row):
+    # pactl reports an empty sink name for a standalone input.
+    relation = row.get("monitor_source")
+    if isinstance(relation, str) and relation.strip() != "(null)":
+        return bool(relation.strip())
+    props = row.get("properties")
+    kind = label(props.get("device.class")) if isinstance(props, dict) else None
+    return kind == "monitor" if kind else row["name"].endswith(".monitor")
 
 
 def level(volume):
@@ -59,14 +70,10 @@ def direction(data, info, target, stream_key):
         if not label(name) or name in seen:
             return None  # A partial inventory could look like a disconnected device.
         seen.add(name)
-        props = row.get("properties")
-        monitor = target == "source" and (
-            name.endswith(".monitor") or isinstance(props, dict) and props.get("device.class") == "monitor"
-        )
         devices.append({
             "id": name,
             "label": label(row.get("description")) or name,
-            "monitor": monitor,
+            "monitor": target == "source" and is_monitor(row),
             "port": label(row.get("active_port")),
             "state": label(row.get("state")),
             "muted": row.get("mute") if isinstance(row.get("mute"), bool) else None,
