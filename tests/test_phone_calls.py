@@ -138,6 +138,22 @@ class PhoneCalls(unittest.TestCase):
         self.assertCountEqual(outcomes, ['requested', 'off'])
         self.assertEqual(self.writes, [('--user', self.owner, CALL, calls.CALL, 'Hangup', [])])
 
+    def test_disconnect_or_permission_loss_requires_a_fresh_opt_in(self):
+        for failure in (patch.dict(self.device, {'Connected': prop(False, 'b')}),
+                        patch.object(calls, '_run', side_effect=PermissionError('private line'))):
+            old = self.enable()
+            with failure:
+                result = self.action()
+                self.assertEqual(result['state'], 'off')
+                self.assertNotIn('private line', str(result))
+            self.assertEqual(self.action('answer', old['token']), {'state': 'off'})
+            fresh = self.enable()
+            self.assertEqual(fresh['state'], 'incoming')
+            self.assertNotEqual(old['session'], fresh['session'])
+            self.assertNotEqual(old['token'], fresh['token'])
+            self.assertEqual(self.action('disable'), {'state': 'off'})
+        self.assertFalse(self.writes)
+
     def test_do_not_guess_between_gateways_or_calls(self):
         self.calls[GATEWAY + '/call2'] = {calls.CALL: self.details}
         self.assertEqual(self.enable(), {'state': 'other', 'session': self.session})

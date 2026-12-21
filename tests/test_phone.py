@@ -397,12 +397,63 @@ class Display(unittest.TestCase):
             self.proc = self.Vrcmd()
             return self.proc
         self.display = phone.Display(start, clock=lambda: self.now[0])
+        self.bus = FakeBus()
+        self.fwd = phone.Forwarder(self.bus.call)
 
     def finish(self, out=None):
         if out is not None:
             self.proc.out = out
         self.proc.done = True
         return self.display.poll()
+
+    def send(self, member, *args, device=PHONE):
+        path = phone.device_path(device)
+        if member == "reachableChanged":
+            self.bus.devices[device]["isReachable"] = args[0]
+            sig = (path, phone.DEV, member, args)
+        else:
+            sig = (path + "/notifications", phone.NOTIFICATIONS, member, args)
+        phone.deliver(sig, self.fwd, self.display, self.bus.call, self.fail)
+
+    def test_dismiss_while_queued_and_after_busy_slot(self):
+        self.display.add(True, "Incoming call")
+        self.display.poll()
+        self.send("notificationPosted", "1")
+        self.send("notificationRemoved", "1")
+        self.finish()
+        self.assertEqual(self.started, ["Incoming call"])
+        self.bus.notifications[PHONE, "2"] = self.bus.notifications[PHONE, "1"]
+        self.send("notificationPosted", "2")
+        self.display.poll()
+        self.finish("VROverlayError_KeyInUse")
+        self.send("allNotificationsRemoved")
+        self.now[0] += phone.Display.RETRY
+        self.display.poll()
+        self.assertEqual(len(self.started), 2)
+        self.assertFalse(self.display.busy())
+
+    def test_dismissal_only_affects_that_phone_and_notification(self):
+        self.send("notificationPosted", "1")
+        self.send("notificationRemoved", "2")
+        self.send("notificationRemoved", "1", device=ASKING)
+        self.send("allNotificationsRemoved", device=ASKING)
+        self.display.poll()
+        self.assertEqual(self.started, ["Messages: Sam — See you at 6"])
+
+    def test_disconnect_drops_waiting_text_and_allows_fresh_alert_with_reused_id(self):
+        self.send("notificationPosted", "1")
+        self.send("reachableChanged", False)
+        self.display.poll()
+        self.assertEqual(self.started, [])
+        self.send("reachableChanged", True)
+        self.bus.notifications[PHONE, "1"]["silent"] = True
+        self.send("notificationPosted", "1")
+        self.display.poll()
+        self.assertEqual(self.started, [])
+        self.bus.notifications[PHONE, "1"]["silent"] = False
+        self.send("notificationPosted", "1")
+        self.display.poll()
+        self.assertEqual(self.started, ["Messages: Sam — See you at 6"])
 
     def test_one_at_a_time_and_a_backlog_collapses(self):
         for i in range(5):

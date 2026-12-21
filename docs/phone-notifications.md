@@ -29,7 +29,27 @@ on the phone or the Frame, and it needs no root.
    you did not ask or the key doesn’t match.
 6. When the phone's KDE Connect app asks, let it read notifications. Calls need
    its phone permission too.
-7. **Send a test notification** checks that SteamVR shows messages.
+7. **Test headset alert** checks that SteamVR can show messages. The test runs
+   entirely on the Frame, even if your phone is disconnected.
+
+## If alerts stop
+
+Frame Control manages KDE Connect in the background on the Frame. You can
+close KDE settings. After a headset restart, open **Tools → Phone notifications**
+once to start forwarding again.
+
+- **Waiting for the Frame** means Frame Control can't check the headset yet.
+  When the connection returns, the card refreshes automatically.
+- **Waiting for KDE Connect** means the headset helper hasn't answered.
+  The worker checks about every five seconds and restarts KDE Connect if
+  it stops. The card counts restarts during the current worker session.
+- **Not connected** means the phone is still paired. Get both devices back
+  on the same Wi-Fi and open KDE Connect on the phone. If alerts stop when
+  the phone locks, check whether Android restricts background battery use
+  for KDE Connect under **Settings → Apps → KDE Connect → Battery**.
+- **Connected** confirms the link. Android controls which alerts it sends.
+  Check notification access, the apps selected in KDE Connect and, for
+  call alerts, the Phone permission. Frame Control can't see these settings.
 
 ## What shows in the headset
 
@@ -43,6 +63,9 @@ on the phone or the Frame, and it needs no root.
 - Notifications the phone marks silent are skipped, including the ones it sends
   again each time it reconnects, so there's no burst when you come back in range.
 - The same notification with the same content shows once.
+- When KDE Connect reports a dismissal or disconnect, Frame Control drops
+  matching notifications still waiting for SteamVR. An alert already on
+  screen can stay until its turn ends.
 - SteamVR shows one of these messages at a time, for about 10 seconds. That is
   the rate limit: calls and pairing requests take the next turn, and
   notifications that arrive while a message is up collapse into the newest
@@ -94,11 +117,6 @@ You can always remove the Frame from the phone's KDE Connect app instead.
 - **Android only.** KDE Connect on iPhone can't send notifications or calls.
 - Windows Phone Link and Samsung DeX aren't involved. KDE Connect works alongside
   them.
-- After the headset restarts, open this card in Frame Control once to start the
-  worker again. Until then nothing is forwarded.
-- You don't need to open a KDE Connect app on the Frame. If KDE Connect on the
-  Frame stops, the worker starts it again within about 5 seconds (it counts
-  this as `restarts` in its state file), and the phone reconnects by itself.
 - Replies, notification actions and pictures aren't shown.
 
 ## Testing status

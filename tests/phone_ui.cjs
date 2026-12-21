@@ -12,7 +12,7 @@ function fakePage() {
   const els = {};
   const el = () => ({ textContent: '', innerHTML: '', hidden: false, value: 'full', disabled: false, handlers: {},
     addEventListener(kind, fn) { this.handlers[kind] = fn; } });
-  for (const id of ['phoneToggle', 'phonePrivacy', 'phoneStatus', 'phoneError', 'phoneRequests', 'phonePhones', 'phoneTest']) els[id] = el();
+  for (const id of ['phoneToggle', 'phonePrivacy', 'phoneStatus', 'phoneCounts', 'phoneError', 'phoneRequests', 'phonePhones', 'phoneTest']) els[id] = el();
   const timers = [];
   const calls = [];
   const env = { hash: '#comfort', online: true, reply: { enabled: false, privacy: 'full', phones: [], pairingRequests: [] } };
@@ -59,7 +59,7 @@ test('offline or unreachable phones get no unpair; off shows nothing about phone
   assert.equal(PhoneUI.requestsHtml({ enabled: false, pairingRequests: [{ id: 'x', name: 'x', key: 'k' }] }), '');
   assert.match(PhoneUI.statusText({ enabled: false }), /^Off\./);
   assert.match(PhoneUI.statusText({ enabled: true, worker: true, daemon: true, name: 'Steam Frame', shown: 2, skipped: 1 }),
-    /pair with “Steam Frame”.*Shown 2, skipped 1/);
+    /pair with “Steam Frame”/);
 });
 
 test('polls every 3 s only while the card is open and the Frame is online', async () => {
@@ -79,6 +79,46 @@ test('polls every 3 s only while the card is open and the Frame is online', asyn
   await timers.at(-1)[0]();
   assert.equal(calls.length, 1, 'closed again: stops');
   assert.equal(timers.length, 2);
+});
+
+test('distinguishes lost Frame, restarting helper and sleeping phone, then recovers', async () => {
+  const { els, env, card } = fakePage();
+  env.hash = '#phone';
+  const connected = { enabled: true, worker: true, daemon: true, name: 'Frame',
+    phones: [{ id: 'p', name: 'Pixel', reachable: true }] };
+  env.reply = connected;
+  await card.refresh();
+  assert.match(els.phonePhones.innerHTML, /Connected/);
+  assert.doesNotMatch(els.phoneStatus.textContent, /pair with/);
+  assert.match(els.phoneStatus.textContent, /notification access/i);
+  env.online = false;
+  await card.refresh();
+  assert.match(els.phoneStatus.textContent, /Waiting for the Frame/);
+  assert.equal(els.phonePhones.innerHTML, '');
+  assert.ok(els.phoneToggle.disabled && els.phoneTest.disabled && els.phonePrivacy.disabled);
+  env.online = true;
+  env.reply = new Error('Permission denied');
+  await card.refresh();
+  assert.equal(els.phoneError.textContent, 'Permission denied');
+  assert.equal(els.phonePhones.innerHTML, '');
+  env.reply = { enabled: true, worker: true, daemon: false, phones: [] };
+  await card.refresh();
+  assert.match(els.phoneStatus.textContent, /Waiting for KDE Connect/);
+  assert.equal(els.phonePhones.innerHTML, '');
+  assert.equal(els.phoneToggle.disabled, false);
+  env.reply = { ...connected, restarts: 1, shown: 2, skipped: 1, phones: [{ ...connected.phones[0], reachable: false }] };
+  await card.refresh();
+  assert.match(els.phoneStatus.textContent, /Wi-Fi/);
+  assert.match(els.phoneStatus.textContent, /battery/i);
+  assert.match(els.phoneCounts.textContent, /Shown 2, skipped 1.*restart.*1/i);
+  assert.match(els.phonePhones.innerHTML, /Not connected/);
+  env.reply = connected;
+  await card.refresh();
+  assert.equal(els.phoneError.hidden, true);
+  assert.match(els.phonePhones.innerHTML, /Connected/);
+  assert.doesNotMatch(els.phoneCounts.textContent, /restart/i);
+  assert.equal(els.phoneTest.disabled, false);
+  assert.equal(els.phonePrivacy.disabled, false);
 });
 
 test('a poll cannot reset a privacy choice or hide an action error', async () => {

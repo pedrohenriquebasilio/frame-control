@@ -201,6 +201,12 @@ class Session(unittest.TestCase):
                     self.receiver.action(dict(CONNECT))
                 self.assertIn(text, self.wait('error')['message'])
                 self.check_cleanup()
+        self.watch()
+        self.assertFalse(self.info['input'])
+        self.assertEqual(self.ws.recv()[17:], b'paramsidr')
+        self.receiver.action({'action':'stop'})
+        self.wait('off')
+        self.check_cleanup()
 
     def test_expired_setup_releases_private_key(self):
         with patch.object(phone, 'SETUP_TIMEOUT', 0):

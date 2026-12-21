@@ -663,15 +663,16 @@
     <div id="comfortEvents" class="hint"></div>
     <span id="comfortAnnouncement" class="sr-only" aria-live="polite"></span>
   </section><section class="panel" id="phone" style="margin:20px 0;padding:16px">
-    <div class="shelf-head"><h2>Phone notifications</h2><span class="spacer"></span><button class="small" id="phoneToggle">Turn on</button></div>
-    <p class="sub">See your Android phone's notifications and calls in the headset, through the KDE Connect app.</p>
+    <div class="shelf-head"><h2>Phone notifications</h2><span class="spacer"></span><button class="small" id="phoneToggle" disabled>Turn on</button></div>
+    <p class="sub">Frame Control runs KDE Connect in the background for Android notifications and call alerts. You can close KDE settings on the Frame. After a headset restart, reopen this card once.</p>
     <div class="row"><label>Show <select id="phonePrivacy"><option value="full">App, title and text</option><option value="app">App name only</option></select></label>
-      <button class="small" id="phoneTest" disabled>Send a test notification</button></div>
+      <button class="small" id="phoneTest" disabled>Test headset alert</button></div>
     <p id="phoneStatus" role="status">Checking…</p>
+    <p id="phoneCounts" class="sub" hidden></p>
     <p id="phoneError" class="hint" role="alert" hidden></p>
     <div id="phoneRequests" class="list"></div>
     <div id="phonePhones" class="list"></div>
-    <p class="hint">Install KDE Connect from Google Play or F-Droid and keep the phone on the Frame's Wi-Fi. A paired phone can only send notifications, calls, battery and signal, and ping or ring. Notification text shows in captures and streams: choose App name only while streaming. <a href="https://github.com/saphid/frame-control/blob/main/docs/phone-notifications.md" target="_blank" rel="noopener noreferrer">Setup and limits</a></p>
+    <p class="hint">Install KDE Connect on your phone from Google Play or F-Droid and keep it on the Frame's Wi-Fi. The test runs on the headset only. A paired phone can only send notifications, calls, battery and signal, and ping or ring. Notification text shows in captures and streams. Choose App name only while streaming. <a href="https://github.com/saphid/frame-control/blob/main/docs/phone-notifications.md" target="_blank" rel="noopener noreferrer">Setup and limits</a></p>
   </section><section class="panel" id="pad">
     <div class="shelf-head"><h2>Keyboard and trackpad</h2><span class="sub" id="padState"></span><span class="spacer"></span>
       <button class="small" id="padOn">Turn on</button>

@@ -334,6 +334,11 @@ class Forwarder:
     def _paired(self, device):
         return prop(self.call, device, "pairStateAsInt") == "3"
 
+    def forget_notifications(self, device=None):
+        # KDE Connect numbers notifications from 1 again when it reloads the plugin.
+        self.seen = {k: t for k, t in self.seen.items()
+                     if k[0] != "notification" or (device is not None and k[1] != device)}
+
     def _repeat(self, key, window):
         now = self.clock()
         self.seen = {k: t for k, t in self.seen.items() if now - t < self.MEMORY}
@@ -402,14 +407,28 @@ class Display:
         self.proc, self.message, self.wait_until = None, None, 0.0
         self.shown = self.skipped = 0
 
-    def add(self, urgent, message):
+    def add(self, urgent, message, source=None):
         if urgent:
-            self.urgent.append(message)
+            self.urgent.append((message, source))
             return
         if self.latest is not None:
             self.more += 1
             self.skipped += 1
-        self.latest = message
+        self.latest = (message, source)
+
+    def dismiss(self, device, public_id=None):
+        """Withdraw queued notifications, including retries. Leave visible overlays alone."""
+        def matches(item):
+            if not item or not item[1]:
+                return False
+            sender, number = item[1]
+            return sender == device and (public_id is None or public_id == number)
+
+        if matches(self.latest):
+            self.latest, self.more = None, 0
+        if matches(self.message):
+            self.message = None  # don't retry if the slot was busy
+        self.urgent = [item for item in self.urgent if not matches(item)]
 
     def busy(self):
         return self.proc is not None or bool(self.urgent) or self.latest is not None
@@ -439,7 +458,8 @@ class Display:
             if self.proc.poll() is None:
                 return None
             result = vrcmd_result(self.proc)
-            self.proc, message = None, self.message
+            message = self.message
+            self.proc, self.message = None, None
             if result == "busy" and message is None:
                 self.skipped += 1
             elif result == "busy":
@@ -452,16 +472,17 @@ class Display:
         if self.clock() < self.wait_until:
             return error
         if self.urgent:
-            message = self.urgent.pop(0)
+            message, source = self.urgent.pop(0)
         elif self.latest is not None:
             suffix = f" (+{self.more} more)" if self.more else ""
-            message = clip(self.latest, self.LIMIT - len(suffix)) + suffix
+            message, source = self.latest
+            message = clip(message, self.LIMIT - len(suffix)) + suffix
             self.latest, self.more = None, 0
         else:
             return error
         message = clip(message, self.LIMIT)
         try:
-            self.proc, self.message = self.start(message), message
+            self.proc, self.message = self.start(message), (message, source)
         except OSError:
             error = "SteamVR couldn't show a notification. Is SteamVR running?"
         return error
@@ -651,6 +672,8 @@ def forward(call, display, monitor):
             try:
                 if running and not agent.listening():
                     restarts[0] += 1
+                    display.discard_pending()
+                    fwd.forget_notifications()
                 running = False
                 start_kdeconnect()
                 running = True
@@ -735,8 +758,17 @@ def deliver(sig, fwd, display, call, save):
         m = DEVICE_PATH.fullmatch(path)
         if m and interface == DEV and member == "pairStateChanged" and args == (3,):
             restrict_plugins(call, m[1])  # paired just now, perhaps from the phone's side
+        if m and interface == DEV and member == "reachableChanged" and args == (False,):
+            display.dismiss(m[1])
+            fwd.forget_notifications(m[1])
+        if m and interface == NOTIFICATIONS:
+            if member == "notificationRemoved" and len(args) == 1 and isinstance(args[0], str):
+                display.dismiss(m[1], args[0])
+            elif member == "allNotificationsRemoved":
+                display.dismiss(m[1])
         for urgent, message in fwd.handle(*sig):
-            display.add(urgent, message)
+            source = (m[1], args[0]) if interface == NOTIFICATIONS else None
+            display.add(urgent, message, source)
     except (OSError, RuntimeError, subprocess.SubprocessError) as e:
         save(str(e))
 
@@ -783,7 +815,7 @@ def command(body, call=None):
                             "privacy": body.get("privacy", config["privacy"])})
         return status(call)
     if action == "test":
-        show("Frame Control: phone notifications are on")
+        show("Frame Control headset test alert")
         return status(call)
     if not config["enabled"]:
         raise ValueError("Turn on phone notifications first")
