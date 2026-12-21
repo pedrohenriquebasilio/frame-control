@@ -45,14 +45,19 @@ def num(path, scale=1.0):
         return None
 
 
-def battery():
+def battery(*, system_only=False):
     # Prefer the documented Frame fuel gauge over controller/peripheral batteries.
+    gauge = "max1720x_bat_7-36"
     supplies = sorted(glob.glob("/sys/class/power_supply/*"),
-                      key=lambda d: (os.path.basename(d) != "max1720x_bat_7-36", d))
+                      key=lambda d: (os.path.basename(d) != gauge, d))
     for d in supplies:
         if read(d + "/type") != "Battery":
             continue
-        if read(d + "/scope") == "Device" or read(d + "/present") == "0":
+        scope = read(d + "/scope")
+        if scope == "Device" or read(d + "/present") == "0":
+            continue
+        # Peripherals can omit scope. Check identity before reading any measurements.
+        if system_only and scope != "System" and os.path.basename(d) != gauge:
             continue
 
         def value(name, scale=1, minimum=None, maximum=None):

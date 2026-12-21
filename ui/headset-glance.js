@@ -75,8 +75,7 @@
       show(null);
       return refresh();
     }
-    return refresh(step === 0 ? {muted: !audio.muted}
-      : {level: Math.max(0, Math.min(100, Math.round(audio.level * 100) + step)) / 100});
+    return refresh(step === 0 ? {muted: !audio.muted} : {step});
   }
 
   down.onclick = () => adjust(-5);

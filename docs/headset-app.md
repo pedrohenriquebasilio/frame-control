@@ -69,8 +69,11 @@ before closing the dashboard. This reuses the Frame Control panel. It leaves
 the separate [performance HUD](vr-utilities.md) alone.
 
 The glance shows headset charge, charging state, default output volume and
-mute state. Use **−5%**, **+5%** or **Mute** to change output. Opening the
-view makes no audio changes. It reads neither microphone nor headphone battery.
+mute state. **−5%** and **+5%** step from the current output level, even if
+you used the headset buttons since the last refresh. **Mute** toggles output
+sound. Opening the view makes no audio changes. The glance shows no headphone
+battery figures and does not use the microphone. If you enabled phone calls,
+call controls take the place of volume controls until the call ends.
 Missing or stale readings clear automatically. Output controls need a fresh
 reading. **Back** or Escape stops the glance and returns to the panel.
 Use SteamVR to change docking. Visibility and input during play still need

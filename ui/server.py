@@ -932,13 +932,9 @@ def headset_glance():
     if not HEADSET_RUNTIME:
         raise Failure('Battery and audio glance requires the local VR panel', 400)
     import frame_status
-    battery = frame_status.battery()
-    # A peripheral can be the only supply and can omit its Device scope.
-    if battery and (battery['source'] == '/sys/class/power_supply/max1720x_bat_7-36'
-                    or frame_status.read(battery['source'] + '/scope') == 'System'):
+    battery = frame_status.battery(system_only=True)
+    if battery:
         battery = {k: battery[k] for k in ('percent', 'status')}
-    else:
-        battery = None
     return {'battery': battery, 'volume': frame_status.volume()}
 
 
@@ -1211,6 +1207,15 @@ def steam_search(query, view="search"):
 
 def set_volume(body):
     # Validate everything before touching the headset.
+    if HEADSET_RUNTIME and set(body) == {"step"}:
+        # Apply the step to the live sink, even if hardware buttons changed it since the last poll.
+        if body["step"] == -5:
+            ssh("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-")
+        elif body["step"] == 5:
+            ssh("wpctl set-volume --limit 1.0 @DEFAULT_AUDIO_SINK@ 5%+")
+        else:
+            raise Failure("Volume step must be -5 or 5", 400)
+        return {"message": "Volume updated"}
     level = None
     if "level" in body:
         value = body["level"]

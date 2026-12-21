@@ -20,6 +20,22 @@ import server
 
 
 class GlanceEndpoint(unittest.TestCase):
+    def test_relative_steps_are_fixed_and_local_only(self):
+        with patch.object(server, 'ssh') as ssh:
+            with patch.object(server, 'HEADSET_RUNTIME', False), self.assertRaises(server.Failure):
+                server.set_volume({'step': -5})
+            with patch.object(server, 'HEADSET_RUNTIME', True):
+                for body in ({'step': 20}, {'step': '-5'}, {'step': -5, 'muted': True},
+                             {'step': 5, 'level': 1}):
+                    with self.assertRaises(server.Failure):
+                        server.set_volume(body)
+                ssh.assert_not_called()
+                server.set_volume({'step': -5})
+                ssh.assert_called_once_with('wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-')
+                ssh.reset_mock()
+                server.set_volume({'step': 5})
+                ssh.assert_called_once_with('wpctl set-volume --limit 1.0 @DEFAULT_AUDIO_SINK@ 5%+')
+
     def test_local_only_authenticated_read_and_existing_volume_action(self):
         with server.LoopbackServer(('127.0.0.1', 0), server.Handler) as httpd, \
              patch.object(server, 'UI_KEY', 'fixture'), patch.object(server, 'ssh') as ssh, \
@@ -59,17 +75,21 @@ class GlanceEndpoint(unittest.TestCase):
     def test_removing_gauge_never_substitutes_a_headphone_battery(self):
         gauge = '/sys/class/power_supply/max1720x_bat_7-36'
         phones = '/sys/class/power_supply/headphones'
+        system = '/sys/class/power_supply/system'
         files = {gauge+'/type': 'Battery', gauge+'/capacity': '0', gauge+'/status': 'Charging',
                  phones+'/type': 'Battery', phones+'/capacity': '83', phones+'/scope': 'Device'}
         with patch.object(server, 'HEADSET_RUNTIME', True), patch.object(frame_status, 'run', return_value=''), \
-             patch.object(frame_status.glob, 'glob', return_value=[phones, gauge]), \
-             patch.object(frame_status, 'read', side_effect=files.get):
+             patch.object(frame_status.glob, 'glob', return_value=[phones, gauge, system]), \
+             patch.object(frame_status, 'read', side_effect=files.get) as read:
             self.assertEqual(server.headset_glance(), {'battery': {'percent': 0, 'status': 'Charging'},
                                                        'volume': None})
             files[gauge+'/present'] = '0'
             self.assertIsNone(server.headset_glance()['battery'])
             del files[phones+'/scope']
             self.assertIsNone(server.headset_glance()['battery'])
+            files.update({system+'/type': 'Battery', system+'/scope': 'System', system+'/capacity': '44'})
+            self.assertEqual(server.headset_glance()['battery']['percent'], 44)
+            self.assertNotIn(phones+'/capacity', [c.args[0] for c in read.call_args_list])
             files[gauge+'/present'] = '1'
             files[gauge+'/capacity'] = '102'
             self.assertIsNone(server.headset_glance()['battery']['percent'])
@@ -96,7 +116,11 @@ class GlanceBrowser(unittest.TestCase):
           window.fetch = async (path, opts) => {
             if (opts.headers['X-Frame-UI'] !== 'fixture') unexpected = true;
             if (path === '/api/volume' && opts.method === 'POST') {
-              writes.push(JSON.parse(opts.body));
+              const change = JSON.parse(opts.body);
+              writes.push(change);
+              if (!failWrite && change.step) {
+                sample.volume.level = Math.max(0, Math.min(100, sample.volume.level*100 + change.step))/100;
+              }
               return {ok:!failWrite, json:async () => ({})};
             }
             if (path !== '/api/headset/glance' || opts.method !== 'GET') unexpected = true;
@@ -113,20 +137,24 @@ class GlanceBrowser(unittest.TestCase):
             check(!writes.length && reads===1 && !unexpected, 'opening changed state');
             const panel = get('');
             check(panel.scrollWidth<=panel.clientWidth && panel.scrollHeight<=panel.clientHeight, 'clipped');
-            sample = {...good, volume:{level:1, muted:true}};
+            sample = {...good, volume:{level:.20, muted:false}};
+            await click('Down');
+            check(writes[0].step===-5 && !('level' in writes[0]) && text('Level')==='15%',
+              'decrease after external volume change: '+JSON.stringify(writes[0]));
+            sample = {...good, volume:{level:.98, muted:true}};
             await click('Up');
-            check(writes[0].level===1 && get('Up').disabled && text('Mute')==='Unmute', 'clamp/readback');
+            check(writes[1].step===5 && get('Up').disabled && text('Mute')==='Unmute', 'clamp/readback');
             sample = {...good, volume:{level:.02, muted:false}};
             await click('Mute');
-            check(writes[1].muted===false && text('Sound')==='Unmuted', 'unmute');
+            check(writes[2].muted===false && text('Sound')==='Unmuted', 'unmute');
             failWrite = true;
             await click('Down');
-            check(writes[2].level===0 && get('Mute').disabled && text('Note').includes('unconfirmed'), 'failed write');
+            check(writes[3].step===-5 && get('Mute').disabled && text('Note').includes('unconfirmed'), 'failed write');
             sample = {battery:{percent:-1,status:'bad'},volume:{level:null,muted:false},headphones:{percent:83}};
             await wait(3050);
             check(text('Charge')==='—' && text('Level')==='—' && !panel.innerText.includes('83'), 'invalid data');
             await click('Mute');
-            check(writes.length===3, 'wrote without audio');
+            check(writes.length===4, 'wrote without audio');
             sample = good;
             get('Close').focus();
             await wait(3050);
@@ -157,7 +185,7 @@ class GlanceBrowser(unittest.TestCase):
             window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
             const count = reads;
             await wait(3100);
-            check(panel.hidden && count===reads && !unexpected && writes.length===3, 'still active');
+            check(panel.hidden && count===reads && !unexpected && writes.length===4, 'still active');
             byId('result').textContent = 'passed';
           } catch (e) { byId('result').textContent = String(e); }
         })();

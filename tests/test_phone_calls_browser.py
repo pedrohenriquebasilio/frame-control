@@ -15,15 +15,24 @@ UI = Path(__file__).resolve().parents[1]/'ui'
 @unittest.skipUnless(sys.platform.startswith('linux') and BROWSER, 'Linux Chrome/Chromium required')
 class CallPanel(unittest.TestCase):
     def test_opt_in_incoming_controls_audio_and_teardown(self):
+        self.exercise_calls(glance=False)
+
+    def test_glance_keeps_call_controls_reachable_after_answer(self):
+        self.exercise_calls(glance=True)
+
+    def exercise_calls(self, glance):
         page = (UI/'headset.html').read_text()
         self.assertIn('<script src="/phone-calls.js"></script>', page)
         page = page.split('refresh();refreshGames();')[0] + '</script>'
         page = page.replace('<head>', """<head><meta http-equiv="Content-Security-Policy"
             content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">""", 1)
+        page += '<script>const glance = ' + ('true' if glance else 'false') + ';</script>'
+        page += '<script>' + (UI/'headset-glance.js').read_text() + '</script>'
         page += r'''<pre id="result">pending</pre><script>
         const actions = [];
         let nextState = 'ready', route = 'available';
         window.fetch = async (path, opts) => {
+          if (path === '/api/headset/glance') return {ok:true, json:async () => ({})};
           const {action, session, token} = JSON.parse(opts.body);
           if (path !== '/api/headset/calls' || opts.headers['X-Frame-UI'] !== 'test-key'
               || (action !== 'enable' && session !== 'enabled')) throw Error('bad request');
@@ -51,7 +60,8 @@ class CallPanel(unittest.TestCase):
             check(!actions.length && !visible('Answer'), 'started without opt-in');
             await click('Enable');
             const phonePanel = byId('phonePanel');
-            phonePanel.showModal();
+            if (glance) byId('glanceOpen').click();
+            else phonePanel.showModal();
             nextState = 'incoming';
             window.scrollTo(0, document.body.scrollHeight);
             await wait(1600);
@@ -67,18 +77,27 @@ class CallPanel(unittest.TestCase):
             nextState = 'active';
             await click('Answer');
             check(!visible('Answer') && !visible('Hangup'), 'premature confirmation');
+            check(reachable('callStatus') && byId('callStatus').textContent==='Waiting for the phone…',
+              'answer request hidden');
             await wait(650);
+            check(reachable('callHangup') && reachable('callAudio'), 'active call controls hidden');
+            if (glance) check(getComputedStyle(byId('glanceMute')).visibility==='hidden',
+              'covered volume controls still interactive');
             route = 'linked';
             await click('Audio');
             await wait(650);
             check(!visible('Audio') && byId('callStatus').textContent.includes('speakers connected'), 'audio status');
             check(reachable('callHangup'), 'phone screen obscures hangup');
-            phonePanel.close();
+            if (!glance) phonePanel.close();
             await wait(5);
             check(!phonePanel.contains(byId('calls')), 'call controls left inside closed dialog');
             nextState = 'ready';
             await click('Hangup');
             await wait(650);
+            if (glance) {
+              check(!visible('Status') && reachable('glanceMute'), 'glance did not recover');
+              byId('glanceClose').click();
+            }
             await click('Disable');
             const count = actions.length;
             await wait(1600);
