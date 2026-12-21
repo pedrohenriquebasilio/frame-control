@@ -1484,14 +1484,16 @@
 
     function askRemove(d) {
       $("rmDevTitle").textContent = `Remove ${d.name}?`;
-      $("rmDevText").textContent = `Frame Control forgets this headset, its ${d.addresses.length} address${d.addresses.length === 1 ? "" : "es"} and its saved identity. Its SSH keys stay.`;
-      $("rmDevConfigText").textContent = `Also remove the '${d.alias}' entry from ~/.ssh/config (Terminal's ssh ${d.alias} stops working)`;
-      $("rmDevConfig").checked = dv.list.filter(x => !x.transient).length === 1; $("rmMsg").textContent = "";
-      $("rmDevConfig").parentElement.hidden = !d.managed;
+      $("rmDevText").textContent = `Frame Control forgets this headset, its ${d.addresses.length} address${d.addresses.length === 1 ? "" : "es"} and its unchanged saved identity. SSH keys and access on the headset stay, even after uninstall.`
+        + (d.managed && !d.removal_token ? " The SSH entry was edited or created without a checksum. It will stay in ~/.ssh/config." : "");
+      $("rmDevConfigText").textContent = `Also remove the unchanged ‘${d.alias}’ entry from ~/.ssh/config before uninstalling. Terminal’s ssh ${d.alias} may stop working.`;
+      $("rmDevConfig").checked = false;
+      $("rmMsg").textContent = "";
+      $("rmDevConfig").parentElement.hidden = !d.removal_token;
       $("rmCancel").onclick = () => $("rmDevDlg").close();
       $("rmDevForm").onsubmit = async e => {
         e.preventDefault();
-        const res = await devAction(`Remove ${d.name}`, { action: "remove", id: d.id, config: $("rmDevConfig").checked }, $("rmGo"));
+        const res = await devAction(`Remove ${d.name}`, { action: "remove", id: d.id, config: $("rmDevConfig").checked, removal_token: d.removal_token }, $("rmGo"));
         if (res) $("rmDevDlg").close();
       };
       $("rmDevDlg").showModal();

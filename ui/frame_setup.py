@@ -27,6 +27,7 @@ from pathlib import Path
 import frame_connect
 import frame_devices
 import frame_host
+import frame_ssh_config
 
 DEVKIT_PORT = frame_connect.DEVKIT_PORT
 DEFAULT_ALIAS = "frame"
@@ -237,6 +238,7 @@ def setup_status(link=None, ssh_dir=None, default_alias=DEFAULT_ALIAS):
 
     return {
         "local": False,
+        "interrupted": link.reg.snapshot().get("setup_pending") if link else None,
         "ssh_available": bool(frame_host.which("ssh")),
         "ssh_keygen_available": bool(frame_host.which("ssh-keygen")),
         "keys": {
@@ -488,7 +490,8 @@ def _ensure_one_key(path, kind, comment):
         pub_line = res.stdout.strip()
         if len(pub_line.split()) < 3:
             pub_line = f"{pub_line} {comment}"
-        pub_path.write_text(pub_line + "\n", encoding="utf-8")
+        with pub_path.open("x", encoding="utf-8") as fh:
+            fh.write(pub_line + "\n")
         return False
 
     bits = ["-b", "3072"] if kind == "rsa" else []
@@ -522,6 +525,7 @@ def ensure_keys(ssh_dir=None, node=None):
     devkit_path = directory / DEVKIT_KEY_NAME
     try:
         with _keys_lock, frame_devices.file_lock(directory / KEYS_LOCK_NAME):
+            _key_plan(directory)
             created = []
             if _ensure_one_key(ed25519_path, "ed25519", f"{host_name or 'computer'}->steam-frame"):
                 created.append(ED25519_KEY_NAME)
@@ -562,36 +566,43 @@ def config_block_lines(alias, host, port=22, user=DEFAULT_USER):
     ]
 
 
-def write_managed_config(alias, host, port=22, user=DEFAULT_USER, config_path=None):
-    """Atomically write or update ALIAS's managed block at the top of ~/.ssh/config."""
+def _key_plan(directory):
+    actions = {}
+    for name in (ED25519_KEY_NAME, DEVKIT_KEY_NAME):
+        private = directory / name
+        public = private.with_suffix(".pub")
+        if any(p.is_symlink() or (p.exists() and not p.is_file()) for p in (private, public)):
+            raise SetupError(f"Check {name} before pairing. Linked or special key files were left alone.")
+        if not private.exists() and public.exists():
+            raise SetupError(f"Found {name}.pub without its private key. It was left alone.")
+        actions[name] = "reuse" if public.exists() else ("derive" if private.exists() else "create")
+    return actions
+
+
+def _preview(directory, link, target):
+    lines = config_block_lines(**target)
+    alias = target["alias"]
+    try:
+        text = frame_ssh_config.read(directory / "config")
+        before, _, legacy = frame_ssh_config.plan(text, alias, lines)
+    except (OSError, frame_ssh_config.Conflict) as exc:
+        raise SetupError(str(exc)) from None
+    device = link.reg.by_alias(alias) if link else None
+    return {"target": target, "before": before, "after": lines, "legacy": legacy, "keys": _key_plan(directory),
+            "device": {k: device[k] for k in ("id", "name", "port", "user")} if device else None,
+            "addresses": [a["host"] for a in device["addresses"]] if device else []}
+
+
+def write_managed_config(alias, host, port=22, user=DEFAULT_USER, config_path=None, expected=None):
+    """Only replace an unchanged block, checked again under the config lock."""
     alias = validate_alias(alias)
-    host, port = validate_host_port(host, port=port)
-    user = validate_user(user) or DEFAULT_USER
     path = Path(config_path) if config_path is not None else frame_devices.ssh_config()
-    _make_ssh_dir(path.parent)
-    begin = frame_devices.begin_mark(alias)
-    end = frame_devices.end_mark(alias)
     block = config_block_lines(alias, host, port, user)
-
-    def change(lines):
-        begin_count = lines.count(begin)
-        end_count = lines.count(end)
-        if begin_count or end_count:
-            if begin_count > 1 or end_count > 1:
-                raise SetupError(f"~/.ssh/config has duplicate managed block markers for '{alias}'; repair it before saving")
-            if begin_count != 1 or end_count != 1:
-                raise SetupError(f"~/.ssh/config has an incomplete managed block for '{alias}'; repair it before saving")
-            begin_idx = lines.index(begin)
-            end_idx = lines.index(end)
-            if end_idx <= begin_idx:
-                raise SetupError(f"~/.ssh/config has malformed managed block markers for '{alias}'; repair it before saving")
-            kept = lines[:begin_idx] + lines[end_idx + 1:]
-        else:
-            kept = list(lines)
-        new_lines = block + kept
-        return None if new_lines == lines else new_lines
-
-    return frame_devices._edit_config(path, change)
+    _make_ssh_dir(path.parent)
+    try:
+        return frame_devices.save_block(path, alias, block, expected)
+    except frame_ssh_config.Conflict as exc:
+        raise SetupError(str(exc)) from None
 
 
 def verify_key_login(alias, config_path=None, attempts=SSH_VERIFY_ATTEMPTS, delay=SSH_VERIFY_DELAY):
@@ -679,10 +690,10 @@ def _superseded():
                      "Check Devices for saved headsets. This did not revoke access on the headset."}
 
 
-def _save_config(alias, host, port, user, config_path):
+def _save_config(alias, host, port, user, config_path, expected=None):
     try:
-        write_managed_config(alias, host, port, user, config_path=config_path)
-    except OSError as exc:
+        write_managed_config(alias, host, port, user, config_path=config_path, expected=expected)
+    except (SetupError, OSError) as exc:
         raise SetupError(f"Paired with headset, but couldn't update ~/.ssh/config: {exc}") from None
 
 
@@ -696,9 +707,14 @@ def activate_pairing(approval, link, work_lock, busy=lambda: 0):
                 or getattr(link, "gen", None) != pending["generation"]):
             return _superseded()
         target = pending["target"]
-        _save_config(**target, config_path=pending["config_path"])
+        review = pending.get("review")
+        if review and _preview(pending["config_path"].parent, link, target) != review:
+            raise SetupError("Access was approved, but local settings changed. Review setup again.")
+        _save_config(**target, config_path=pending["config_path"], expected=review["before"] if review else None)
         pairing_id = secrets.token_urlsafe(24)
         device = sync_paired_device(link, **target, busy=busy, pairing_id=pairing_id)
+        if review:
+            link.reg.clear_setup(pending["attempt_id"])
         return {"ok": True, "status": "paired", "device": device, **target, "pairing_id": pairing_id,
                 "route_generation": link.gen if link.gen != pending["generation"] else None}
 
@@ -707,7 +723,7 @@ def pair_devkit(host, alias=DEFAULT_ALIAS, port=None, user=None, devkit_port=DEV
                 wait_for_pairing_mode=False, pairing_wait=MAX_PAIRING_WAIT,
                 poll_interval=PAIRING_POLL_INTERVAL, register_timeout=REGISTER_TIMEOUT,
                 verify_ssh=True, ssh_dir=None, link=None, busy=lambda: 0, node=None,
-                work_lock=None, defer_activation=False):
+                work_lock=None, defer_activation=False, preview=False, review=None):
     """Generate/reuse keys and pair with SteamOS's Devkit HTTP /register service.
 
     Only writes ~/.ssh/config and updates saved devices after /register succeeds.
@@ -722,7 +738,7 @@ def pair_devkit(host, alias=DEFAULT_ALIAS, port=None, user=None, devkit_port=DEV
 
     lock = work_lock if work_lock is not None else contextlib.nullcontext()
     attempt = object()
-    if link is not None:
+    if link is not None and not preview:
         with lock:
             link.setup_attempt = attempt
             link.setup_approval = None
@@ -738,7 +754,6 @@ def pair_devkit(host, alias=DEFAULT_ALIAS, port=None, user=None, devkit_port=DEV
 
     directory = _ssh_dir(ssh_dir)
     config_path = directory / "config"
-    keys = ensure_keys(ssh_dir=directory, node=node)
 
     try:
         raw_login = frame_connect.fetch_login(clean_host, port=clean_devkit_port, timeout=5)
@@ -763,6 +778,22 @@ def pair_devkit(host, alias=DEFAULT_ALIAS, port=None, user=None, devkit_port=DEV
             discovered_login = None
 
     effective_user = explicit_user or discovered_login or DEFAULT_USER
+    target = {"alias": alias, "host": clean_host, "port": clean_port, "user": effective_user}
+    plan = _preview(directory, link, target)
+    if preview:
+        return {"ok": True, "status": "preview", "review": plan}
+    if review is not None and review != plan:
+        raise SetupError("Setup details changed. Review them again before pairing.")
+    keys = ensure_keys(ssh_dir=directory, node=node)
+    attempt_id = secrets.token_hex(12)
+    if review and defer_activation:
+        with lock:
+            if superseded():
+                return _superseded()
+            # A retry after key generation reuses those keys. Never persist an
+            # approval, key material or the contents of the SSH configuration.
+            plan["keys"] = _key_plan(directory)
+            link.reg.remember_setup(attempt_id, target)
     try:
         body = frame_connect.register_body(keys["devkit_pub"], keys["comment"])
     except ValueError as exc:
@@ -781,6 +812,7 @@ def pair_devkit(host, alias=DEFAULT_ALIAS, port=None, user=None, devkit_port=DEV
             return {
                 "ok": False,
                 "status": "waiting_for_pairing_mode",
+                "review": plan if review else None,
                 "host": clean_host,
                 "port": clean_port,
                 "alias": alias,
@@ -821,7 +853,7 @@ def pair_devkit(host, alias=DEFAULT_ALIAS, port=None, user=None, devkit_port=DEV
             link.setup_approval = {
                 "token": token, "expires": time.monotonic() + MAX_PAIRING_WAIT,
                 "active": initial_id, "generation": generation, "config_path": config_path,
-                "target": {"alias": alias, "host": clean_host, "port": clean_port, "user": effective_user},
+                "target": target, "review": plan if review else None, "attempt_id": attempt_id,
             }
             return {"ok": True, "status": "approved", "approval": token}
         _save_config(alias, clean_host, clean_port, effective_user, config_path)

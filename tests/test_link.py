@@ -1141,11 +1141,9 @@ class Connecting(unittest.TestCase):
         # Removing every headset leaves none in use, rather than falling back to the `frame` alias.
         spare = self.reg.add_device("frame-spare")
         fl.devices_action(self.link, {"action": "remove", "id": spare["id"]}, None)
-        # The only headset, whose ssh alias would stay: not without removing that too.
+        # The only headset can be forgotten without deleting an older SSH entry.
         (self.dir / "ssh" / "config").write_text("# >>> steam-frame (frame-t) >>>\nHost frame-t\n  HostName localhost\n"
                                                 "Host *\n# <<< steam-frame (frame-t) <<<\n")
-        with self.assertRaises(fd.DeviceError):
-            fl.devices_action(self.link, {"action": "remove", "id": d["id"]}, None)
         opened = []
         out = fl.devices_action(self.link, {"action": "setup", "alias": "frame-9", "host": "192.168.1.50"},
                                 open_setup=lambda alias, host: opened.append((alias, host)) or "a terminal")
@@ -1153,6 +1151,10 @@ class Connecting(unittest.TestCase):
         self.assertIn("frame-9", out["message"])
         self.assertEqual(out["active"], d["id"])
         self.assertEqual(fl.next_alias(self.link), "frame")
+        fl.devices_action(self.link, {"action": "remove", "id": d["id"]}, None)
+        self.reg.sync_from_config(seed=False)
+        self.assertTrue(self.link.active_device()["none"])
+        self.assertIn("Host frame-t", (self.dir / "ssh" / "config").read_text())
         (self.dir / "ssh" / "config").write_text("Host frame lab-*\n  HostName 10.0.0.7\n")  # someone's own `frame`
         self.assertEqual(fl.next_alias(self.link), "frame-2")
 

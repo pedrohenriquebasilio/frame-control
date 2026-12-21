@@ -1883,6 +1883,7 @@ def devices_view(link):
     for d in snap["devices"]:
         view = {k: v for k, v in d.items() if k not in ("config_host", "addresses")}
         view["active"] = d["id"] == active["id"]
+        view["removal_token"] = frame_devices.removal_token(d["alias"], link.reg.config)
         view["pinned"] = frame_devices.pinned(d["id"])
         view["keys"] = [{"type": t, "fingerprint": f} for t, f in frame_devices.pinned_keys(d["id"])]
         # It had an identity, but the saved key is gone or unusable: nothing is trusted until checked.
@@ -1962,25 +1963,25 @@ def devices_action(link, body, open_setup, busy=lambda: 0):
             except OSError as e:
                 raise frame_devices.DeviceError(f"Saved, but couldn't update ~/.ssh/config: {e}")
     elif action == "remove":
-        if not body.get("config") and len(reg.devices()) == 1 and reg.get(did)["alias"] in {
-                b["alias"] for b in frame_devices.parse_blocks(frame_devices.read_config())}:
-            # Its ssh alias would stay, and the app would go on using it as a bare alias.
-            raise frame_devices.DeviceError("This is your only headset. To remove it completely, also remove its "
-                                            "entry from ~/.ssh/config (the box below)")
+        d = reg.get(did)
+        removed = False
+        if body.get("config") is True:
+            try:
+                removed = frame_devices.remove_block(d["alias"], reg.config, expected=body.get("removal_token"))
+            except OSError as exc:
+                raise frame_devices.DeviceError(f"Could not edit ~/.ssh/config. The headset is still saved. {exc}")
         d = reg.remove_device(did)
         if d["alias"] == link.session_alias:
             link.session_alias = None  # removed on purpose: not back as a bare alias
         if is_active:
             link.override = None
             link.invalidate()
-        frame_devices.forget_pin(did)
-        removed = False
-        if body.get("config"):
-            try:
-                removed = frame_devices.remove_block(d["alias"])
-            except OSError as e:
-                raise frame_devices.DeviceError(f"Removed, but couldn't edit ~/.ssh/config: {e}")
-        msg = f"Removed {d['name']}" + (f" and its '{d['alias']}' entry in ~/.ssh/config" if removed else "")
+        frame_devices.remove_saved_pin(d)
+        msg = f"Removed {d['name']}"
+        if removed:
+            msg += f" and its '{d['alias']}' entry in ~/.ssh/config"
+        elif body.get("config"):
+            msg += ". Could not verify the SSH entry, so ~/.ssh/config was left alone."
     elif action == "address-add":
         a = reg.add_address(did, body.get("host"), body.get("kind") or None, body.get("label") or "",
                             first=body.get("first") is True)

@@ -108,6 +108,30 @@
     }).join('');
   }
 
+  function reviewMarkup(plan) {
+    const { target, before, after, device, addresses, keys } = plan;
+    const rows = [
+      [`SSH alias · ${target.alias}`, before.length ? before.find(line => line.trim().startsWith('HostName '))?.trim().slice(9) : 'None',
+        target.host],
+      ['Devices', device ? `${device.name} · ${device.user} · port ${device.port}` : 'Not saved',
+        `${device?.name || (target.alias === 'frame' ? 'Steam Frame' : target.alias)} · ${target.user} · port ${target.port}`],
+      ['Addresses', addresses.join(', ') || 'None', [...new Set([target.host, ...addresses])].join(', ')],
+    ];
+    for (const [name, action] of Object.entries(keys)) {
+      rows.push([name, { reuse: 'Key pair', derive: 'Private key only', create: 'None' }[action],
+        { reuse: 'Reuse both', derive: 'Add .pub', create: 'Create key pair' }[action]]);
+    }
+    return `<table><caption>Changes on this computer</caption>
+      <thead><tr><th>Setting</th><th>Before</th><th>After</th></tr></thead>
+      <tbody>${rows.map(row => '<tr>' + row.map(value => '<td>' + esc(value) + '</td>').join('') + '</tr>').join('')}</tbody></table>
+      <details><summary>SSH settings for ${esc(target.alias)} in ~/.ssh/config</summary>
+        Before<pre>${esc(before.slice(1, -1).join('\n') || 'No entry')}</pre>
+        After<pre>${esc(after.slice(1, -1).join('\n'))}</pre></details>
+      <p>Pairing creates missing keys in ~/.ssh and saves these connection details for recovery. After approval, Frame Control saves the headset in Devices and connects when idle. It remembers the headset’s SSH identity in ~/.ssh/frame-control-hosts.</p>
+      <p><strong>On the headset</strong> · SteamOS enables SSH and authorizes this computer’s Devkit public key. Pairing leaves Wi-Fi, DNS and Tailscale settings alone.</p>
+      <p>${plan.legacy ? 'The existing SSH entry will stay in place.' : 'Before uninstalling, use Devices → Remove to undo the unchanged SSH entry.'} Keys and headset access stay.</p>`;
+  }
+
   const STYLE_TEXT = `
     .setup-dlg { width: min(620px, 94vw); max-height: calc(100dvh - 40px); overflow: auto; }
     .setup-dlg::backdrop { background: rgba(6, 11, 18, .72); backdrop-filter: blur(4px); }
@@ -147,6 +171,13 @@
     .sw-fallback { margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,.07);
                    display: flex; flex-wrap: wrap; align-items: center; gap: 10px; justify-content: space-between; }
     .sw-fallback button.highlight { border: 1px solid var(--link, #66c0f4); color: var(--bright, #fff); }
+    .sw-review { margin: 10px 0 14px; overflow-wrap: anywhere; }
+    .sw-review table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+    .sw-review caption { text-align: left; font-weight: 600; }
+    .sw-review th, .sw-review td { text-align: left; vertical-align: top; padding: 5px 6px 5px 0; border-bottom: 1px solid #ffffff1a; }
+    .sw-review summary { cursor: pointer; color: var(--link, #66c0f4); margin: 8px 0; }
+    .sw-review pre { white-space: pre-wrap; margin: 4px 0 8px; }
+    .sw-review p { margin: 8px 0 0; }
     .sw-foot { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 6px; }
   `;
 
@@ -157,15 +188,20 @@
           <h2 id="setupWizardTitle">Connect to your Steam Frame</h2>
           <p class="sub">Approve only a request you started. Approval gives this computer passwordless SSH access to your headset.</p>
           <details class="sub" style="margin-top:6px">
-            <summary style="cursor:pointer">What gets saved and how to revoke access</summary>
-            Frame Control creates or reuses SSH keys on this computer, updates <code>~/.ssh/config</code> after approval and saves the headset in Devices.
+            <summary style="cursor:pointer">What stays after uninstall and how to revoke access</summary>
+            Uninstalling the app leaves SSH settings and keys in place. Before uninstalling, remove each headset and select its unchanged SSH entry.
+            Terminal setup can save the alias before approval and copy <code>id_ed25519_frame.pub</code> if you use a password.
             <strong>Devices → Remove</strong> forgets it here but does not revoke access.
-            To revoke this pairing, remove only the entry matching this computer’s <code>~/.ssh/id_rsa_frame_devkit.pub</code> from <code>~/.ssh/authorized_keys</code> on the headset.
+            To revoke access, first keep another way to sign in. Remove only this computer’s matching public key from <code>~/.ssh/authorized_keys</code> on the headset (Devkit uses <code>~/.ssh/id_rsa_frame_devkit.pub</code>).
           </details>
         </div>
         <button type="button" id="setupCloseX" class="sw-x" aria-label="Close setup wizard">&times;</button>
       </div>
 
+      <div class="sw-status warn" id="setupRecovery" hidden>
+        <span id="setupRecoveryText"></span>
+        <button type="button" class="small" id="setupDiscard">Forget attempt</button>
+      </div>
       <section class="sw-step" aria-labelledby="setupStep1Title">
         <div class="sw-step-head">
           <span class="sw-badge" id="setupStep1Badge">1</span>
@@ -205,12 +241,13 @@
       <section class="sw-step" aria-labelledby="setupStep2Title">
         <div class="sw-step-head">
           <span class="sw-badge" id="setupStep2Badge">2</span>
-          <h3 id="setupStep2Title">Pair with one click</h3>
+          <h3 id="setupStep2Title">Review and pair</h3>
         </div>
         <p id="setupPairHelp" class="sub" style="margin:0 0 10px">On your Steam Frame, turn on <strong>Steam Settings → System → Enable Developer Mode</strong>, then open <strong>Steam Settings → Developer → Pair new host</strong>.</p>
+        <div class="sw-review sub" id="setupReview" hidden></div>
         <div class="row" style="gap:10px; align-items:center">
           <button type="button" class="action" id="setupCheckKeyBtn" hidden>Check headset key…</button>
-          <button type="button" class="action" id="setupPairBtn">Pair with Headset</button>
+          <button type="button" class="action" id="setupPairBtn">Review changes</button>
           <button type="button" class="small" id="setupPairAgainBtn" hidden>Pair again</button>
           <button type="button" class="small" id="setupCancelPairBtn" hidden>Stop waiting</button>
         </div>
@@ -278,6 +315,10 @@
       discoverRunId: 0,
       candidates: [],
       pairing: false,
+      reviewing: false,
+      review: null,
+      pending: null,
+      refreshPending: false,
       pairRunId: 0,
       connection: null,
       get paired() { return !!state.connection; },
@@ -312,8 +353,11 @@
       const b2 = get('setupStep2Badge');
       b2.classList.toggle('done', connected);
       b2.textContent = connected ? '✓' : '2';
-      get('setupStep2Title').textContent = state.paired ? 'Connect to your headset' : 'Pair with one click';
+      get('setupStep2Title').textContent = state.paired ? 'Connect to your headset' : 'Review and pair';
       get('setupPairHelp').hidden = state.paired;
+      get('setupReview').hidden = !state.review || state.paired;
+      get('setupRecovery').hidden = !state.pending || state.paired || get('setupAlias').value !== state.pending.alias;
+      get('setupDiscard').disabled = state.pairing;
       get('setupFallback').hidden = state.paired;
       for (const id of ['setupHost', 'setupAlias', 'setupPort', 'setupUser', 'setupTerminalBtn']) {
         get(id).disabled = state.pairing;
@@ -322,12 +366,13 @@
       get('setupPairBtn').hidden = connected || phase === 'inactive' || phase === 'superseded';
       get('setupPairBtn').disabled = state.pairing || !hostVal || !!state.connection?.retrying;
       get('setupPairBtn').classList.toggle('action', phase !== 'key');
-      get('setupPairBtn').textContent = state.pairing ? 'Pairing…' : (state.paired ? 'Retry connection' : 'Pair with Headset');
+      get('setupPairBtn').textContent = state.pairing ? (state.reviewing ? 'Checking…' : 'Pairing…')
+        : state.paired ? 'Retry connection' : state.review ? 'Pair with Headset' : 'Review changes';
       get('setupPairAgainBtn').hidden = phase !== 'denied' && phase !== 'superseded';
-      get('setupCancelPairBtn').hidden = !state.pairing;
+      get('setupCancelPairBtn').hidden = !state.pairing || state.reviewing;
       get('setupRescanBtn').disabled = state.discovering || state.pairing;
       get('setupTerminalBtn').classList.toggle('highlight', state.fallbackRecommended && !state.paired);
-      get('setupDoneBtn').textContent = connected ? 'Done' : 'Later';
+      get('setupDoneBtn').textContent = connected ? 'Done' : state.review ? 'Cancel' : 'Later';
       get('setupDoneBtn').classList.toggle('action', connected);
     }
 
@@ -477,7 +522,7 @@
       return { ok: false, stopped: true };
     }
 
-    async function pair() {
+    async function pair(preview = false) {
       const hostCheck = validateHost(get('setupHost').value);
       if (!hostCheck.ok) {
         setPairStatus(hostCheck.error, 'err');
@@ -506,6 +551,9 @@
 
       const runId = ++state.pairRunId;
       state.pairing = true;
+      state.reviewing = preview;
+      let review = state.review;
+      state.review = null;
       state.connection = null;
       state.fallbackRecommended = false;
       setPairStatus(`Contacting Devkit service on ${hostCheck.host}…`);
@@ -521,8 +569,24 @@
             ...(userVal ? { user: userVal } : {}),
             wait_for_pairing_mode: false,
             defer_activation: true,
+            ...(preview ? { action: 'preview' } : review ? { review } : {}),
           };
+          if (review && !preview) state.refreshPending = true;
           let res = await api('/api/setup/pair-devkit', payload);
+          if (preview) {
+            if (!state.pairing || !dlg.open || runId !== state.pairRunId) return;
+            state.pairing = false;
+            if (!res.review) {
+              setPairStatus(res.error || 'Could not preview setup. Check the address and try again.', 'err');
+            } else {
+              get('setupReview').innerHTML = reviewMarkup(res.review);
+              state.review = res.review;
+              setPairStatus('');
+            }
+            updateSteps();
+            if (state.review) get('setupReview').scrollIntoView?.({ block: 'start' });
+            return res;
+          }
           if (!state.pairing || !dlg.open || runId !== state.pairRunId) return stoppedResult(runId, hostCheck.host, res);
           if (res.status === 'approved') {
             get('setupCancelPairBtn').hidden = true;
@@ -533,6 +597,8 @@
 
           if (res.ok) {
             state.pairing = false;
+            state.pending = null;
+            state.refreshPending = false;
             state.connection = { id: res.device?.id, name: res.device?.name || 'Steam Frame',
               pairingId: res.pairing_id, host: res.host || hostCheck.host, port: res.port, user: res.user };
             state.fallbackRecommended = false;
@@ -547,6 +613,7 @@
           }
 
           if (res.status === 'waiting_for_pairing_mode') {
+            review = res.review || review;
             const leftSec = Math.max(0, Math.ceil((deadline - now()) / 1000));
             if (leftSec <= 0) {
               state.pairing = false;
@@ -571,6 +638,7 @@
         }
         return { ok: false, stopped: true };
       } catch (err) {
+        if (preview && (!state.pairing || !dlg.open || runId !== state.pairRunId)) return;
         if (runId === state.pairRunId && state.paired) {
           showConnection('failed', `Paired, but the connection check failed. ${err.message}`, 'warn');
           return { ok: false, error: err.message };
@@ -596,6 +664,22 @@
       if (state.connection) onCloseKey();
       state.pairRunId += 1;
       state.openedReason = reason;
+      state.review = null;
+      if (state.refreshPending) {
+        const opening = state.pairRunId;
+        try {
+          const status = await api('/api/setup/status');
+          if (opening !== state.pairRunId) return false;
+          state.pending = status.interrupted || null;
+        } catch { /* Manual setup remains available if status failed. */ }
+      }
+      if (state.pending) {
+        const { alias, host, port, user } = state.pending;
+        get('setupRecoveryText').textContent = `Setup for ${alias} (${host}) didn’t finish. Access may already be approved. Check Devices or review and pair again. Forgetting this attempt keeps keys and access.`;
+        if (!opts.host && !opts.isNew && (!opts.alias || opts.alias === alias)) {
+          opts = { ...opts, host, alias, port, user, autoDiscover: false };
+        }
+      }
       state.connection = null;
       state.fallbackRecommended = false;
       state.candidates = [];
@@ -631,6 +715,7 @@
         writeStorage(storage, DISMISSED_KEY, '1');
       }
       state.open = false;
+      state.pairRunId += 1;
       if (dlg.open) dlg.close();
     }
 
@@ -645,8 +730,9 @@
       firstRunPromise = (async () => {
         try {
           const status = await api('/api/setup/status');
-          if (status && !status.local && status.needs_setup && !state.firstRunHandled) {
-            await open({ reason: 'first-run', alias: status.active_alias || 'frame' });
+          state.pending = status?.interrupted || null;
+          if (status && !status.local && (status.needs_setup || state.pending) && !state.firstRunHandled) {
+            await open({ reason: 'first-run', alias: state.pending?.alias || status.active_alias || 'frame' });
           } else {
             state.firstRunHandled = true;
           }
@@ -663,11 +749,26 @@
     get('setupCloseX').onclick = close;
     get('setupDoneBtn').onclick = close;
     get('setupRescanBtn').onclick = discover;
-    get('setupPairBtn').onclick = () => state.paired ? retryConnection() : pair();
-    get('setupPairAgainBtn').onclick = pair;
+    get('setupPairBtn').onclick = () => state.paired ? retryConnection() : pair(!state.review);
+    get('setupPairAgainBtn').onclick = () => pair(true);
+    get('setupDiscard').onclick = async () => {
+      const pending = state.pending;
+      try {
+        await api('/api/setup/pair-devkit', { action: 'dismiss', attempt_id: pending.attempt_id });
+        if (pending !== state.pending || state.pairing) return;
+        state.pending = null;
+        state.refreshPending = false;
+        get('setupHost').value = '';
+        get('setupAlias').value = 'frame';
+        get('setupPort').value = '22';
+        get('setupUser').value = '';
+        targetChanged();
+      } catch (err) { setPairStatus(err.message, 'err'); }
+    };
     get('setupCheckKeyBtn').onclick = () => onCheckKey(state.connection.id);
     get('setupCancelPairBtn').onclick = () => cancelPairing(false);
     function targetChanged() {
+      state.review = null;
       if (state.connection) onCloseKey();
       cancelPairing(true);
       state.pairRunId += 1;
@@ -714,6 +815,8 @@
         }
       }
       cancelPairing(true);
+      state.review = null;
+      updateSteps();
       state.pairRunId += 1;
       try {
         const res = await onTerminalFallback({

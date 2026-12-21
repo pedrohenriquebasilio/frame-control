@@ -245,8 +245,8 @@ class ConfigRewrite(Base):
     def test_missing_block_is_left_alone(self):
         self.assertFalse(fd.rewrite_block("frame-9", hostname="10.0.0.1"))
         self.assertFalse(fd.remove_block("frame-9"))
-        self.assertTrue(fd.remove_block("frame-2"))
-        self.assertEqual([b["alias"] for b in fd.parse_blocks((self.ssh / "config").read_text())], ["frame"])
+        self.assertFalse(fd.remove_block("frame-2"))  # no checksum for this legacy block
+        self.assertEqual((self.ssh / "config").read_text(), CONFIG)
 
 
 @unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen")

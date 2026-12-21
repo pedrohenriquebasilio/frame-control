@@ -44,6 +44,7 @@ from pathlib import Path
 
 import frame_host
 import frame_network
+import frame_ssh_config
 
 VERSION = 1
 # Everything here can end up in ssh arguments or ~/.ssh/config, so nothing that
@@ -243,11 +244,11 @@ def _write_config(path, text, expected):
     fd_, tmp = tempfile.mkstemp(prefix="config.frame-control.", dir=str(path.parent))
     tmp = Path(tmp)
     try:
-        with os.fdopen(fd_, "w", encoding="utf-8") as fh:
+        with os.fdopen(fd_, "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
         frame_host.make_private(tmp)  # best effort: an edit still beats none (repair_permissions insists)
         for attempt in range(20):  # Windows: a running ssh.exe can hold the file for a moment
-            if read_config(path) != expected:
+            if frame_ssh_config.read(path) != expected:
                 return False
             try:
                 os.replace(tmp, path)
@@ -261,15 +262,15 @@ def _write_config(path, text, expected):
 
 
 def _edit_config(path, change):
-    """Apply change(lines) -> new lines or None to the file, retrying if another program
+    """Apply change(text) -> new text or None to the file, retrying if another program
     wrote it meanwhile. -> True if the file changed."""
     with _config_lock, file_lock(path.with_name(LOCK_NAME)):
         for _ in range(5):
-            text = read_config(path)
-            new = change(text.splitlines())
-            if new is None:
+            text = frame_ssh_config.read(path)
+            new = change(text)
+            if new is None or new == text:
                 return False
-            if _write_config(path, "\n".join(new) + "\n", text):
+            if _write_config(path, new, text):
                 return True
         raise OSError(f"{path} kept changing while Frame Control tried to update it")
 
@@ -310,7 +311,12 @@ def rewrite_block(alias, path=None, hostname=None, user=None, port=None, expect=
     file alone. -> True if the file changed. Does nothing if there's no such block, or
     if `expect` ({"hostname", "user", "port"}; None values match anything) no longer
     describes the block, checked under the lock: someone else changed it meanwhile."""
-    def change(lines):
+    def change(text):
+        prefix, raw, suffix = frame_ssh_config.split(text, alias)
+        lines = raw.splitlines()
+        stamped = frame_ssh_config.owned(lines)
+        if not stamped and any("Frame Control SHA256" in line for line in lines):
+            return None
         if expect:
             block = next((b for b in parse_blocks("\n".join(lines)) if b["alias"] == alias), None)
             # A port the block doesn't set is inherited from elsewhere in the file: not compared.
@@ -322,9 +328,18 @@ def rewrite_block(alias, path=None, hostname=None, user=None, port=None, expect=
         # from a later Host entry (which ssh would use).
         force = bool(port) and block is not None and not block["port_set"] and \
             effective_port(alias, config_path) != int(port)
-        return _rewritten(lines, alias, hostname, user, port, force)
+        changed = _rewritten(lines, alias, hostname, user, port, force)
+        if not changed:
+            return None
+        if stamped:
+            changed = frame_ssh_config.stamp(changed[:1] + changed[2:])
+        newline = "\r\n" if "\r\n" in raw else "\n"
+        return prefix + newline.join(changed) + (newline if raw.endswith("\n") else "") + suffix
     config_path = Path(path or ssh_config())
-    return _edit_config(config_path, change)
+    try:
+        return _edit_config(config_path, change)
+    except frame_ssh_config.Conflict:
+        return False
 
 
 def _rewritten(lines, alias, hostname, user, port, force_port=False):
@@ -355,13 +370,37 @@ def _rewritten(lines, alias, hostname, user, port, force_port=False):
     return None if new == lines else new
 
 
-def remove_block(alias, path=None):
-    def change(lines):
-        begin, end = begin_mark(alias), end_mark(alias)
-        if begin not in lines or end not in lines or lines.index(end) < lines.index(begin):
+def save_block(path, alias, lines, expected=None):
+    def change(text):
+        before, new, _ = frame_ssh_config.plan(text, alias, lines)
+        if expected is not None and before != expected:
+            raise frame_ssh_config.Conflict("The SSH entry changed. Review setup again.")
+        return new
+    return _edit_config(path, change)
+
+
+def removal_token(alias, path=None):
+    try:
+        text = frame_ssh_config.read(Path(path or ssh_config()))
+        _, raw, _ = frame_ssh_config.split(text, alias)
+        if frame_ssh_config.owned(raw.splitlines()):
+            return hashlib.sha256(raw.encode()).hexdigest()
+    except (OSError, frame_ssh_config.Conflict):
+        pass
+    return None
+
+
+def remove_block(alias, path=None, expected=None):
+    def change(text):
+        prefix, raw, suffix = frame_ssh_config.split(text, alias)
+        if expected is not None and hashlib.sha256(raw.encode()).hexdigest() != expected:
             return None
-        return lines[:lines.index(begin)] + lines[lines.index(end) + 1:]
-    return _edit_config(Path(path or ssh_config()), change)
+        if frame_ssh_config.owned(raw.splitlines()):
+            return prefix + suffix
+    try:
+        return _edit_config(Path(path or ssh_config()), change)
+    except frame_ssh_config.Conflict:
+        return False
 
 
 def effective_port(alias, config):
@@ -522,6 +561,21 @@ def identity_established(device):
     return any(a.get("last_ok") for a in device.get("addresses") or ())
 
 
+def remove_saved_pin(device):
+    """Keep any unrecognized lines, extra keys or changed fingerprints intact."""
+    did = device["id"]
+    name = host_key_alias(did)
+    try:
+        lines = frame_ssh_config.read(known_hosts(did)).splitlines()
+        entries = [key_entry(line, name) for line in lines]
+        if (entries and all(e and line == f"{name} {e[0]} {e[1]}" for line, e in zip(lines, entries))
+                and [e[2] for e in entries] == device.get("identity")):
+            return forget_pin(did)
+    except (OSError, frame_ssh_config.Conflict):
+        pass
+    return False
+
+
 def forget_pin(device_id):
     """Drop a headset's saved key (the headset was removed, or the API's forget-identity).
     The next connection trusts whatever key the headset shows, as a first connection does;
@@ -596,6 +650,9 @@ class Registry:
                                         if isinstance(k, str) and isinstance(v, dict)}
                 if "dismissed" in data and not isinstance(data.get("dismissed"), dict):
                     data["dismissed"] = {}
+                pending = data.get("setup_pending")
+                if not isinstance(pending, dict) or set(pending) != {"attempt_id", "host", "alias", "user", "port"}:
+                    data.pop("setup_pending", None)
                 data.setdefault("active", None)
                 data["devices"] = [d for d in data["devices"] if self._sane(d)]
                 # The headset in use is this server's own choice: another server picking a
@@ -780,13 +837,28 @@ class Registry:
             self.save()
             return copy.deepcopy(d)
 
+    def remember_setup(self, attempt_id, target):
+        with self._changing():
+            self.data["setup_pending"] = dict(target, attempt_id=attempt_id)
+            self.save()
+
+    def clear_setup(self, attempt_id):
+        with self._changing():
+            if attempt_id and self.data.get("setup_pending", {}).get("attempt_id") == attempt_id:
+                del self.data["setup_pending"]
+                self.save()
+
     def remove_device(self, device_id):
         """Forget a headset. Its ~/.ssh/config block (if kept) isn't imported again
         unless Set Up Connection changes it."""
         with self._changing():
             d = self._find(device_id)
             self.data["devices"].remove(d)
-            self.data.setdefault("dismissed", {})[d["alias"]] = d.get("config_host") or ""
+            if self.data.get("setup_pending", {}).get("alias") == d["alias"]:
+                del self.data["setup_pending"]
+            current = next((b for b in parse_blocks(read_config(self.config)) if b["alias"] == d["alias"]), None)
+            host = current.get("hostname") if current else d.get("config_host")
+            self.data.setdefault("dismissed", {})[d["alias"]] = host or ""
             if not self.data["devices"]:
                 self.data["emptied"] = True  # removed on purpose: don't fall back to the `frame` alias
             if self.data.get("active") == device_id:

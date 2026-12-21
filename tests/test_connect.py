@@ -377,14 +377,9 @@ class MacOSParityAndRecovery(unittest.TestCase):
         import fcntl
         calls = []
         with tempfile.TemporaryDirectory() as d:
-            saved = fc.SSH_DIR
-            fc.SSH_DIR = Path(d)
-            try:
-                with mock.patch.object(fcntl, "lockf", side_effect=lambda fh, op: calls.append(op)):
-                    with fc.config_lock():
-                        pass
-            finally:
-                fc.SSH_DIR = saved
+            with mock.patch.object(fc, "SSH_DIR", Path(d)), mock.patch.object(fc, "CONFIG", Path(d) / "config"), \
+                    mock.patch.object(fcntl, "lockf", side_effect=lambda fh, op: calls.append(op)):
+                fc.write_config("frame.local")
         self.assertEqual(calls, [fcntl.LOCK_EX | fcntl.LOCK_NB, fcntl.LOCK_UN])
 
     def test_interactive_ip_retry_and_macos_local_network_hint(self):

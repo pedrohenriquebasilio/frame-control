@@ -90,6 +90,7 @@ const REQUIRED = [
   "ui/frame_nxnative.py",
   "ui/nxnative.js",
   "ui/frame_setup.py",
+  "ui/frame_ssh_config.py",
   "ui/setup-wizard.js",
   "ui/community-card.js",
   "ui/thanks-card.js",

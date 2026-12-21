@@ -29,6 +29,8 @@ from pathlib import Path
 # The app runs this with python -I, which leaves the script's folder off sys.path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import frame_host  # noqa: E402
+import frame_devices  # noqa: E402
+import frame_ssh_config  # noqa: E402
 
 FRAME_USER = os.environ.get("FRAME_USER", "steamos")
 USER_FROM_ENV = "FRAME_USER" in os.environ
@@ -330,9 +332,13 @@ def make_ssh_dir():
 
 
 def make_key(path, kind, comment):
+    if path.is_symlink() or path.with_suffix(".pub").is_symlink():
+        raise SystemExit(f"Linked key file for {path.name}. Check it before setup.")
     if path.exists():
         say(f"    exists: {path}")
         return
+    if path.with_suffix(".pub").exists():
+        raise SystemExit(f"Found {path.name}.pub without its private key. It was left alone.")
     bits = ["-b", "3072"] if kind == "rsa" else []
     subprocess.run(["ssh-keygen", "-q", "-t", kind, *bits, "-N", "", "-C", comment, "-f", str(path)], check=True)
     say(f"    created {path}")
@@ -345,85 +351,12 @@ def config_block(host, port=22, user=FRAME_USER):
             "  IdentitiesOnly yes", "  ServerAliveInterval 30", "Host *", END]
 
 
-class config_lock:
-    """The lock Frame Control takes to edit ~/.ssh/config (frame_devices.file_lock), so a
-    running app and this setup never write over each other's change."""
-
-    def __enter__(self):
-        self.fh = open(SSH_DIR / "config.frame-control.lock", "a+")
-        try:
-            for _ in range(300):
-                try:
-                    if os.name == "nt":
-                        import msvcrt
-                        self.fh.seek(0)
-                        msvcrt.locking(self.fh.fileno(), msvcrt.LK_NBLCK, 1)
-                    else:
-                        import fcntl
-                        fcntl.lockf(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    return self
-                except OSError:
-                    time.sleep(0.1)
-            return self  # 30 s: go ahead rather than fail the setup
-        except BaseException:
-            self.fh.close()
-            raise
-
-    def __exit__(self, *exc):
-        try:
-            if os.name == "nt":
-                import msvcrt
-                self.fh.seek(0)
-                msvcrt.locking(self.fh.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.lockf(self.fh, fcntl.LOCK_UN)
-        except OSError:
-            pass
-        self.fh.close()
-        return False
-
-
-def write_config(host, port=22, user=FRAME_USER):
+def write_config(host, port=22, user=FRAME_USER, expected=None):
     make_ssh_dir()
-    with config_lock():
-        _write_config(host, port, user)
-
-
-def _write_config(host, port, user):
-    """Replace our managed block and put it first: ssh uses the first value it sees per
-    option. The trailing "Host *" returns the rest of the file to global scope."""
-    old = CONFIG.read_text(encoding="utf-8") if CONFIG.exists() else ""
-    kept, skip = [], False
-    for line in old.splitlines():
-        if line == BEGIN:
-            skip = True
-        elif line == END:
-            skip = False
-        elif not skip:
-            kept.append(line)
-    block = config_block(host, port, user)
-    tmp = CONFIG.with_name(f"config.frame-control.{os.getpid()}.tmp")
     try:
-        tmp.write_text("\n".join(block + kept) + "\n", encoding="utf-8")
-        if not frame_host.make_private(tmp):
-            say("    couldn't make ~/.ssh/config private; if ssh says \"Bad owner or permissions\", "
-                "Frame Control repairs it when it next connects")
-        # On Windows a running ssh.exe (Frame Control's own, say) keeps the config open
-        # and locked, so the swap can fail for a moment; keep trying for a while.
-        for attempt in range(60):
-            try:
-                os.replace(tmp, CONFIG)
-                return
-            except PermissionError:
-                if attempt == 0:
-                    say("    ~/.ssh/config is in use by another ssh; waiting for it...")
-                time.sleep(0.5)
-        raise SystemExit("~/.ssh/config stayed locked by another program. Quit Frame Control "
-                         "and any ssh windows, then run the setup again.")
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+        frame_devices.save_block(CONFIG, FRAME_ALIAS, config_block(host, port, user), expected)
+    except frame_ssh_config.Conflict as exc:
+        raise SystemExit(str(exc)) from None
 
 
 def key_login_works():
@@ -545,14 +478,26 @@ def main(argv):
     host, port = found
     say(f"    found: {host}" + (f" port {port}" if port != 22 else ""))
 
+    user = FRAME_USER if USER_FROM_ENV else (configured_user() or FRAME_USER)
+    block = config_block(host, port, user)
+    try:
+        before, _, _ = frame_ssh_config.plan(frame_ssh_config.read(CONFIG), FRAME_ALIAS, block)
+    except frame_ssh_config.Conflict as exc:
+        raise SystemExit(str(exc)) from None
+    say(f"==> ~/.ssh/config for '{FRAME_ALIAS}'")
+    say("Before\n" + ("\n".join(before[1:-1]) or "No entry"))
+    say("After\n" + "\n".join(block[1:-1]))
+    say("Terminal setup saves this entry before checking access. Devkit may supply a different user. "
+        "Approval enables SSH and saves a public key on the headset. Removing the app leaves access in place.")
+    for path in (KEY, DEVKIT_KEY):
+        say(f"    {path.name}: " + ("reuse" if path.exists() else "create key pair"))
     say("==> SSH keys")
     make_ssh_dir()
     make_key(KEY, "ed25519", f"{platform.node() or 'computer'}->steam-frame")
     make_key(DEVKIT_KEY, "rsa", key_comment(platform.node()))
 
-    user = FRAME_USER if USER_FROM_ENV else (configured_user() or FRAME_USER)
     say(f"==> ~/.ssh/config alias '{FRAME_ALIAS}' -> {host}")
-    write_config(host, port, user)
+    write_config(host, port, user, expected=before)
 
     say("==> Checking key login")
     if key_login_works():

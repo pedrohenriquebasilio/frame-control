@@ -27,18 +27,29 @@ work for each one.
   the block's HostName as its first address. It also copies the host key your
   `known_hosts` already trusts for that address into the headset's own
   known_hosts file, `~/.ssh/frame-control-hosts/<id>`, so nobody is asked to trust it again.
-- **Add a headset** runs Set Up Connection (`scripts/connect.sh` on macOS,
-  `ui/frame_connect.py --alias NAME` elsewhere) in a terminal with a new alias.
-  When it writes its block, the app picks the headset up by itself. If Set Up
-  Connection runs again and finds a headset somewhere new, that address is added
-  at the top of its list.
+- **Add a headset** opens the connection wizard with a new alias. **Review
+  changes** reads the Devkit login and shows the keys, SSH directives and saved
+  addresses before any key generation or approval request. If setup stops,
+  reopen it to review the last attempt or forget it. Forgetting an attempt
+  clears its local connection details. It cannot withdraw a pending request.
+  If the headset is already in Devices, retry the connection there first.
 - **Use this headset** (or the switcher in the header, or the app's
   **Frame → Headset** menu) moves the whole app to another headset; every panel
   reloads from it. From that moment no command goes to the previous headset, even
   if the new one never answers. It waits while an install is running, since an
   install reads the SSH settings step by step.
-- **Remove** forgets a headset. Its `~/.ssh/config` block stays unless you tick
-  the box; either way it isn't imported again unless Set Up Connection changes it.
+- **Remove** forgets a headset and its unchanged local identity. Before you
+  uninstall Frame Control, repeat this for each headset you want to forget.
+  Tick the box to also remove that alias from `~/.ssh/config`. Frame Control
+  checks the block again under the file lock. Older entries without a checksum
+  and entries you edited stay in place. An unchanged entry you keep is skipped
+  on the next import.
+- Uninstalling by itself leaves SSH settings and keys in place. SteamOS enables
+  SSH and authorizes the Devkit public key on approval. Neither removal nor
+  uninstall disables SSH or revokes that access. To revoke it, keep another way
+  to sign in and remove only the matching public key from the headset’s
+  `~/.ssh/authorized_keys`. Compare with `~/.ssh/id_rsa_frame_devkit.pub` on
+  this computer, or `~/.ssh/id_ed25519_frame.pub` for Terminal password setup.
 - A plain `FRAME_ALIAS` that Set Up Connection never configured still works: the
   app shows it as not set up and lets ssh's own config decide where it goes.
 
