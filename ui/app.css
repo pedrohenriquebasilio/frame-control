@@ -1198,6 +1198,9 @@
   .lib-tools > #importExistingBtn { min-height:44px; padding:0 14px; border-radius:8px; white-space:nowrap; }
   .lib-card > button.imp-details { min-height:44px; height:auto; border-radius:7px; }
   .existing-import-dlg { width:min(680px, calc(100vw - 24px)); max-height:calc(100vh - 32px); }
+  /* Let results shrink before the actions scroll out of view. Keep room for a row on short screens. */
+  .existing-import-dlg[open]:has(.existing-cand) { display:flex; flex-direction:column; }
+  .existing-import-list:has(.existing-cand) { min-height:min(10rem, 42vh); }
   .existing-import-bar { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin:12px 0 10px; }
   .existing-import-bar-actions { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
   .existing-import-warnings { margin:0 0 10px; padding:9px 11px; border-radius:4px; background:rgba(217,162,58,.12);
