@@ -9,7 +9,7 @@
     check.disabled = false;
   }
 
-  function render(row, device) {
+  function render(row, device, pages) {
     const item = document.createElement("div");
     item.className = "item";
     const info = document.createElement("div");
@@ -35,13 +35,13 @@
       button.className = "small";
       button.textContent = row.action === "undo" ? "Undo" : "Hide in VR";
       button.setAttribute("aria-label", `${button.textContent} · ${row.file}`);
-      button.onclick = () => load(device, row);
+      button.onclick = () => load(device, row, pages);
       item.append(button);
     }
     rows.append(item);
   }
 
-  async function load(device, row) {
+  async function load(device, row, pages = []) {
     if (device !== window.connDevice) return reset();
     const current = ++generation;
     check.disabled = true;
@@ -55,14 +55,29 @@
         if (current !== generation) return;
         message = result.message;
       }
-      const result = await api("/api/launcher", {action: "list"}, device);
+      const result = await api("/api/launcher", {action: "list", after: pages[pages.length - 1]}, device);
       if (current !== generation) return;
       if (device !== window.connDevice) return reset();
-      result.rows.forEach(entry => render(entry, device));
+      if (pages.length || result.next) {
+        const nav = document.createElement("div");
+        nav.className = "row";
+        const button = (text, target) => {
+          const b = document.createElement("button");
+          b.className = "small";
+          b.textContent = text;
+          b.onclick = () => load(device, null, target);
+          nav.append(b);
+        };
+        if (pages.length) button("Previous shortcuts", pages.slice(0, -1));
+        nav.append(`Page ${pages.length + 1}`);
+        if (result.next) button("Next shortcuts", [...pages, result.next]);
+        rows.append(nav);
+      }
+      result.rows.forEach(entry => render(entry, device, pages));
       status.textContent = message || (result.rows.length
         ? "Only shortcuts listed in both menus can be hidden. Reopen the VR picker after a change."
+        : pages.length || result.next ? "No supported shortcuts on this page."
         : "No supported personal shortcuts in ~/.local/share/applications.");
-      if (result.truncated) status.textContent += " Showing the first 512 shortcut files.";
     } catch (error) {
       if (current === generation) status.textContent = [message, error.message].filter(Boolean).join(" ");
     } finally {

@@ -18,11 +18,13 @@ class LauncherBrowser(unittest.TestCase):
         page += source[start:source.index('</section>', start)] + '</section><script>'
         page += """
           const $ = id => document.getElementById(id);
-          let hidden = false, conflict = false, calls = 0;
+          let hidden = false, conflict = false, calls = 0, paged = false;
           window.connDevice = "A";
           const api = async (url, body, device) => {
             if (url !== "/api/launcher" || device !== "A") throw Error("Wrong target");
             const file = "Puzzle.desktop";
+            if (body.action === "list" && paged && !body.after) return {rows:[], next:"Last.desktop"};
+            if (paged && body.action === "list" && body.after !== "Last.desktop") throw Error("Wrong page");
             if (body.action === "list") return {rows: [
               {file, name:"<img src=x>", vr:!hidden, kde:true, revision:"v"+calls,
                action:hidden ? "undo" : "hide", updated:hidden},
@@ -47,8 +49,20 @@ class LauncherBrowser(unittest.TestCase):
             await action().onclick();
             if (!hidden || !list.textContent.includes("absent") || !list.textContent.includes("keeps")
                 || action().textContent !== "Undo") throw Error("Hide");
+            paged = true;
+            await check.onclick();
+            if (action().textContent !== "Next shortcuts") throw Error("Empty first page");
             await action().onclick();
-            if (hidden || calls !== 2) throw Error("Undo");
+            if (action().textContent !== "Previous shortcuts") throw Error("Missing previous");
+            const undo = list.querySelector(".item button");
+            if (undo.textContent !== "Undo") throw Error("No Undo on second page");
+            await undo.onclick();
+            if (hidden || calls !== 2 || list.querySelector(".item button")?.textContent !== "Hide in VR")
+              throw Error("Undo lost second page");
+            await action().onclick();
+            if (action().textContent !== "Next shortcuts") throw Error("Previous");
+            paged = false;
+            await check.onclick();
             conflict = true;
             await action().onclick();
             if (action() || check.disabled || !$("launcherStatus").textContent.includes("changed")) throw Error("Conflict");

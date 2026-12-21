@@ -79,6 +79,70 @@ class LauncherTests(unittest.TestCase):
         self.change('undo')
         self.assertEqual(self.app.read_bytes(), ENTRY.replace(b'Puzzle', b'Puzzle 2'))
 
+    def test_save_between_revision_check_and_undo_is_restored(self):
+        self.change('hide')
+        revision = self.row()['revision']
+        updated = self.app.read_bytes().replace(b'Name=Puzzle', b'Name=Puzzle 2')
+        read = launcher.read
+        saved = False
+
+        def save_after_check(fd, name):
+            nonlocal saved
+            result = read(fd, name)
+            if not saved and name == self.app.name and any(self.apps.glob('.fc-*')):
+                saved = True
+                subprocess.run(['sed', '-i', 's/Name=Puzzle/Name=Puzzle 2/', self.app], check=True)
+            return result
+
+        with patch.object(launcher, 'read', side_effect=save_after_check):
+            with self.assertRaisesRegex(launcher.Refused, 'changed'):
+                launcher.run('undo', self.app.name, revision)
+        self.assertTrue(saved)
+        self.assertEqual(self.app.read_bytes(), updated)
+        self.assertFalse(list(self.apps.glob('.fc-*')))
+        self.change('undo')
+        self.assertEqual(self.app.read_bytes(), ENTRY.replace(b'Name=Puzzle', b'Name=Puzzle 2'))
+
+    def test_in_place_save_at_hide_boundary_and_second_save_both_survive(self):
+        exchange = launcher.exchange
+        updates = iter([b'first edit', b'second edit'])
+
+        def competing_saves(fd, left, right):
+            self.app.write_bytes(next(updates))
+            exchange(fd, left, right)
+
+        with patch.object(launcher, 'exchange', side_effect=competing_saves):
+            with self.assertRaises(launcher.Conflict) as error:
+                self.change('hide')
+        recovery, = self.apps.glob('.fc-*')
+        self.assertIn(recovery.name, str(error.exception))
+        self.assertEqual({self.app.read_bytes(), recovery.read_bytes()}, {b'first edit', b'second edit'})
+
+    def test_no_unsafe_fallback_if_exchange_unavailable(self):
+        with patch.object(launcher.ctypes, 'CDLL', return_value=object()):
+            with self.assertRaisesRegex(launcher.Refused, 'exchange'):
+                self.change('hide')
+        self.assertEqual(self.app.read_bytes(), ENTRY)
+        self.assertFalse(list(self.apps.glob('.fc-*')))
+
+    def test_undo_reachable_after_new_install_pushes_entry_past_page_end(self):
+        for n in range(511):
+            path = self.apps / f'A{n}.desktop'
+            path.write_bytes(ENTRY)
+            path.chmod(0o644)
+        self.change('hide')
+        self.assertEqual(self.row()['action'], 'undo')
+        (self.apps / 'Another.desktop').write_bytes(b'unsupported')
+        first = launcher.run('list')
+        self.assertEqual(first['next'], 'Another.desktop')
+        self.assertFalse(any(r['file'] == self.app.name for r in first['rows']))
+        second = launcher.run('list', first['next'])
+        self.assertIsNone(second['next'])
+        row = next(r for r in second['rows'] if r['file'] == self.app.name)
+        self.assertEqual(row['action'], 'undo')
+        launcher.run('undo', row['file'], row['revision'])
+        self.assertEqual(self.app.read_bytes(), ENTRY)
+
     def test_conflicting_policy_or_snapshot_never_replaced(self):
         self.change('hide')
         saved, = (self.apps.parent / launcher.SNAPSHOTS).iterdir()
@@ -136,7 +200,11 @@ class LauncherTests(unittest.TestCase):
             for bad in ('../Bad.desktop', 'bad.desktop\n', '/tmp/app.desktop', None, 'test;id.desktop'):
                 with self.assertRaises(server.Failure):
                     handler(dict(action='hide', file=bad, revision='a'*64))
+                with self.assertRaises(server.Failure):
+                    handler(dict(action='list', after=bad))
             ssh.assert_not_called()
+            handler({'action': 'list', 'after': 'My Puzzle.desktop'})
+            self.assertEqual(ssh.call_args.args[0], "python3 - list 'My Puzzle.desktop'")
             handler({'action': 'list'})
             source = ssh.call_args.kwargs['stdin']
         # Exercise the real packaged transport, mocking only the headset interfaces.

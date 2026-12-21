@@ -1,5 +1,6 @@
 """Runs on the Frame. Manage a single gamescope exclusion in a user shortcut."""
 import contextlib
+import ctypes
 import fcntl
 import hashlib
 import json
@@ -11,11 +12,13 @@ import stat
 import subprocess
 import sys
 import tempfile
+from typing import NamedTuple
 
 from frame_steam import Page
 
 
 LIMIT = 64 * 1024
+PAGE_SIZE = 512
 SNAPSHOTS = 'frame-control-launcher'
 MARK = '# Frame Control VR '
 RULE = 'NotShowIn=gamescope;'
@@ -69,6 +72,17 @@ def directory(stack, parent, name):
     return fd
 
 
+class Entry(NamedTuple):
+    data: bytes
+    mode: int
+    inode: int
+    revision: str
+
+    def matches_after_rename(self, other):
+        # Renaming changes ctime (and therefore revision), even for identical bytes.
+        return (self.inode, self.mode, self.data) == (other.inode, other.mode, other.data)
+
+
 def read(fd, name):
     if not stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
         raise Refused(UNSAFE)
@@ -81,29 +95,65 @@ def read(fd, name):
         if len(data) > LIMIT:
             raise Refused(UNSAFE)
         revision = hashlib.sha256(f'{name}:{info.st_ino}:{info.st_ctime_ns}:'.encode() + data).hexdigest()
-        return data, stat.S_IMODE(info.st_mode), revision
+        return Entry(data, stat.S_IMODE(info.st_mode), info.st_ino, revision)
+
+
+def exchange(fd, left, right):
+    # Linux RENAME_EXCHANGE retains both files atomically. Never fall back to
+    # a destructive replace on filesystems without support.
+    libc = ctypes.CDLL(None)
+    rename = getattr(libc, 'renameat2', None)
+    if rename is None or rename(fd, os.fsencode(left), fd, os.fsencode(right), 2):
+        raise Refused('Cannot safely exchange shortcuts on this filesystem.')
+
+
+def still_matches(fd, name, entry):
+    try:
+        return entry.matches_after_rename(read(fd, name))
+    except (Refused, OSError):
+        return False
 
 
 def replace(fd, name, data, mode, expected):
     tmp = '.fc-' + secrets.token_hex(16)
     f = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
+    cleanup = True
     try:
         with os.fdopen(f, 'wb') as out:
             out.write(data)
             out.flush()
             os.fchmod(f, mode)
             os.fsync(f)
-        if read(fd, name)[2] != expected:
+        staged = read(fd, tmp)
+        before = read(fd, name)
+        if staged.data != data or staged.mode != mode or before.revision != expected:
             raise Refused(CHANGED)
-        os.replace(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
+        exchange(fd, tmp, name)
+        cleanup = False
+        # An unrelated editor need not take our flock. Check the exact file
+        # displaced by the exchange before allowing its removal.
+        if not still_matches(fd, tmp, before):
+            recovery = f'Concurrent edits. Check ~/.local/share/applications/{tmp} for the other version.'
+            if still_matches(fd, name, staged):
+                try:
+                    exchange(fd, tmp, name)
+                except Refused:
+                    raise Conflict(recovery) from None
+                cleanup = still_matches(fd, tmp, staged)
+            os.fsync(fd)
+            if not cleanup:
+                raise Conflict(recovery)
+            raise Refused(CHANGED)
+        cleanup = True
+        actual = read(fd, name)
+        if not staged.matches_after_rename(actual):
+            raise Refused(CHANGED)
         os.fsync(fd)
+        return actual.revision
     finally:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(tmp, dir_fd=fd)
-    actual, permissions, revision = read(fd, name)
-    if actual != data or permissions != mode:
-        raise Refused(CHANGED)
-    return revision
+        if cleanup:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp, dir_fd=fd)
 
 
 def snapshot(stack, share, name, key, original=None):
@@ -118,10 +168,10 @@ def snapshot(stack, share, name, key, original=None):
                 f.flush()
                 os.fsync(f)
             os.fsync(fd)
-    saved, mode, _ = read(fd, key)
-    if mode != 0o600 or digest(name, saved) != key:
+    saved = read(fd, key)
+    if saved.mode != 0o600 or digest(name, saved.data) != key:
         raise Conflict(CONFLICT)
-    return saved
+    return saved.data
 
 
 def digest(name, data):
@@ -166,7 +216,7 @@ def valid(name):
 
 
 def run(action, name='', revision=''):
-    if action not in ('list', 'hide', 'undo') or (action != 'list' and not valid(name)):
+    if action not in ('list', 'hide', 'undo') or ((action != 'list' or name) and not valid(name)):
         raise Refused('Invalid shortcut request.')
     home = Path.home()
     apps = home / '.local/share/applications'
@@ -183,17 +233,19 @@ def run(action, name='', revision=''):
         vr, kde = menus(apps)
         if action == 'list':
             rows = []
-            files = sorted(filter(valid, os.listdir(fd)))
-            for file in files[:512]:
+            # A list request can resume after the last filename scanned, even
+            # when every entry in the previous page was unsupported.
+            files = sorted(file for file in os.listdir(fd) if file > name and valid(file))
+            for file in files[:PAGE_SIZE]:
                 try:
-                    data, _, rev = read(fd, file)
-                    title, key, target = inspect_entry(data, file)
+                    entry = read(fd, file)
+                    title, key, target = inspect_entry(entry.data, file)
                 except Conflict:
                     rows.append(dict(file=file, problem=CONFLICT))
                     continue
                 except (Refused, OSError, UnicodeError):
                     continue
-                row = dict(file=file, name=title[:160], revision=rev,
+                row = dict(file=file, name=title[:160], revision=entry.revision,
                            vr=None if vr is None else file in vr, kde=None if kde is None else file in kde)
                 if key:
                     try:
@@ -205,11 +257,12 @@ def run(action, name='', revision=''):
                 elif row['vr'] and row['kde'] and len(target) <= LIMIT:
                     row['action'] = 'hide'
                 rows.append(row)
-            return {'rows': rows, 'truncated': len(files) > 512}
+            return {'rows': rows, 'next': files[PAGE_SIZE - 1] if len(files) > PAGE_SIZE else None}
 
-        original, mode, current = read(fd, name)
-        if revision != current:
+        entry = read(fd, name)
+        if revision != entry.revision:
             raise Refused(CHANGED)
+        original = entry.data
         _, key, target = inspect_entry(original, name)
         hide = action == 'hide'
         if hide:
@@ -221,13 +274,13 @@ def run(action, name='', revision=''):
         else:
             raise Refused(CHANGED)
 
-        written = replace(fd, name, target, mode, current)
+        written = replace(fd, name, target, entry.mode, revision)
         vr, kde = menus(apps)
-        if read(fd, name)[2] != written:
+        if read(fd, name).revision != written:
             raise Refused(CHANGED)
         if vr is None or name not in (kde or ()) or (name in vr) == hide:
             if hide:
-                replace(fd, name, original, mode, written)
+                replace(fd, name, original, entry.mode, written)
                 raise Refused('Menu check failed. Original shortcut restored. Check again.')
             return {'message': 'VR rule removed. Could not confirm both menus. Check again.'}
         return {'message': 'Hidden in gamescope. Still in KDE.' if hide else 'Listed in the VR scan and KDE.'}

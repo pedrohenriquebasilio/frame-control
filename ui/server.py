@@ -1078,23 +1078,23 @@ def running_frame(*args, timeout=40):
 
 def launcher_action(body):
     action = body.get("action")
-    if action == "list":
-        args = (action,)
+    listing = action == "list"
+    name = body.get("after", "") if listing else body.get("file")
+    if not (listing and name == "") and (not isinstance(name, str)
+            or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_. -]{0,200}\.desktop", name)):
+        raise Failure("Invalid shortcut filename", 400)
+    if listing:
+        args = (action, name) if name else (action,)
     else:
-        args = launcher_edit_args(action, body)
+        revision = body.get("revision")
+        if (action not in ("hide", "undo") or not isinstance(revision, str)
+                or not re.fullmatch("[a-f0-9]{64}", revision)):
+            raise Failure("Invalid shortcut request", 400)
+        args = (action, name, revision)
     result = steam_helper("frame_launcher.py", *args)
     if result.get("conflict"):
         raise Failure(result["conflict"], 409)
     return result
-
-
-def launcher_edit_args(action, body):
-    name, revision = body.get("file"), body.get("revision")
-    if (action not in ("hide", "undo") or not isinstance(name, str)
-            or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_. -]{0,200}\.desktop", name)
-            or not isinstance(revision, str) or not re.fullmatch("[a-f0-9]{64}", revision)):
-        raise Failure("Invalid shortcut request", 400)
-    return action, name, revision
 
 
 def running_games():
