@@ -285,7 +285,7 @@ APPID = re.compile(r"^\d{1,10}$", re.ASCII)
 FLATPAK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+){2,}$", re.ASCII)
 MAX_UPLOAD = 8 * 1024**3
 MAX_JSON = 1024**2
-MAX_ARTWORK_JSON = 17 * 1024**2  # 12 MiB image as base64 + JSON envelope
+MAX_UPLOAD_JSON = 17 * 1024**2  # 12 MiB image or song ZIP as base64 + JSON envelope
 
 # gamescope writes the PNG asynchronously; wait until its size stops changing.
 SCREENSHOT = r"""
@@ -1051,7 +1051,7 @@ def steam_frame(*args, timeout=40, script="frame_steam.py", source=None):
             try:
                 parsed = json.loads(line)
                 if isinstance(parsed, dict) and isinstance(parsed.get("error"), str) and parsed["error"]:
-                    raise Failure(parsed["error"]) from None
+                    raise Failure(parsed["error"], 400 if parsed.get("status") == 400 else 502) from None
             except (ValueError, KeyError, TypeError):
                 continue
         raise
@@ -1148,17 +1148,37 @@ def vr(body):
 
 
 # Downloads are about 20 MB; starting waits for the game, the injection and SteamVR.
-MOD_TIMEOUT = {"status": 40, "install": 600, "start": 900, "uninstall": 60}
+MOD_TIMEOUT = {"status": 40, "install": 600, "start": 900, "uninstall": 60,
+               "import-song": 120, "remove-song": 60}
 
 
 def mods(body):
-    """UEVR for one installed Unreal game: status, install, start (inject) or uninstall."""
+    """Send only the selected local archive, never a user-supplied filesystem path."""
     appid, action = str(body.get("appid", "")), body.get("action")
-    if not APPID.fullmatch(appid):
+    if not APPID.fullmatch(appid) or appid.startswith("0"):
         raise Failure("bad appid", 400)
-    if action not in MOD_TIMEOUT:
+    if not isinstance(action, str) or action not in MOD_TIMEOUT:
         raise Failure("action must be " + ", ".join(MOD_TIMEOUT), 400)
-    return steam_frame(action, appid, timeout=MOD_TIMEOUT[action], script="frame_mods.py")
+    args = [action, appid]
+    if action not in ("status", "uninstall"):
+        build = body.get("build")
+        if not isinstance(build, str) or not re.fullmatch(r"[1-9][0-9]{0,11}", build):
+            raise Failure("Check the installed build first", 400)
+        args.append(build)
+    if action != "status" and (appid == "620" or action.endswith("-song") != (appid == "620980")):
+        raise Failure("Unsupported mod action for this game", 400)
+    source = "import sys, types\n"
+    if action.endswith("-song"):
+        payload = body.get("archive" if action == "import-song" else "id")
+        pattern = r"[a-zA-Z0-9+/]+={0,2}" if action == "import-song" else r"[0-9a-f]{64}"
+        if not isinstance(payload, str) or len(payload) > 16 << 20 or not re.fullmatch(pattern, payload):
+            raise Failure("Invalid song ZIP or id", 400)
+        source += f"SONG_PAYLOAD = {payload!r}\n"
+    for name in (["frame_steam", "frame_songs"] if appid == "620980" else ["frame_steam"]):
+        module = (HERE / (name + ".py")).read_text(encoding="utf-8")
+        source += f"m = types.ModuleType({name!r}); sys.modules[{name!r}] = m\nexec({module!r}, m.__dict__)\n"
+    source += (HERE / "frame_mods.py").read_text(encoding="utf-8")
+    return steam_frame(*args, timeout=MOD_TIMEOUT[action], source=source)
 
 
 def steam_search(query, view="search"):
@@ -3487,7 +3507,7 @@ class Handler(BaseHTTPRequestHandler):
             if not (raw_len.isascii() and raw_len.isdigit()):
                 raise Failure("invalid Content-Length", 400)
             length = int(raw_len)
-            limit = MAX_ARTWORK_JSON if path == "/api/artwork/custom" else MAX_JSON
+            limit = MAX_UPLOAD_JSON if path in ("/api/artwork/custom", "/api/mods") else MAX_JSON
             if not 0 <= length <= limit:
                 raise Failure("Image is too large. Maximum file size is 12 MiB." if path == "/api/artwork/custom" else "request body too large", 413)
             body = json.loads(self.rfile.read(length) or b"{}")

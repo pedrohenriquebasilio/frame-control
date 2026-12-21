@@ -345,3 +345,42 @@ test('native VR-only detail actions suppress the flat-to-VR mod while eligible i
   assert.match(f.el('gmGrid').innerHTML,/title="Frame compatibility has not been confirmed"/);
   assert.equal(StoreUI.FLABEL[0], 'Frame Unknown');
 });
+
+test('song management requires installed Beat Saber, while the Portal 2 PC card needs no local install',()=>{
+  const f=fixture();
+  f.gm.byId.set(620980,{vrOnly:true,installed:false});
+  assert.doesNotMatch(f.storeUI.gameButtons(620980,'Beat Saber',false,true), /data-mod/);
+  f.gm.byId.get(620980).installed=true;
+  assert.match(f.storeUI.gameButtons(620980,'Beat Saber',false,true), /data-mod="620980".*>Custom songs/);
+  f.gm.byId.set(620,{installed:false});
+  assert.match(f.storeUI.gameButtons(620,'Portal 2',false,true), /data-mod="620".*data-pc-only/);
+});
+
+test('mod dialog separates local builds, stale receipts, rollback and escaped map names',async()=>{
+  const f=fixture(), requests=[];
+  f.context.devGen=1;
+  f.el('songFile').files=[];
+  f.run(f.html.slice(f.html.indexOf('// ---- VR mods and local'), f.html.indexOf('// ---- Android display')));
+  const open=async(id,st)=>{
+    f.context.api=async(_,body)=>{requests.push(body);return st;};
+    f.listeners['body-click']({target:{closest:()=>({dataset:{mod:id,name:'Game'},hasAttribute:()=>false})}});
+    await tick();
+  };
+  await open('620',{build:'123'});
+  assert.equal(f.el('modPortal').hidden,false);
+  assert.equal(f.el('modInstall').hidden,true);
+  assert.match(f.el('modState').textContent,/No supported local/);
+  await open('1067310',{build:'2',installedBuild:'1',version:'1.04',eligible:true,prefix:true,installed:true,blocked:'Build changed'});
+  assert.match(f.el('modState').textContent,/1.04 for build 1.*Build changed/);
+  assert.equal(f.el('modStart').hidden,true);
+  assert.equal(f.el('modRemove').hidden,false);
+  await open('620980',{build:'99',songBuild:'99',songs:[{name:'<b>',id:'a'.repeat(64),build:'99'}]});
+  assert.match(f.el('songList').innerHTML,/&lt;b&gt;/);
+  assert.equal(f.el('songPicker').hidden,false);
+  f.el('songList').onclick({target:{closest:()=>({dataset:{song:'a'.repeat(64)}})}});
+  await tick();
+  assert.equal(requests.at(-2).action,'remove-song');
+  assert.equal(requests.at(-2).build,'99');
+  await open('620980',{build:'100',songBuild:'99',songs:[]});
+  assert.equal(f.el('songPicker').hidden,true);
+});

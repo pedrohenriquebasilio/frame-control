@@ -512,10 +512,13 @@
       const storeUrl = key ? `https://store.steampowered.com/${key[1]}/${key[2]}/` : `https://store.steampowered.com/app/${id}/`;
       const open = `<button class="small" data-gm="store" data-id="${id}" data-name="${esc(name)}" title="Open the Steam store page in the headset">Store in headset</button>`;
       if (d && d.appid === id) return `<span class="tag">${d.paused ? "Paused" : "Downloading"} ${d.percent ?? 0}%</span>`;
+      const mod = detail && (!nativeVROnly || String(id) === "620980")
+        ? `<button class="small" data-mod="${id}" data-name="${esc(name)}"${g?.installed ? "" : " data-pc-only"}>${String(id) === "620980" ? "Custom songs" : "VR mod"}</button>` : "";
       if (g && g.installed) return (detail ? `<span class="tag">Installed</span>` : "") +
         `<button class="play small" data-launch="${id}" data-name="${esc(name)}">▶ Play</button>` +
-        (detail && !nativeVROnly ? `<button class="small" data-mod="${id}" data-name="${esc(name)}" title="Flat-to-VR mod for Unreal Engine games">VR mod</button>` : "");
-      if (g) return `<button class="action small" data-gm="install" data-id="${id}" data-name="${esc(name)}">Install on Frame</button>`;
+        mod;
+      if (g) return `<button class="action small" data-gm="install" data-id="${id}" data-name="${esc(name)}">Install on Frame</button>` +
+        (String(id) === "620" ? mod : "");
       return `<a class="steam-primary" href="${storeUrl}" target="_blank" rel="noopener" title="Opens Steam in your browser; purchases happen there">${free ? "Get on Steam" : "View on Steam"} ↗</a>${detail && !key ? open : ""}`;
     }
 

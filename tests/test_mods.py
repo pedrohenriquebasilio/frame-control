@@ -2,6 +2,7 @@
 
 Run: python3 -m unittest discover -s tests
 """
+import sandbox  # noqa: F401
 import hashlib
 import io
 import itertools
@@ -23,6 +24,7 @@ import frame_mods  # noqa: E402
 import test_server  # noqa: E402  (not `from … import`, or unittest runs ServerGuards twice)
 
 APPID = 1067310
+PE = b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\0\0\x64\x86"
 
 
 def zip_bytes(files, links=()):
@@ -48,19 +50,22 @@ class FakeLibrary(unittest.TestCase):
         self.steam = home / ".local/share/Steam"
         apps = self.steam / "steamapps"
         (apps / "common/Gravitas/SkyArk/Binaries/Win64").mkdir(parents=True)
-        (apps / "common/Gravitas/SkyArk/Binaries/Win64/Drop-Win64-Shipping.exe").write_bytes(b"MZ" * 100)
+        (apps / "common/Gravitas/SkyArk/Binaries/Win64/Drop-Win64-Shipping.exe").write_bytes(PE)
         (apps / "common/Gravitas/Drop.exe").write_bytes(b"MZ")
         self.prefix = apps / f"compatdata/{APPID}/pfx"
         for sub in ("Roaming", "Local"):
             (self.prefix / "drive_c/users/steamuser/AppData" / sub).mkdir(parents=True)
         (apps / f"appmanifest_{APPID}.acf").write_text(
-            f'"AppState"\n{{\n\t"appid"\t\t"{APPID}"\n\t"name"\t\t"Gravitas"\n\t"installdir"\t\t"Gravitas"\n}}\n')
+            f'"AppState"\n{{\n"buildid" "4226881"\n"StateFlags" "4"\n\t"appid"\t\t"{APPID}"\n\t"name"\t\t"Gravitas"\n\t"installdir"\t\t"Gravitas"\n}}\n')
         for name, value in (("STEAM", self.steam), ("CACHE", home / ".cache/frame-control/mods"),
                             ("RECEIPTS", home / ".local/share/frame-control/mods")):
             p = mock.patch.object(frame_mods, name, value)
             p.start()
             self.addCleanup(p.stop)
         self.running = None
+        check = mock.patch.object(frame_mods, "steam_check")
+        self.steam_check = check.start()
+        self.addCleanup(check.stop)
         p = mock.patch.object(frame_mods, "game_pid", side_effect=lambda exe: self.running)
         p.start()
         self.addCleanup(p.stop)
@@ -113,16 +118,22 @@ class InstallUninstall(FakeLibrary):
         self.assertTrue((self.managed() / "python-3.14.7/python.exe").is_file())
         self.assertIn("UEVRBackend.dll", (self.managed() / "python-3.14.7/frame_inject.py").read_text())
         self.assertFalse(list(self.managed().glob(".staging-*")))
+        frame_mods.uninstall(APPID)
+        after = sorted(p.relative_to(self.prefix) for p in self.prefix.rglob("*"))
+        self.assertEqual(after, before)
+        self.assertFalse(frame_mods.CACHE.exists(), "the downloads go once no game uses them")
+        self.assertIsNone(frame_mods.read_receipt(APPID))
+
+    def test_runtime_settings_are_preserved(self):
+        frame_mods.install(APPID)
         # What UEVR writes on its first injection.
         roaming = self.prefix / "drive_c/users/steamuser/AppData/Roaming/UnrealVRMod/Drop-Win64-Shipping"
         roaming.mkdir(parents=True)
         (roaming / "log.txt").write_text("x")
         (self.prefix / "drive_c/users/steamuser/AppData/Local/praydog/x").mkdir(parents=True)
         frame_mods.uninstall(APPID)
-        after = sorted(p.relative_to(self.prefix) for p in self.prefix.rglob("*"))
-        self.assertEqual(after, before)
-        self.assertFalse(frame_mods.CACHE.exists(), "the downloads go once no game uses them")
-        self.assertIsNone(frame_mods.read_receipt(APPID))
+        self.assertEqual((roaming / "log.txt").read_text(), "x")
+        self.assertTrue((self.prefix / "drive_c/users/steamuser/AppData/Local/praydog/x").exists())
 
     def test_existing_uevr_settings_survive_uninstall(self):
         profile = self.prefix / "drive_c/users/steamuser/AppData/Roaming/UnrealVRMod/Drop-Win64-Shipping"
@@ -263,7 +274,7 @@ class Start(FakeLibrary):
     def run_start(self, reply, loaded=(False, True, True, True)):
         frame_mods.install(APPID)
         self.running = 4242
-        env = "WINEPREFIX=/x\0DISPLAY=:1\0WINESERVERSOCKET=17\0PATH=/p\0"
+        env = f"WINEPREFIX={self.prefix}\0DISPLAY=:1\0WINESERVERSOCKET=17\0PATH=/p\0"
         with self.environ(env), \
                 mock.patch.object(frame_mods, "loaded", side_effect=list(loaded) + [True] * 5), \
                 mock.patch.object(frame_mods, "x11_windows", return_value=[(1, "SkyArk", 1280)]), \
@@ -279,7 +290,7 @@ class Start(FakeLibrary):
         self.assertEqual(cmd[:2], ["wine", "C:\\frame-control\\python-3.14.7\\python.exe"])
         self.assertEqual(cmd[3:], ["Drop-Win64-Shipping.exe", "C:\\frame-control\\uevr-1.05",
                                    "C:\\users\\steamuser\\AppData\\Roaming\\UnrealVRMod\\Drop-Win64-Shipping"])
-        self.assertEqual(env["WINEPREFIX"], "/x")
+        self.assertEqual(env["WINEPREFIX"], str(self.prefix))
         self.assertNotIn("WINESERVERSOCKET", env, "an inherited fd number means nothing to a new process")
         self.assertIn("HOME", env, "fontconfig needs a HOME for its cache")
 
@@ -316,10 +327,15 @@ class Start(FakeLibrary):
         self.assertIsNotNone(found)
         self.assertEqual(found.name, "Drop-Win64-Shipping.exe")
 
-    def test_uninstall_handles_null_receipt_collections_and_install_cleans_tmp(self):
+    def test_optional_receipt_fields_and_failed_install_rollback(self):
         frame_mods.install(APPID)
         r = frame_mods.read_receipt(APPID)
-        r.update(remove=None, remove_if_created=None, remove_if_empty=None)
+        r["remove"] = None
+        frame_mods.receipt_path(APPID).write_text(json.dumps(r), encoding="utf-8")
+        with self.assertRaisesRegex(frame_mods.Fail, "didn't create"):
+            frame_mods.uninstall(APPID)
+        r.update(remove=[str(self.managed() / name) for name in ("uevr-1.05", "python-3.14.7")],
+                 remove_if_created=None, remove_if_empty=None)
         frame_mods.receipt_path(APPID).write_text(json.dumps(r), encoding="utf-8")
         frame_mods.uninstall(APPID)
         self.assertIsNone(frame_mods.read_receipt(APPID))
@@ -336,6 +352,7 @@ class Start(FakeLibrary):
             with self.assertRaises(OSError):
                 frame_mods.install(APPID)
         self.assertFalse(tmp.exists())
+        self.assertFalse((self.managed() / "uevr-1.05").exists())
 
     def test_fetch_wraps_http_exception_and_cleans_part_file(self):
         import http.client
@@ -349,7 +366,7 @@ class Start(FakeLibrary):
         with self.assertRaisesRegex(frame_mods.Fail, "UEVR injection failed: no output"):
             self.run_start('{"error": null}\n')
 
-        env = "WINEPREFIX=/x\0DISPLAY=:1\0PATH=/p\0"
+        env = f"WINEPREFIX={self.prefix}\0DISPLAY=:1\0PATH=/p\0"
         with self.environ(env), \
                 mock.patch.object(frame_mods, "loaded", return_value=False), \
                 mock.patch.object(frame_mods, "x11_windows", return_value=[(1, "SkyArk", 1280)]), \
@@ -401,7 +418,11 @@ class ModRoutes(test_server.ServerGuards):
 
     def test_mod_input_validation(self):
         for body in ({"action": "install", "appid": "1; reboot"}, {"action": "install", "appid": ""},
-                     {"action": "delete", "appid": "1067310"}, {"appid": "1067310"}):
+                     {"action": "delete", "appid": "1067310"}, {"appid": "1067310"},
+                     {"action": "install", "appid": "1067310"},
+                     {"action": "install", "appid": "620", "build": "1"},
+                     {"action": "import-song", "appid": "620980", "build": "1", "archive": "/tmp/foo.zip"},
+                     {"action": "remove-song", "appid": "620980", "build": "1", "id": "../x"}):
             status, payload = self.post("/api/mods", body)
             self.assertEqual(status, 400, f"{body} -> {payload}")
 
@@ -411,8 +432,9 @@ class ModRoutes(test_server.ServerGuards):
     def test_runs_the_mods_helper_with_its_timeout(self):
         import server
         with mock.patch.object(server, "steam_frame", return_value={"ok": 1}) as run:
-            self.assertEqual(server.mods({"action": "install", "appid": "1067310"}), {"ok": 1})
-        run.assert_called_once_with("install", "1067310", timeout=600, script="frame_mods.py")
+            self.assertEqual(server.mods({"action": "install", "appid": "1067310", "build": "4226881"}), {"ok": 1})
+        run.assert_called_once_with("install", "1067310", "4226881", timeout=600, source=mock.ANY)
+        compile(run.call_args.kwargs["source"], "<mods>", "exec")
 
 
 for name in [n for n in dir(test_server.ServerGuards) if n.startswith("test_")]:

@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Runs ON the Frame (piped over SSH): UEVR, a flat-to-VR mod for Unreal games.
+"""Runs ON the Frame with frame_steam and, for Beat Saber, frame_songs.
+
+The server sends the selected song as base64 in SONG_PAYLOAD over stdin.
+Only the UEVR workflow needs a Proton prefix or downloads.
 
 Usage: python3 - status APPID     # can UEVR run here, is it installed, is the game running
-       python3 - install APPID    # download the pinned official release into the game's prefix
-       python3 - start APPID      # launch the game if needed, inject UEVR, confirm SteamVR frames
-       python3 - uninstall APPID  # remove exactly what install (and UEVR's first run) created
+       python3 - install APPID BUILD # download the pinned official release into the game's prefix
+       python3 - start APPID BUILD   # launch the game if needed, inject UEVR, confirm SteamVR frames
+       python3 - uninstall APPID  # remove the managed install, preserving settings
 Prints one JSON object. Errors are {"error": "..."} with exit status 1.
 
 Verified 2026-09-29 on SteamOS 0.4.1 (build 20260925.6191901), Proton 11.0
@@ -17,7 +20,7 @@ or ignored input in about one session in four, and gamescope keeps real input
 away from it. Instead the official Windows embeddable Python runs INJECT_PY in
 the game's Wine session, doing what the injector does on Inject.
 
-Nothing here is bundled. UEVR comes from praydog's GitHub release and Python
+No binaries are bundled. UEVR comes from praydog's GitHub release and Python
 from python.org, each checked against a pinned hash. Files live in
 <prefix>/drive_c/frame-control, never in the game's own folder, and a receipt
 records what to remove.
@@ -30,6 +33,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 import zipfile
@@ -44,13 +48,16 @@ VRCMD = "/opt/steamvr/bin/linuxarm64/vrcmd"
 MANAGED = "frame-control"  # drive_c/<this> inside the game's prefix
 
 UEVR = {"version": "1.05", "dir": "uevr-1.05",
+        "license": "https://github.com/praydog/UEVR/blob/master/LICENSE",
         "url": "https://github.com/praydog/UEVR/releases/download/1.05/UEVR.zip",
         "sha256": "af4f2f91306802d7ee4e8497d483a547ac8e9a3067dbafb81324100524215d3c"}
 # Windows x64 embeddable Python, to run INJECT_PY. Hash from python.org's
 # release-file API (sha256_sum).
 PYTHON = {"version": "3.14.7", "dir": "python-3.14.7",
+          "license": "https://docs.python.org/3.14/license.html",
           "url": "https://www.python.org/ftp/python/3.14.7/python-3.14.7-embed-amd64.zip",
           "sha256": "d297e5ff019966817ad8502465176139f2d3d840fa4ed84b13bed399a6ab1f15"}
+SONG_BUILD = "27062452"  # Windows x64 CustomLevels layout checked on Frame
 MAX_UNPACKED = 200 << 20  # the two archives unpack to about 50 MB
 MAX_DOWNLOAD = 50 << 20  # each archive is 7–13 MB
 
@@ -198,20 +205,102 @@ def libraries():
 
 def game(appid):
     """Where the game is installed and its Proton prefix, from its app manifest."""
+    found = []
     for lib in libraries():
-        manifest = lib / f"steamapps/appmanifest_{appid}.acf"
+        apps = lib.resolve() / "steamapps"
+        manifest = apps / f"appmanifest_{appid}.acf"
         try:
-            text = manifest.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+            text = manifest.read_text(encoding="utf-8")
+        except FileNotFoundError:
             continue
-        m = re.search(r'"installdir"\s+"([^"]+)"', text)
-        if not m:
-            continue
-        name = re.search(r'"name"\s+"([^"]*)"', text)
-        return {"name": name.group(1) if name else str(appid),
-                "dir": lib / "steamapps/common" / m.group(1),
-                "prefix": lib / f"steamapps/compatdata/{appid}/pfx"}
-    raise Fail(f"app {appid} isn't installed on this Frame")
+
+        def field(key):
+            values = re.findall(r'"' + key + r'"\s+"([^"]*)"', text, re.I)
+            return values[0] if len(values) == 1 else ""
+
+        folder, build = field("installdir"), field("buildid")
+        if (manifest.is_symlink() or field("appid") != str(appid) or not folder
+                or folder in (".", "..") or "/" in folder or "\\" in folder):
+            raise Fail("Invalid Steam app manifest. Check the installation in Steam.")
+        root = apps / "common" / folder
+        if not root.is_dir() or root.resolve() != lib.resolve() / "steamapps/common" / folder:
+            raise Fail("Missing or linked Steam game directory")
+        found.append({"appid": appid, "name": field("name") or str(appid), "dir": root,
+                      "build": build if re.fullmatch(r"[1-9][0-9]{0,11}", build) else None,
+                      "complete": field("StateFlags") == "4",
+                      "prefix": apps / f"compatdata/{appid}/pfx"})
+    if not found:
+        raise Fail(f"app {appid} isn't installed on this Frame")
+    if len(found) > 1:
+        raise Fail("Multiple Steam installs found. Resolve duplicate manifests in Steam first.")
+    return found[0]
+
+
+def windows_x64(path):
+    if not path.is_file() or path.resolve() != path.absolute():
+        return False
+    with path.open("rb") as f:
+        if f.read(2) != b"MZ":
+            return False
+        f.seek(60)
+        f.seek(int.from_bytes(f.read(4), "little"))
+        return f.read(6) == b"PE\x00\x00\x64\x86"
+
+
+def steam_check(appid, stopped=False):
+    """Ask the current Steam client, independently of files left on disk."""
+    import frame_steam
+    page = frame_steam.Page()
+    try:
+        state = page.eval("""(id => {
+          const game = appStore.allApps.find(a => a.appid === id && a.app_type === 1);
+          const running = globalThis.SteamUIStore?.RunningApps;
+          const dl = new Map(downloadsStore.m_DownloadOverview || []).get("0");
+          return {owned: game?.BIsOwned?.() === true && !game.BIsBorrowed?.() && !game.BIsOwnedByAnotherUser?.(),
+                  installed: !!game?.local_per_client_data?.installed,
+                  updating: dl?.update_appid === id,
+                  running: Array.isArray(running) ? running.some(a => a.appid === id) : null};
+        })(%d)""" % appid)
+    finally:
+        page.close()
+    if not state or state.get("owned") is not True or state.get("installed") is not True:
+        raise Fail("Steam must confirm that you own and have installed this game. Check your Steam sign-in.")
+    if state.get("updating") or (stopped and state.get("running") is not False):
+        raise Fail("Quit the game and finish Steam updates first.")
+
+
+def build_problem(g):
+    if not g["build"] or not g["complete"]:
+        return "Steam has no complete build here. Finish updates and verify game files."
+
+
+def song_layout(g):
+    levels = g["dir"] / "Beat Saber_Data/CustomLevels"
+    if (not windows_x64(g["dir"] / "Beat Saber.exe") or not levels.is_dir()
+            or levels.resolve() != levels.absolute()):
+        raise Fail("Expected the Steam Windows x64 edition with an existing CustomLevels folder.")
+    if game_pid("Beat Saber.exe"):
+        raise Fail("Beat Saber is running. Quit it first.")
+    return levels
+
+
+def song_action(action, build, payload):
+    import frame_songs
+    g = game(620980)
+
+    def check():
+        steam_check(620980, stopped=True)
+        current = game(620980)
+        if current != g or build_problem(current) or build != current["build"]:
+            raise Fail("Steam build changed or incomplete. Check the game again.")
+        return song_layout(current)
+
+    levels = check()
+    if action == "import-song":
+        if build != SONG_BUILD:
+            raise Fail(f"Song import is only checked on build {SONG_BUILD}.")
+        return frame_songs.import_song(levels, RECEIPTS, build, payload, check)
+    return frame_songs.remove_song(levels, RECEIPTS, payload)
 
 
 def shipping_exe(game_dir):
@@ -268,22 +357,61 @@ def managed_dir(g):
     return g["prefix"] / "drive_c" / MANAGED
 
 
-def user_dirs(g, exe):
-    """What UEVR itself writes into the prefix when it first runs."""
-    user = g["prefix"] / "drive_c/users/steamuser/AppData"
-    return {"profile": user / "Roaming/UnrealVRMod" / exe.stem,  # per-game settings and log.txt
-            "injector": user / "Local/praydog"}                  # the injector's own settings
+def launch_problem(g, exe, receipt):
+    problem = build_problem(g)
+    if problem:
+        return problem
+    if not exe or not windows_x64(exe):
+        return "No Windows x64 Unreal Engine shipping executable found."
+    if not g["prefix"].is_dir():
+        return "No Proton prefix yet, play it once first."
+    if receipt:
+        if (receipt.get("appid") != g["appid"] or receipt.get("mod") != "UEVR" or receipt.get("build") != g["build"]
+                or receipt.get("version") != UEVR["version"]
+                or receipt["prefix"] != str(g["prefix"]) or receipt["exe"] != exe.name):
+            return "Game build or mod changed, or an older receipt lacks a build. Remove UEVR and review before reinstalling."
+        if not receipt.get("files") or file_hashes(managed_dir(g)) != receipt["files"]:
+            return "UEVR files changed. Restore or remove the installation before playing."
 
 
 def status(appid):
     g = game(appid)
+    result = {"appid": appid, "name": g["name"], "build": g["build"], "blocked": build_problem(g)}
+    if appid == 620:
+        return dict(result, mod="Portal2VR", eligible=False, installed=False)
+    if appid == 620980:
+        import frame_songs
+        try:
+            song_layout(g)
+            steam_check(appid, stopped=True)
+        except Exception as e:
+            result["blocked"] = str(e)
+        return dict(result, mod="Custom Levels", songBuild=SONG_BUILD, songs=frame_songs.records(RECEIPTS))
     exe = shipping_exe(g["dir"])
     r = read_receipt(appid)
     pid = game_pid(exe.name) if exe else None
-    return {"appid": appid, "name": g["name"], "mod": "UEVR", "version": UEVR["version"],
-            "eligible": bool(exe), "exe": exe.name if exe else None,
-            "prefix": g["prefix"].is_dir(), "installed": bool(r),
-            "running": bool(pid), "injected": bool(pid and loaded(pid, "UEVRBackend.dll"))}
+    return dict(result, mod="UEVR", version=r.get("version") if r else UEVR["version"],
+                installedBuild=r.get("build") if r else None, blocked=launch_problem(g, exe, r),
+                eligible=bool(exe), exe=exe.name if exe else None, prefix=g["prefix"].is_dir(),
+                installed=bool(r), running=bool(pid), injected=bool(pid and loaded(pid, "UEVRBackend.dll")))
+
+
+def file_hashes(base):
+    files = {}
+    for sub in (UEVR["dir"], PYTHON["dir"]):
+        folder = base / sub
+        if folder.is_symlink() or base.resolve() != base.absolute():
+            raise Fail("Linked mod folder. Check the Proton prefix.")
+        for path in folder.rglob("*"):
+            if path.is_symlink():
+                raise Fail("Linked file in mod folder")
+            if path.is_file():
+                digest = hashlib.sha256()
+                with path.open("rb") as stream:
+                    for block in iter(lambda: stream.read(1 << 20), b""):
+                        digest.update(block)
+                files[str(path.relative_to(base))] = digest.hexdigest()
+    return files
 
 
 def fetch(url, digest, algo):
@@ -329,58 +457,65 @@ def unpack(archive, dest, budget):
     return budget
 
 
-def install(appid):
+def install(appid, expected_build=None):
     g = game(appid)
+    if expected_build is not None and g["build"] != expected_build:
+        raise Fail("Steam build changed. Check the game again.")
     exe = shipping_exe(g["dir"])
-    if not exe:
-        raise Fail(f"{g['name']} doesn't look like an Unreal Engine game (no *-Win64-Shipping.exe), so UEVR can't hook it")
-    if not g["prefix"].is_dir():
-        raise Fail(f"{g['name']} has no Proton prefix yet; play it once, then add the mod")
+    r = read_receipt(appid)
+    problem = launch_problem(g, exe, r)
+    if problem:
+        raise Fail(problem)
     if game_pid(exe.name):
         raise Fail(f"{g['name']} is running; quit it first")
-    if read_receipt(appid):
-        return {"message": f"UEVR {UEVR['version']} is already installed for {g['name']}", **status(appid)}
-    archives = [(fetch(UEVR["url"], UEVR["sha256"], "sha256"), UEVR["dir"])]
-    archives.append((fetch(PYTHON["url"], PYTHON["sha256"], "sha256"), PYTHON["dir"]))
+    if r:
+        return {"message": f"UEVR {r['version']} is already installed for {g['name']}", **status(appid)}
+    steam_check(appid, stopped=True)
     base = managed_dir(g)
-    dirs = user_dirs(g, exe)
-    fresh = [str(d) for d in (dirs["profile"].parent, base) if not d.exists()]  # remove on uninstall if empty
-    stage = base / f".staging-{os.getpid()}"
-    shutil.rmtree(stage, ignore_errors=True)
-    try:
-        budget = MAX_UNPACKED
-        for archive, sub in archives:
-            budget = unpack(archive, stage / sub, budget)
-        for need in (stage / UEVR["dir"] / "UEVRBackend.dll", stage / PYTHON["dir"] / "python.exe"):
-            if not need.is_file():
-                raise Fail(f"the download has no {need.name}")
-        if game_pid(exe.name):  # it may have started during the download
-            raise Fail(f"{g['name']} started; quit it first")
-        (stage / PYTHON["dir"] / "frame_inject.py").write_text(INJECT_PY, encoding="utf-8")
-        for sub in (UEVR["dir"], PYTHON["dir"]):
-            shutil.rmtree(base / sub, ignore_errors=True)
-            (stage / sub).rename(base / sub)
-    finally:
-        shutil.rmtree(stage, ignore_errors=True)
-        if str(base) in fresh:
-            try:
-                base.rmdir()  # only succeeds if the install failed and left it empty
-            except OSError:
-                pass
-    receipt = {"appid": appid, "mod": "UEVR", "version": UEVR["version"], "exe": exe.name,
-               "installed": int(time.time()), "prefix": str(g["prefix"]),
-               "remove": [str(base / UEVR["dir"]), str(base / PYTHON["dir"])],
-               # Parents that didn't exist yet (UEVR makes UnrealVRMod), deepest first.
-               "remove_if_empty": fresh,
-               # UEVR creates these on first injection. Remove them on uninstall
-               # only if they weren't there before, so earlier settings survive.
-               "remove_if_created": {k: str(v) for k, v in dirs.items() if not v.exists()},
-               "sources": [UEVR["url"], PYTHON["url"]]}
+    targets = [base / item["dir"] for item in (UEVR, PYTHON)]
+    if (base.resolve() != base.absolute() or os.path.lexists(receipt_path(appid))
+            or any(os.path.lexists(t) for t in targets)):
+        raise Fail("Existing files or receipt found. Check the prefix before installing.")
+    archives = [(fetch(item["url"], item["sha256"], "sha256"), item["dir"]) for item in (UEVR, PYTHON)]
+    fresh = not base.exists()
+    moved = []
     RECEIPTS.mkdir(parents=True, exist_ok=True)
     tmp = receipt_path(appid).with_suffix(".tmp")
+    if os.path.lexists(tmp):
+        raise Fail("Check the unfinished mod receipt before installing.")
+    base.mkdir(exist_ok=True)
     try:
-        tmp.write_text(json.dumps(receipt, indent=1), encoding="utf-8")
+        with tempfile.TemporaryDirectory(dir=base) as folder:
+            stage = Path(folder)
+            budget = MAX_UNPACKED
+            for archive, sub in archives:
+                budget = unpack(archive, stage / sub, budget)
+            for need in (stage / UEVR["dir"] / "UEVRBackend.dll", stage / PYTHON["dir"] / "python.exe"):
+                if not need.is_file():
+                    raise Fail(f"the download has no {need.name}")
+            (stage / PYTHON["dir"] / "frame_inject.py").write_text(INJECT_PY, encoding="utf-8")
+            receipt = {"appid": appid, "mod": "UEVR", "version": UEVR["version"], "exe": exe.name,
+                       "build": g["build"], "installed": int(time.time()), "prefix": str(g["prefix"]),
+                       "remove": list(map(str, targets)), "remove_if_empty": [str(base)] if fresh else [],
+                       "files": file_hashes(stage), "sources": [UEVR, PYTHON]}
+            with tmp.open("x", encoding="utf-8") as f:
+                json.dump(receipt, f, indent=1)
+            steam_check(appid, stopped=True)
+            if game(appid) != g or game_pid(exe.name):
+                raise Fail("Game started or changed during download. Check it again.")
+            for target in targets:
+                (stage / target.name).rename(target)
+                moved.append(target)
         tmp.rename(receipt_path(appid))
+    except Exception:
+        for target in moved:
+            shutil.rmtree(target)
+        if fresh:
+            try:
+                base.rmdir()
+            except OSError:
+                pass
+        raise
     finally:
         tmp.unlink(missing_ok=True)
     return {"message": f"Installed UEVR {UEVR['version']} for {g['name']}", **status(appid)}
@@ -418,11 +553,17 @@ def wait(what, seconds, check, step=2):
     raise Fail(f"timed out waiting for {what}")
 
 
-def start(appid):
+def start(appid, expected_build=None):
     g = game(appid)
+    if expected_build is not None and g["build"] != expected_build:
+        raise Fail("Steam build changed. Check the game again.")
     r = read_receipt(appid)
     if not r:
         raise Fail(f"UEVR isn't installed for {g['name']}")
+    problem = launch_problem(g, shipping_exe(g["dir"]), r)
+    if problem:
+        raise Fail(problem)
+    steam_check(appid)
     exe = r["exe"]
     pid = game_pid(exe)
     if pid and loaded(pid, "UEVRBackend.dll"):
@@ -443,6 +584,9 @@ def start(appid):
     # own helper windows ("Steam", "Default IME", …) are small.
     wait("the game window", 90, lambda: any(w[2] >= 640 for w in x11_windows(display)))
     time.sleep(10)
+    if (game(appid) != g or os.path.realpath(game_env["WINEPREFIX"]) != str(g["prefix"].resolve())
+            or game_env.get("SteamAppId", str(appid)) != str(appid)):
+        raise Fail("The running game does not match the installed build and prefix.")
     # Our own environment (HOME and the rest) under the game's Wine settings.
     env = {**os.environ, **game_env}
     base = f"C:\\{MANAGED}"
@@ -489,51 +633,59 @@ def uninstall(appid):
         raise Fail(f"UEVR isn't installed for app {appid}")
     if game_pid(r["exe"]):
         raise Fail("the game is running; quit it first")
-    prefix = os.path.realpath(r["prefix"])
-    if not prefix.endswith(f"/steamapps/compatdata/{appid}/pfx"):
-        raise Fail(f"receipt names a prefix that isn't app {appid}'s: {r['prefix']}")
-    # Only ever our folder and UEVR's own settings folders for this game, even
-    # if the receipt says otherwise.
-    managed = os.path.join(prefix, "drive_c", MANAGED)
-    uevr_dirs = {os.path.realpath(str(d)) for d in user_dirs({"prefix": Path(prefix)}, Path(r["exe"])).values()}
-    raw_remove = r.get("remove")
-    raw_created = r.get("remove_if_created")
-    targets = ([t for t in raw_remove if isinstance(t, str)] if isinstance(raw_remove, list) else []) + (
-        [t for t in raw_created.values() if isinstance(t, str)] if isinstance(raw_created, dict) else [])
-    for t in targets:
-        real = os.path.realpath(t)
-        if not (real.startswith(managed + os.sep) or real in uevr_dirs):
-            raise Fail(f"receipt lists a path Frame Control didn't create: {t}")
-    for t in targets:
-        shutil.rmtree(t, ignore_errors=True)
-    left = [t for t in targets if os.path.lexists(t)]
-    if left:  # keep the receipt, so Remove can be tried again
-        raise Fail("couldn't remove " + ", ".join(left))
-    parents = {os.path.realpath(os.path.join(prefix, "drive_c/users/steamuser/AppData/Roaming/UnrealVRMod")), managed}
-    raw_empty = r.get("remove_if_empty")
-    for t in (raw_empty if isinstance(raw_empty, list) else []):
-        if isinstance(t, str) and os.path.realpath(t) in parents:
-            try:
-                os.rmdir(t)
-            except OSError:
-                pass  # something else lives there now
+    prefix = Path(r["prefix"])
+    if prefix not in [lib.resolve() / f"steamapps/compatdata/{appid}/pfx" for lib in libraries()]:
+        raise Fail(f"receipt names a prefix that isn't app {appid}'s")
+    base = managed_dir({"prefix": prefix})
+    targets = [base / item["dir"] for item in (UEVR, PYTHON)]
+    if (r.get("appid") != appid or r.get("mod") != "UEVR" or r.get("remove") != list(map(str, targets))
+            or base.resolve() != base.absolute()):
+        raise Fail("receipt lists a path Frame Control didn't create")
+    # Older receipts have no inventory. Move their two directories aside intact.
+    files = file_hashes(base)
+    backup = None
+    if "files" not in r and any(target.exists() for target in targets):
+        backup = Path(tempfile.mkdtemp(prefix="previous-uevr-", dir=base))
+        for target in targets:
+            if target.exists():
+                target.rename(backup / target.name)
+    elif any(r["files"].get(k) != v for k, v in files.items()):
+        raise Fail("Mod files changed. Move your edits aside before removing UEVR.")
+    else:
+        for target in targets:
+            shutil.rmtree(target, ignore_errors=True)
+    if any(os.path.lexists(t) for t in targets):
+        raise Fail("couldn't remove UEVR. Try Remove again.")
+    if r.get("remove_if_empty") == [str(base)]:
+        try:
+            base.rmdir()
+        except OSError:
+            pass
     receipt_path(appid).unlink()
     if not any(RECEIPTS.glob("*-uevr.json")):  # no other game uses the downloads
-        shutil.rmtree(CACHE, ignore_errors=True)
+        for artifact in (UEVR, PYTHON):
+            (CACHE / artifact["url"].rsplit("/", 1)[1]).unlink(missing_ok=True)
+        try:
+            CACHE.rmdir()
+        except OSError:
+            pass
         try:
             RECEIPTS.rmdir()
         except OSError:
             pass
-    return {"message": "Removed UEVR", "appid": appid, "removed": targets}
+    message = f"Removed UEVR. Earlier files saved in drive_c/{MANAGED}/{backup.name}." if backup else "Removed UEVR"
+    return {"message": message, "appid": appid, "removed": list(map(str, targets))}
 
 
-def main(argv):
-    if (len(argv) != 2 or argv[0] not in ("status", "install", "start", "uninstall")
+def main(argv, payload=None):
+    if (len(argv) not in (2, 3) or argv[0] not in ("status", "install", "start", "uninstall", "import-song", "remove-song")
             or not (argv[1].isascii() and argv[1].isdigit() and int(argv[1]) > 0)):
         raise Fail("usage: status|install|start|uninstall APPID")
-    action = {"status": status, "install": install, "start": start, "uninstall": uninstall}[argv[0]]
-    if action is status:
-        return status(int(argv[1]))
+    action, appid = argv[0], int(argv[1])
+    if action == "status":
+        return status(appid)
+    if (action in ("import-song", "remove-song")) != (appid == 620980) or appid == 620:
+        raise Fail("Unsupported mod action for this game")
     import fcntl  # only on the Frame; the server and its tests also import this module on Windows
     # One change at a time, or an uninstall could delete what an install is moving in.
     LOCK.parent.mkdir(parents=True, exist_ok=True)
@@ -542,14 +694,20 @@ def main(argv):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             raise Fail("another mod action is still running on the Frame; try again when it finishes") from None
-        return action(int(argv[1]))
+        if action == "uninstall":
+            return uninstall(appid)
+        if len(argv) != 3 or not argv[2]:
+            raise Fail("Steam build changed. Check the game again.")
+        if appid == 620980:
+            return song_action(action, argv[2], payload)
+        return {"install": install, "start": start}[action](appid, argv[2])
 
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(main(sys.argv[1:])))
-    except Fail as e:
-        print(json.dumps({"error": str(e)}))
+        print(json.dumps(main(sys.argv[1:], globals().get("SONG_PAYLOAD"))))
+    except (Fail, ValueError) as e:
+        print(json.dumps({"error": str(e), "status": 400}))
         sys.exit(1)
     except Exception as e:  # still one JSON object, for the server to show
         print(json.dumps({"error": f"{type(e).__name__}: {e}"}))

@@ -1,14 +1,18 @@
 # Flat-to-VR mods and Beat Saber songs
 
-**Status: UEVR works from Frame Control for Unreal Engine games; Beat Saber
-songs are blocked.** Installed games have a **VR mod** button. It installs
-UEVR, starts the game with UEVR injected, and removes UEVR again. That whole
-loop was run on a real Frame on 2026-09-29 with Gravitas, from the app's own
-UI ([evidence](evidence/mods-2026-09-29.md)). The headset was unworn, so
-the VR image, head tracking and controls haven't been seen yet. Beat Saber
-custom songs need an owned Beat Saber on the Frame, which there isn't
-([below](#beat-saber-songs-first)).
-[Issue #26](https://github.com/saphid/frame-control/issues/26) stays open for those.
+Open **Games → Owned**, choose a game and open **VR mod** or, for an
+installed copy of Beat Saber, **Custom songs**. The build shown belongs to
+the Frame. A streaming PC can have a different build.
+
+- **UEVR** has installed, launched and uninstalled on a real Frame with
+  Gravitas ([September test](evidence/mods-2026-09-29.md)). Head tracking,
+  image quality and controls remain unverified.
+- **Beat Saber** build **27062452** passed local song import and removal on
+  Frame. [Playback still needs a test](#beat-saber-songs-first).
+- **Portal 2** has a [PC streaming reference](#portal-2-on-a-streaming-pc).
+  Frame Control makes no local mod changes for it.
+
+[Issue #26](https://github.com/saphid/frame-control/issues/26) remains open.
 
 The mod manager must be Frame Control's own implementation. Mods and songs
 are permitted third-party content; BSManager, ModsBeforeFriday, MO2 and other
@@ -18,7 +22,7 @@ unofficial mod mirrors are part of this work.
 
 ## Per-game support
 
-Checked 2026-09-28 and 2026-09-29 on SteamOS **0.4.1**, BUILD_ID
+The original checks ran on 2026-09-28 and 2026-09-29 on SteamOS **0.4.1**, BUILD_ID
 **20260925.6191901**, aarch64, with **Proton 11.0-2c ARM64** and SteamVR **2.18.1**. “Verified” describes only
 the observation stated, not a promise that the game is playable. “Documented”
 means an upstream source describes it; “inferred” means it still needs a test.
@@ -26,8 +30,9 @@ means an upstream source describes it; “inferred” means it still needs a tes
 | Game / build | Mod or content | Evidence and support status | Next check |
 |---|---|---|---|
 | Half-Life 2: VR Mod – Episode One, Steam 2177750, build 25413453 | Official Steam community mod, shared base depot 658920 build 25413418 | **Verified: startup only.** Already installed; launched through Proton ARM64. The stereo headset capture showed its first-time setup, and SteamVR loaded `bindings_frame.json`. Gameplay, controller interaction, fresh installation and removal are unverified. | Complete first-time setup and play a level before offering a tested install shortcut. |
-| Gravitas, Steam 1067310, Windows, Unreal Engine 4 | UEVR 1.05, from Frame Control | **Verified 2026-09-29: installs, injects, SteamVR receives frames, removes cleanly.** Twelve cold **Play in VR** runs (33–35 s each), and the full cycle from the app's UI, all loaded `UEVRBackend.dll` into the game, with UEVR logging `Hooked DirectX 11` and `Requested runtime: openvr_api.dll`. SteamVR's compositor counted frame submits for `steam.app.1067310`. Remove restored the prefix to its pre-install file listing. **Not seen:** the stereo image, head tracking and controls (headset unworn). | Wear the headset: check the image, tracking, UEVR's in-headset menu and controller input. |
-| Beat Saber, Steam 620980, Windows / Proton | Basic custom songs; later SongCore and version-matched mods | **Verified: absent from the 868-game library returned by this Frame.** Store metadata lists Windows, not Linux. **Documented:** the PC game reads basic maps from `Beat Saber_Data/CustomLevels` without a mod manager. Playback on Frame is unverified. | An already-owned, legitimately installed copy is required. Do not buy it as part of this task. |
+| Gravitas, Steam 1067310, Windows, Unreal Engine 4. Build 4226881 observed 2026-12-21 | UEVR 1.05, from Frame Control | **Verified 2026-09-29: installs, injects, SteamVR receives frames, removes cleanly.** Twelve cold **Play in VR** runs (33–35 s each), and the full cycle from the app's UI, all loaded `UEVRBackend.dll` into the game, with UEVR logging `Hooked DirectX 11` and `Requested runtime: openvr_api.dll`. SteamVR's compositor counted frame submits for `steam.app.1067310`. Remove restored the prefix to its pre-install file listing. **Not seen:** the stereo image, head tracking and controls (headset unworn). | Wear the headset: check the image, tracking, UEVR's in-headset menu and controller input. |
+| Beat Saber, Steam 620980, Windows x64 build 27062452 | One local Standard map | **Verified 2026-12-21** on SteamOS build 20261103.6153824. Import, duplicate refusal and removal passed. | Check discovery and playback in the headset. |
+| Portal 2, Steam 620 | BurntToast33 v0.2.1-preview | **Documented** for Windows on a PC. No verified numeric build match or local Frame support. | Check the exact PC build, startup, aiming and controls before recommending it. |
 | Beat Saber, claimed native ARM64 build | Custom songs / native mods | **Inferred: unverified.** The research mentions this build but supplies no verified official distributable or tested layout. CPU architecture alone does not identify Android versus Linux, the game version or the mod ABI. | Establish official provenance, ownership, binary type and version before touching files. Do not apply Quest patches to an unidentified build. |
 | Beat Saber, Alex's Quest 2 copy | Custom songs / Android mods | **Documented: owner-reported copy on Quest 2.** Not reachable on 2026-09-29 (no device on `adb` from the Mac). No APK, version or installed mods inspected; no Frame playback verified. A Quest copy is a Meta store purchase; copying it to another headset would need its entitlement check to pass there, which this work won't work around. This does not establish ownership of the Steam build. | When the Quest is available, inspect the owned copy's version and supported transfer path, then test Lepton/OpenXR compatibility without bypassing entitlement checks. |
 | Hogwarts Legacy, Steam 990080 | R.E.A.L. | **Verified: listed in this Frame's owned library, not installed.** Official release access and redistribution permission were not established; the referenced author Patreon page returned HTTP 403. No archive downloaded or game tested. | Obtain a current free release from the author and confirm its terms before any test. A news report saying “free” is not a redistribution grant. |
@@ -44,12 +49,13 @@ visible output, injection and failures.
 
 ![The VR mod dialog while UEVR runs in Gravitas](img/uevr-dialog.png)
 
-**Get games → an installed game → VR mod.** The dialog says whether the game
+**Games → Owned → an installed game → VR mod.** The dialog says whether the game
 can take UEVR, then offers **Install UEVR**, **▶ Play in VR** and **Remove
-UEVR**. The server route is `POST /api/mods {"action": "status" | "install" |
-"start" | "uninstall", "appid": …}`, and the work happens on the Frame in
-[`ui/frame_mods.py`](../ui/frame_mods.py). It uses only the standard library,
-like `frame_steam.py`.
+UEVR**. The server sends [the helper](../ui/frame_mods.py) over SSH.
+Use `POST /api/mods` with `action` and `appid`. Read `status` first and pass
+its exact `build` string back for `install`, `start`, `import-song` and
+`remove-song`. UEVR `uninstall` uses its receipt so a game update cannot
+strand the installation.
 
 - **Which games.** Unreal Engine games, recognised by their
   `…/Binaries/Win64/*-Win64-Shipping.exe` (inferred as the general rule; checked
@@ -61,11 +67,16 @@ like `frame_steam.py`.
   release-file API. Archives are unpacked into a staging folder, rejecting
   entries that escape it, symlinks and oversized contents, then moved into
   `<prefix>/drive_c/frame-control/` (about 47 MB). Nothing goes into the
-  game's own folder. A receipt in `~/.local/share/frame-control/mods/` lists
-  what to remove, including UEVR's own settings folders only if they didn't
-  exist before. Install and remove refuse while the game is running, and only
-  one mod action runs at a time.
-- **Play in VR.** Launches the game through Steam if it isn't running and
+  game's own folder. Frame Control checks Steam ownership and the Windows
+  x64 executable. A receipt in `~/.local/share/frame-control/mods/` records
+  the game build, executable, prefix, source URLs, licence links, versions,
+  download digests and hashes of installed files. Only one mod action runs
+  at a time. Quit before installing or removing.
+- **Play in VR.** Requires the original installed build, executable, prefix,
+  pinned UEVR version and matching managed files. Matching a receipt only
+  confirms that this is the installation you selected. Other Unreal games
+  remain experimental. After an update, remove and reassess before
+  reinstalling. Frame Control launches the game through Steam if needed and
   waits for its window. It then runs a short script under that Python, with
   the game's Proton, prefix and Wine settings read from the game process, so
   both share one Wine session. The script repeats what UEVR's own injector does
@@ -75,9 +86,10 @@ like `frame_steam.py`.
   `LoadLibraryW` remote thread, as in the frontend's `Injector.cs`. `start`
   then checks that `UEVRBackend.dll` is mapped into the game and reads
   SteamVR's frame count for the app (`vrcmd --stats`).
-- **Remove.** Deletes what the receipt lists, then the download cache once
-  no game uses it. Verified: the prefix's file listing matched its
-  pre-install state afterwards.
+- **Remove.** Leaves user settings and logs in place. Move edits out of the
+  two managed directories first. For older receipts without hashes, removal
+  moves the directories intact to `drive_c/frame-control/previous-uevr-…`
+  so you can recover any edits. The cached downloads go when no game uses them.
 
 Why not UEVR's own injector (verified 2026-09-29):
 
@@ -100,21 +112,62 @@ Why not UEVR's own injector (verified 2026-09-29):
   Gravitas, and some of its Unreal engine scans fail on this older UE4 game.
   Neither stopped the injection.
 
+## Portal 2 on a streaming PC
+
+The card is available even when an owned Portal 2 is only on the PC.
+[BurntToast33 v0.2.1-preview](https://github.com/BurntToast33/portal2vr_dxvk2.7.1/releases/tag/v0.2.1-preview)
+targets the Windows build current on **July 7, 2026**. Its release notes
+give no numeric Steam build ID. Check `buildid` in the PC library’s
+`steamapps/appmanifest_620.acf`. Treat the match as unknown until the author
+or an exact-build test confirms it. An update can break startup.
+
+The [tagged documentation](https://github.com/BurntToast33/portal2vr_dxvk2.7.1/blob/v0.2.1-preview/README.md)
+lists VR and video options `-vr -window -novid -width 1280 -height 720`
+and describes motion aiming, grabbing and left-stick recentering. These
+are reference details only. Frame Control applies no flags or security
+changes. No Frame controller, crosshair or local launch test has passed
+here. To roll back on PC, quit, restore the previous launch options, remove
+only files added by that mod, restore backups and verify game files in Steam.
+
 ## Beat Saber: songs first
 
-**Documented:** the [BSMG PC guide](https://bsmg.wiki/pc-modding.html)
-describes extracting each map into its own directory below
-`Beat Saber/Beat Saber_Data/CustomLevels`. Basic custom songs do not require
-SongCore; maps that require mod features need their matching dependencies.
-This is a candidate for our own file manager, not a verified Frame feature.
+1. In Steam on the Frame, use the account that owns the Windows edition.
+   Steam handles sign-in, installation and launch. Import and removal check
+   the existing Steam session. Frame Control asks for no password, additional
+   account, map service or separate mod manager.
+2. Quit the game. Open **Custom songs**. The helper checks Steam ownership,
+   idle state, a complete manifest, the x64 executable and an existing
+   `Beat Saber_Data/CustomLevels` directory. The file operation needs no
+   Proton prefix. Only build **27062452** has a checked import layout.
+3. Choose **one local ZIP** you have rights to use, then **Import song**.
+   Put v2 `Info.dat`, Standard v2 or v3 charts, Ogg audio (`.ogg` or `.egg`)
+   and a PNG or JPEG cover at the root. No extra folder, plugins or maps
+   declaring required mods. Limits are 12 MiB compressed, 24 MiB expanded,
+   16 entries and 4 MiB per JSON file. Use trusted content. File signatures
+   and metadata checks cannot verify that a song will play.
+4. Launch through Steam to check Custom Levels. Quit before choosing
+   **Remove song**. The song list shows only Frame Control imports, their
+   original builds and a short ZIP hash. Removal also works after a build
+   change if the layout is intact. Restore edited files or move additions
+   aside first. The original ZIP stays on your computer.
 
-Alex's Quest 2 copy is a separate Android candidate. Its ownership does not
-make the PC `CustomLevels` layout applicable. Until the actual build is
-inspected, neither a direct song-copy recipe nor APK patching is justified.
+[The song helper](../ui/frame_songs.py) receives the selected ZIP as base64
+in `archive` over the existing connection. It stages validated files and
+publishes a new `FC-<ZIP SHA-256>` directory. It never writes stock files.
+Removal takes the full digest in `id` and checks the directory against a
+separate receipt, including every filename and digest. The
+[BSMG PC guide](https://bsmg.wiki/pc-modding.html) describes the PC layout.
+Quest and unidentified native builds remain unsupported.
 
-Only maps whose music and chart are permitted for distribution may be used
-as test fixtures or bundled content. A public download alone does not establish
-those rights. Start with an original or explicitly licensed basic map.
+**Device check, 2026-12-21.** On SteamOS build 20261103.6153824 under the
+shared test lock, Steam confirmed ownership and installation of build
+27062452. An original 12-second test map with eight notes imported successfully.
+All four files matched the ZIP byte for byte. Repeating the import was
+refused. Removal cleared the map and receipt. The 590 pre-existing files
+had identical paths, sizes, modification times and inode numbers before
+and after. A headless Chromium run exercised the same steps through the
+dialog and HTTP route with a fixture game listing and the real Frame
+helper. The game was never launched. Discovery and playback remain open.
 
 **Documented:** [ModsBeforeFriday](https://github.com/Lauriethefish/ModsBeforeFriday)
 targets Quest Beat Saber over WebUSB/ADB. It is not a generic native ARM64
@@ -123,34 +176,12 @@ publishes an aarch64 Flatpak, but its architecture says nothing about Beat
 Saber or its plugins running on Frame. Neither app is an installation step
 or dependency for Frame Control.
 
-## Requirements for our manager
+## Offline checks
 
-For UEVR, items 1–5 are implemented in `frame_mods.py` and covered by
-fake-library tests (`tests/test_mods.py`), apart from checking ownership
-through Steam; item 6 is met for Gravitas. Beat Saber songs would need the
-same, and none of it is built for them:
-
-1. Resolve the selected Steam game's real library, installed build, executable
-   architecture and Proton prefix. Confirm ownership through Steam; a directory
-   or app manifest alone is not proof. Keep downloading, installed and playable
-   as separate states.
-2. Download a pinned mod version from the author's official release. Record
-   the URL, version, license and digest. Verify the published digest when
-   available; an upstream SHA-256 detects corruption but is not a signature.
-   Do not treat “free to download” as permission to redistribute.
-3. Stage and validate archives before writing into the game or prefix. Reject
-   path traversal, links escaping the destination, archive bombs and unexpected
-   executable content in song packs. Check song metadata and its referenced
-   files, not just the `.zip` suffix.
-4. Refuse changes while the game is running. Back up originals and journal
-   every managed file and digest. Apply changes atomically where possible and
-   roll back partial failures. Keep runtime prerequisites scoped to this game.
-5. Uninstall only files still matching our receipt; restore originals without
-   overwriting later user edits. Preserve saves, unrelated mods and songs.
-   Song removal must target one managed map, never the whole CustomLevels tree.
-6. Expose one-click actions beside the game only after real-Frame install,
-   playback and uninstall pass. Test filesystem and download failure handling
-   with fake-Frame fixtures; those cannot prove FEX injection or VR rendering.
+Run `python3 -m unittest discover -s tests -p 'test_mods*.py'` and
+`node --test tests/steam_store.cjs` from the repository root. The temporary
+libraries cover build changes, invalid archives, failed writes, edits and
+recovery. Test VR rendering and controls separately in a worn headset.
 
 ## Sources
 

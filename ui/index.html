@@ -1136,15 +1136,37 @@
 </dialog>
 
 <dialog id="modDlg" aria-labelledby="modTitle">
-  <h2 id="modTitle">Play in VR with UEVR</h2>
-  <p id="modState" class="sub"></p>
-  <p class="sub">UEVR by praydog turns many Unreal Engine games into VR games. Frame Control downloads
-    the official UEVR 1.05 release and python.org's Windows Python, which it uses to load UEVR into the game
-    (about 20 MB), checks their hashes, and keeps them in this game's Proton prefix, not the game's folder.
-    Remove takes them out again.</p>
-  <p class="sub">Tested on the Frame with one game so far. Whether a game looks and plays right in VR varies;
-    UEVR's own menu in the headset has the per-game settings.</p>
-  <div class="row rep-actions"><span class="sub" id="modMsg"></span><span class="spacer"></span>
+  <h2 id="modTitle">VR mod</h2>
+  <div id="modBuild" class="sub"></div>
+  <p id="modState" role="status"></p>
+  <div id="modUEVR" hidden>
+    <p class="sub">On Frame · Install downloads praydog’s UEVR 1.05 and Windows Python 3.14.7
+      (about 20 MB) from their publishers. Frame Control verifies both and installs them in this game’s
+      Proton prefix. Remove keeps your settings.</p>
+    <p class="sub" id="modEvidence"></p>
+  </div>
+  <div id="modPortal" hidden>
+    <p><strong>PC streaming</strong> · BurntToast33/portal2vr_dxvk2.7.1 v0.2.1-preview</p>
+    <p class="sub">The author targeted the Windows build current on July 7, 2026. No numeric build ID
+      was published there. Check the PC’s Steam build separately. Updates can cause startup crashes.</p>
+    <p class="sub">Documented VR and video flags · <code>-vr -window -novid -width 1280 -height 720</code>.
+      Frame Control applies no flags. The author describes motion aiming, grabbing and left-stick recentering.
+      Frame controls and crosshair alignment are unverified.</p>
+    <p class="sub"><strong>Rollback on PC</strong> · Quit, restore your previous launch options and backups,
+      remove only files added by the mod, then verify Portal 2 in Steam.</p>
+  </div>
+  <div id="modSongs" hidden>
+    <p class="sub">Use the Steam account that owns Beat Saber. If signed out, sign in through Steam. Import and removal need no separate account.
+      Choose one ZIP you have permission to use. Only basic Standard maps with v2 Info.dat at the root
+      (up to 12 MiB) are supported. Import and removal were checked on Frame. Playback is unverified.</p>
+    <div id="songList"></div>
+    <div class="row" id="songPicker">
+      <input id="songFile" type="file" accept=".zip,application/zip" aria-label="Local song ZIP">
+      <button type="button" class="action small" id="songImport" disabled>Import song</button>
+    </div>
+  </div>
+  <p class="sub" id="modMsg" role="status"></p>
+  <div class="row rep-actions"><span class="spacer"></span>
     <button type="button" class="small" id="modClose">Close</button>
     <button type="button" class="small" id="modRemove" hidden>Remove UEVR</button>
     <button type="button" class="action small" id="modInstall" hidden>Install UEVR</button>
@@ -2754,43 +2776,96 @@ $("runningCheck").onclick = () => loadRunning().then(() => { if (!runningGames.l
                                                      e => { if (!e.stale) toast(`Couldn't check what's running: ${e.message}`, true); });
 
 
-// ---- VR mod (UEVR) for one installed game; frame_mods.py does the work ----
-const mod = { appid: null, name: "" };
-function showMod(st, note) {
+// ---- VR mods and local Beat Saber maps ----
+let mod;
+function showMod(st, note = "") {
   const busy = note === null;
-  $("modTitle").textContent = `${mod.name} in VR`;
-  $("modState").textContent = !st ? "Checking the game on the Frame…"
-    : !st.eligible ? "This doesn't look like an Unreal Engine game, so UEVR can't run it."
-    : !st.prefix ? "Play the game once first, so Steam sets up its Proton prefix."
-    : st.injected ? "UEVR is running in the game now. Put on the headset."
-    : st.installed ? `UEVR ${st.version} is installed for this game.${st.running ? " The game is running; Play in VR adds UEVR to it." : ""}`
-    : `UEVR ${st.version} isn't installed for this game yet.`;
-  $("modMsg").textContent = busy ? "Working… this can take a few minutes" : note || "";
-  const ok = st && st.eligible && st.prefix;
-  $("modInstall").hidden = !ok || st.installed; $("modStart").hidden = !ok || !st.installed || st.injected;
-  $("modRemove").hidden = !st || !st.installed;
-  for (const b of ["modInstall", "modStart", "modRemove"]) $(b).disabled = busy || (b === "modRemove" && st && st.running);
+  const songs = mod.appid === "620980", portal = mod.appid === "620";
+  $("modTitle").textContent = mod.name + (songs ? " · Custom songs" : " in VR");
+  $("modBuild").textContent = st ? `On Frame · Steam ${mod.appid} · Build ${st.build || "unknown"}` : "";
+  $("modPortal").hidden = !portal;
+  $("modSongs").hidden = !songs;
+  $("modUEVR").hidden = !st || songs || portal || !(st.eligible || st.installed);
+  $("modEvidence").textContent = (mod.appid === "1067310" && st?.build === "4226881"
+    ? "Gravitas · Public build 4226881. UEVR 1.05 previously submitted frames to SteamVR. Controls and image unverified."
+    : "Experimental · No verified VR test for this build.") + " Steam launches the game with its current options.";
+  let state;
+  if (portal) state = "On Frame · No supported local VR mod.";
+  else if (!st) state = note ? "Couldn’t check this installation." : "Checking the game on the Frame…";
+  else if (st.blocked) state = st.blocked;
+  else if (songs) state = st.songBuild === st.build ? "Windows x64 · CustomLevels found."
+    : `Import is checked only on build ${st.songBuild}. You can still remove unchanged songs.`;
+  else if (st.injected) state = "UEVR is running.";
+  else if (st.installed) state = "Build matches the installation receipt.";
+  else state = st.running ? "Quit the game before installing UEVR." : "UEVR is available for this Unreal Engine game.";
+  const receipt = st?.installed ? `Frame Control installed UEVR ${st.version || "(unknown version)"} for build ${st.installedBuild || "unknown"}. ` : "";
+  $("modState").textContent = receipt + state;
+  $("modMsg").textContent = busy ? "Working… this can take a few minutes." : note;
+  const ok = !portal && !songs && st && !st.blocked && st.eligible && st.prefix;
+  $("modInstall").hidden = !ok || st.installed;
+  $("modStart").hidden = !ok || !st.installed || st.injected;
+  $("modRemove").hidden = !st?.installed;
+  $("modStart").disabled = busy;
+  $("modRemove").disabled = $("modInstall").disabled = busy || !!st?.running;
+  $("songList").innerHTML = (st?.songs || []).map(song =>
+    `<div class="row"><span class="spacer">${esc(song.name)} · Build ${esc(song.build)} · ${esc(song.id.slice(0, 8))}</span>
+    <button type="button" class="small" data-song="${esc(song.id)}" ${busy || st.blocked ? "disabled" : ""}>Remove song</button></div>`).join("");
+  $("songPicker").hidden = !songs || !st || !!st.blocked || st.songBuild !== st.build;
+  $("songFile").disabled = busy;
+  $("songImport").disabled = busy || !$("songFile").files.length;
 }
-async function modAction(action, label) {
-  const appid = mod.appid;
-  showMod(mod.st, null);
-  const res = await act(`${label} for ${mod.name}`, () => api("/api/mods", { action, appid }));
-  if (appid !== mod.appid) return;
-  try { mod.st = await api("/api/mods", { action: "status", appid }); } catch {}
-  showMod(mod.st, res ? res.message : "Didn't work; the log has the reason");
+async function refreshMod(current, note = "") {
+  try {
+    const st = await api("/api/mods", {action: "status", appid: current.appid});
+    if (mod === current) { current.st = st; showMod(st, note); }
+  } catch (err) {
+    if (mod === current) { current.st = null; showMod(null, [note, err.message].join(" ")); }
+  }
 }
-document.body.addEventListener("click", async e => {
+async function modAction(action, extra = {}) {
+  const current = mod;
+  if (!current.st || current.busy) return;
+  current.busy = true;
+  showMod(current.st, null);
+  let note;
+  try {
+    if (action === "import-song") {
+      const file = $("songFile").files[0];
+      if (!file?.size || file.size > 12 * 1024 * 1024) throw new Error("Choose a ZIP up to 12 MiB.");
+      extra.archive = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error("Couldn’t read the ZIP."));
+        reader.onload = () => resolve(reader.result.split(",")[1]);
+        reader.readAsDataURL(file);
+      });
+    }
+    if (mod !== current || !$("modDlg").open) return;
+    if (devGen !== current.gen) throw new Error("Headset changed. Reopen the game.");
+    const res = await api("/api/mods", {action, appid: current.appid, build: current.st.build, ...extra});
+    note = res.message;
+    if (mod === current) $("songFile").value = "";
+  } catch (err) { note = err.message; }
+  finally { current.busy = false; }
+  if (mod === current && current.gen === devGen) await refreshMod(current, note);
+  else if (mod === current) $("modDlg").close();
+}
+document.body.addEventListener("click", e => {
   const b = e.target.closest("[data-mod]"); if (!b) return;
-  mod.appid = b.dataset.mod; mod.name = b.dataset.name; mod.st = null;
-  showMod(null, "");
+  mod = {appid: b.dataset.mod, name: b.dataset.name, gen: devGen};
+  $("songFile").value = "";
+  showMod(null);
   $("modDlg").showModal();
-  const appid = mod.appid;
-  try { const st = await api("/api/mods", { action: "status", appid }); if (appid === mod.appid) { mod.st = st; showMod(st, ""); } }
-  catch (err) { if (appid === mod.appid) $("modState").textContent = err.message; }
+  if (!b.hasAttribute("data-pc-only")) refreshMod(mod);
 });
-$("modInstall").onclick = () => modAction("install", "Install UEVR");
-$("modStart").onclick = () => modAction("start", "Start UEVR");
-$("modRemove").onclick = () => modAction("uninstall", "Remove UEVR");
+$("songFile").onchange = () => { $("songImport").disabled = !$("songFile").files.length; };
+$("songImport").onclick = () => modAction("import-song");
+$("songList").onclick = e => {
+  const b = e.target.closest("[data-song]");
+  if (b) modAction("remove-song", {id: b.dataset.song});
+};
+$("modInstall").onclick = () => modAction("install");
+$("modStart").onclick = () => modAction("start");
+$("modRemove").onclick = () => modAction("uninstall");
 $("modClose").onclick = () => $("modDlg").close();
 
 // ---- Android display (wm size / wm density / font_scale per Lepton instance) ----
