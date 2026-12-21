@@ -19,6 +19,7 @@ HOME = os.path.expanduser("~")
 STEAM = os.path.join(HOME, ".local/share/Steam")
 # Runtimes and compatibility tools that show up as "apps" in steamapps/.
 TOOL_NAME = re.compile(r"^(Steam Linux Runtime|Proton|Steamworks Common|FEX$|Lepton Development$)")
+LEPTON_APPIDS = {"3029110", "5181730", "3056000"}  # 11, 14, Development. Manifests can lack a name.
 
 
 def read(path):
@@ -189,6 +190,8 @@ def games():
         text = read(f) or ""
         fields = dict(re.findall(r'^\s*"(appid|name|SizeOnDisk)"\s+"([^"]*)"', text, re.M))
         appid = fields.get("appid", "")
+        if appid in LEPTON_APPIDS:
+            continue
         size_s = fields.get("SizeOnDisk", "")
         if appid.isascii() and appid.isdigit() and not TOOL_NAME.match(fields.get("name", "")):
             out.append({"appid": appid, "name": fields.get("name", appid),

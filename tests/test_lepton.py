@@ -13,6 +13,7 @@ from unittest.mock import patch
 from apk_fixtures import apk, manifest
 import frame_android as android
 import frame_catalog
+import frame_status
 import server
 
 PKG = 'org.example.launchcheck'
@@ -60,6 +61,17 @@ echo "$0" > "$HOME/called"
 ''')
         exe.chmod(0o755)
         return prop
+
+    def test_status_excludes_lepton_manifests_even_without_a_name(self):
+        self.runtime(30)
+        self.runtime(34)
+        with (self.apps / 'appmanifest_5181730.acf').open('a') as f:
+            f.write('"name" "Lepton 14"\n')
+        (self.apps / 'appmanifest_3056000.acf').write_text('"appid" "3056000"\n')
+        (self.apps / 'appmanifest_123.acf').write_text('"appid" "123"\n"name" "Lepton Quest"\n')
+        (self.apps / 'appmanifest_456.acf').write_text('"appid" "456"\n')
+        with patch.object(frame_status, 'STEAM', str(self.apps.parent)):
+            self.assertEqual([g['name'] for g in frame_status.games()], ['456', 'Lepton Quest'])
 
     def test_exact_image_required_before_copy_and_again_at_launch(self):
         self.runtime(30)
