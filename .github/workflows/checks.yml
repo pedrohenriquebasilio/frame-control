@@ -83,15 +83,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: runner.environment == 'github-hosted'
         with:
           python-version: ${{ matrix.python }}
-      # setup-python needs an administrator to install Python on a self-hosted Mac.
-      - name: Python on our own Mac
-        if: runner.environment == 'self-hosted'
-        run: |
-          "python${{ matrix.python }}" -m venv "$RUNNER_TEMP/python"
-          echo "$RUNNER_TEMP/python/bin" >> "$GITHUB_PATH"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
@@ -161,7 +154,8 @@ jobs:
         run: |
           cd ios
           udid=$(python3 ../scripts/ci-ios-simulator.py "frame-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT")
-          trap 'xcrun simctl shutdown "$udid" || true; xcrun simctl delete "$udid" || true' EXIT
+          # Our Mac keeps its Simulators, so one left behind fails the job. A test failure keeps its own status.
+          trap 'status=$?; xcrun simctl shutdown "$udid" || true; xcrun simctl delete "$udid" || [ "$status" != 0 ] || status=1; exit "$status"' EXIT
           xcodebuild -project FrameControl.xcodeproj -scheme FrameControl -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$RUNNER_TEMP/ios-derived-data" CODE_SIGNING_ALLOWED=NO test
 
   # End-to-end tests against the fake Frame (tests/fakeframe): Arch Linux ARM

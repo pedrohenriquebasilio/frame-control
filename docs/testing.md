@@ -99,14 +99,23 @@ the repository variable `FRAME_MAC_RUNNER` holds its labels as JSON:
 `["self-hosted","macOS","ARM64","frame-ci"]`. Delete the variable to send them back to GitHub's
 `macos-latest` runners, for example while that Mac is away. The check names stay the same either way.
 
-Pull requests from forks always use GitHub's runners. A fork can edit `runs-on`, so the Mac also has
-a job-started hook (`scripts/ci-mac-runner-hook.py`) that fails any job whose code comes from
-another repository before its first step runs. Install the hook outside the checkout, so a pull
-request can't change the copy in use, and point `ACTIONS_RUNNER_HOOK_JOB_STARTED` in the runner's
-`.env` at it.
+Pull requests from forks always use GitHub's runners. A fork can edit `runs-on`, so the repository
+also requires approval before any outside contributor's workflow runs, and the Mac has a job-started
+hook (`scripts/ci-mac-runner-hook.py`). The hook refuses a job whose code comes from another
+repository and kills that job's process, because GitHub's runner still runs `if: always()` steps
+after a failed hook. Install the hook outside the checkout, so a pull request can't change the copy
+in use, and point `ACTIONS_RUNNER_HOOK_JOB_STARTED` in the runner's `.env` at it.
 
-The Mac needs Xcode with an iOS Simulator runtime, `xcodegen` and `python3.12`. The `ios` job creates
-its own Simulator and deletes it afterwards.
+The Mac needs Xcode with an iOS Simulator runtime and `xcodegen`. `setup-python` can't install Python
+there without an administrator, so put a Python 3.12 environment in the runner's tool cache, where it
+looks first. From the runner's folder, with `<version>` from `python3.12 -V`:
+
+```sh
+python3.12 -m venv _work/_tool/Python/<version>/arm64
+touch _work/_tool/Python/<version>/arm64.complete
+```
+
+The `ios` job creates its own Simulator and deletes it afterwards. If the delete fails, so does the job.
 
 ## The fake Frame
 
