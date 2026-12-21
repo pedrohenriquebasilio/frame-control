@@ -13,6 +13,7 @@ Exit 1: the send failed or could not be confirmed; read the channel before doing
 import argparse
 import hashlib
 import json
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -114,11 +115,12 @@ def main(argv=None, stdin=sys.stdin, api=None):
         req = json.load(stdin)
         if not isinstance(req, dict):
             raise Refused('expected one JSON object')
-    except (OSError, ValueError, Refused) as e:
+        api = api or Api(core.read_token(cfg))
+    except (OSError, ValueError, Refused, subprocess.SubprocessError, SystemExit) as e:
         print(f'refused: {e}', file=sys.stderr)
         return 2
     try:
-        out = post(api or Api(core.read_token(cfg)), cfg, req, approved=args.approved)
+        out = post(api, cfg, req, approved=args.approved)
     except Refused as e:
         print(f'refused: {e}', file=sys.stderr)
         return 2

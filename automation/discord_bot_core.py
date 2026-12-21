@@ -466,10 +466,10 @@ def owner_allowed(cfg, guild_id, user_id, application_id, verified):
 def read_token(cfg):
     if os.environ.get('FRAME_DISCORD_BOT_TOKEN'):   # local testing only
         return os.environ['FRAME_DISCORD_BOT_TOKEN']
-    ref = cfg['token_op_ref']
+    ref = cfg.get('token_op_ref') or ''
     if not ref.startswith('op://') or "'" in ref:
         raise SystemExit('token_op_ref is not set in the config')
-    p = subprocess.run(['ssh', '-n', '-o', 'BatchMode=yes', cfg['op_host'], f"/usr/local/bin/op-agent read '{ref}'"],
+    p = subprocess.run(['ssh', '-n', '-o', 'BatchMode=yes', cfg.get('op_host') or 'lxso1', f"/usr/local/bin/op-agent read '{ref}'"],
                        capture_output=True, text=True, timeout=60)
     token = p.stdout.strip()
     if p.returncode or not token:

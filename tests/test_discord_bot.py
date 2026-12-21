@@ -436,6 +436,18 @@ class PostAsBot(unittest.TestCase):
                 poster.post(self.api, CFG, self.req, approved=True)
             self.assertEqual(self.posts(), [], change)
 
+    def test_a_missing_token_is_a_refusal_not_an_unknown_send(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / 'c.json'
+            for extra in ({}, {'token_op_ref': 'op://A/b/c'}):     # the live config has no op_host
+                cfg.write_text(json.dumps({**CFG, **extra}))
+                with patch('sys.stderr', io.StringIO()) as err, patch.object(
+                        core.subprocess, 'run', return_value=SimpleNamespace(returncode=1, stdout='', stderr='')) as run:
+                    self.assertEqual(poster.main(['--approved', '--config', str(cfg)],
+                                                 io.StringIO(json.dumps(self.req))), 2)
+                self.assertIn('refused', err.getvalue())
+            self.assertIn('lxso1', run.call_args.args[0])
+
     def test_a_failed_send_is_unknown_and_not_retried(self):
         self.fail = TimeoutError()
         with tempfile.TemporaryDirectory() as d:
