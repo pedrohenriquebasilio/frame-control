@@ -69,6 +69,7 @@ import frame_macview  # noqa: E402
 import frame_pcview  # noqa: E402
 import frame_steam_pipewire  # noqa: E402
 import frame_media  # noqa: E402
+import frame_pixelvr  # noqa: E402
 import frame_panels  # noqa: E402
 import frame_quest  # noqa: E402
 import frame_meta  # noqa: E402
@@ -2584,6 +2585,13 @@ def _validate_media_name(name):
 
 def media(body):
     action = body.get("action")
+    if action == "check-pixelvr":
+        # A read-only check, independent of our own player's runtime installer.
+        try:
+            source = (HERE / "frame_pixelvr.py").read_text(encoding="utf-8")
+            return frame_pixelvr.report(ssh("/usr/bin/python3 -I -S -", stdin=source, timeout=15))
+        except (Failure, OSError, ValueError, RecursionError):
+            raise Failure("Could not check Pixel VR Player. Check the Frame connection and retry.") from None
     if action == "copy-local":
         path = _validate_local_file(body)
         _validate_media_name(path.name)

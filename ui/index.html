@@ -837,6 +837,17 @@
         Small .splat files show a stationary stereo preview (up to 20,000 Gaussians).
         Native HEIC/MPO photos, large splat scenes, seeking and subtitles aren't supported yet.
         Stop works from here; playback also ends after four hours.</div>
+      <h3>Pixel VR Player closes on startup?</h3>
+      <p class="sub">Check the default installation on this Frame for missing FFmpeg libraries.
+        This won’t start the player or change any files.</p>
+      <button class="small" id="pixelCheck">Check Pixel VR Player</button>
+      <div role="status" aria-live="polite">
+        <div class="hint" id="pixelFacts"></div>
+        <p class="sub" id="pixelReason"></p>
+        <p class="sub" id="pixelUpdate"></p>
+      </div>
+      <a id="pixelGuide" href="https://github.com/Pixelplanet/Pixel-VR-Player#updating"
+         target="_blank" rel="noopener noreferrer" hidden>Publisher’s update guide ↗</a>
     </section>
 
     <section class="panel" id="apps">
@@ -2356,6 +2367,30 @@ $("mediaStop").onclick = () => act("Stop media", async () => {
   await refreshMedia();
   return result;
 }, $("mediaStop"));
+
+function resetPixelCheck() {
+  $("pixelCheck").disabled = false;
+  $("pixelFacts").textContent = $("pixelReason").textContent = $("pixelUpdate").textContent = "";
+  $("pixelGuide").hidden = true;
+}
+$("pixelCheck").onclick = async () => {
+  const gen = devGen;
+  resetPixelCheck();
+  $("pixelCheck").disabled = true;
+  $("pixelReason").textContent = "Checking the player and SteamOS…";
+  try {
+    const result = await api("/api/media", {action: "check-pixelvr"});
+    if (gen !== devGen) return;
+    $("pixelFacts").textContent = result.facts;
+    $("pixelReason").textContent = result.reason;
+    $("pixelUpdate").textContent = result.update;
+    $("pixelGuide").hidden = !result.update;
+  } catch {
+    if (gen === devGen) $("pixelReason").textContent = "Check unavailable. Check the Frame connection and try again.";
+  } finally {
+    if (gen === devGen) $("pixelCheck").disabled = false;
+  }
+};
 
 let apkLookup = 0;
 async function checkApkAlternatives(apk, dev = window.connDevice) {
@@ -4250,7 +4285,7 @@ const sharedState = {
   get stateReceivedAt() { return stateReceivedAt; }, set stateReceivedAt(v) { stateReceivedAt = v; },
   get stateRead() { return stateRead; }, set stateRead(v) { stateRead = v; },
   get online() { return online; }, set online(v) { online = v; },
-  get devGen() { return devGen; }, set devGen(v) { devGen = v; },
+  get devGen() { return devGen; }, set devGen(v) { devGen = v; resetPixelCheck(); },
   get statusReady() { return statusReady; }, set statusReady(v) { statusReady = v; },
   get telemetryReady() { return telemetryReady; }, set telemetryReady(v) { telemetryReady = v; },
   get volTimer() { return volTimer; }, set volTimer(v) { volTimer = v; },

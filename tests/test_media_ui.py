@@ -19,6 +19,9 @@ class MediaUI(unittest.TestCase):
     def test_latest_success_keeps_its_library_and_player_state(self):
         self.check_order('newer_success')
 
+    def test_pixel_startup_check_retries_and_resets_across_devices(self):
+        self.check_order('pixel_startup')
+
     def test_obsolete_failure_does_not_report_an_error(self):
         self.check_order('obsolete_failure')
 

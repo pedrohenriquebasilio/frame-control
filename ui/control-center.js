@@ -79,7 +79,7 @@
       keywords:'upload transfer downloads sftp storage', links:[['#transfer','Send files'],['#pad','Clipboard']]},
     {id:'media', category:'apps', icon:'play', title:'Video & stereo photos', kind:'flow', label:'Preview feature',
       description:'Send and play H.264/H.265 video, SBS/OU photos or small splats with the built-in player. Choose a layout and theatre surround.',
-      keywords:'movie photo sbs ou 3d splat gaussian theatre media player', links:[['#media','Open media player']],
+      keywords:'movie photo sbs ou 3d splat gaussian theatre media player pixel vr startup ffmpeg', links:[['#media','Open media player']],
       guidance:'Seeking, subtitles, native HEIC/MPO and large splat scenes are not supported yet.'},
     {id:'flatpak', category:'apps', icon:'apps', title:'Linux desktop apps', kind:'flow', label:'Existing controls',
       description:'Install ARM64 user Flatpaks by Flathub ID, choose verified quick picks like Chromium, Vesktop, Jellyfin, VLC and Moonlight, and manage installed apps.',

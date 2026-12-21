@@ -30,12 +30,13 @@ function page() {
   const act = html.slice(html.indexOf('async function act('), html.indexOf('\nfunction setOnline('));
   const media = html.slice(html.indexOf('function copyToDownloads('), html.indexOf('let apkLookup ='));
   vm.createContext(context);
-  vm.runInContext(api + '\n' + act + '\n' + media, context);
+  const shared = html.slice(html.indexOf('const sharedState = {'), html.indexOf('connUI = FrameConnectionUI.mount('));
+  vm.runInContext(api + '\n' + act + '\n' + media + '\n' + shared, context);
   return {
     get, requests, notifications, logs,
     refresh:selectId => context.refreshMedia(selectId),
     answer:(index, data, ok=true) => requests[index].resolve({ok, status:ok ? 200 : 500, json:async()=>data}),
-    switchHeadset() { context.window.connDevice = 'frame-b'; vm.runInContext('devGen++', context); },
+    switchHeadset() { context.window.connDevice = 'frame-b'; vm.runInContext('sharedState.devGen++', context); },
     flush:() => new Promise(resolve => setImmediate(resolve)),
   };
 }
@@ -47,6 +48,42 @@ const assertDisplay = (p, name, state='playing') => {
 };
 
 const cases = {
+  async pixel_startup() {
+    const p = page(), check = p.get('pixelCheck'), facts = p.get('pixelFacts');
+    const reason = p.get('pixelReason'), guide = p.get('pixelGuide');
+    const missing = {facts:'v1.10.0', reason:'Missing libavformat.so.61', update:'Update in Desktop Mode'};
+    const first = check.onclick();
+    assert.equal(check.disabled, true);
+    assert.equal(p.requests[0].path, '/api/media');
+    assert.deepEqual(JSON.parse(p.requests[0].options.body), {action:'check-pixelvr'});
+    assert.equal(p.requests[0].options.headers['X-Frame-Device'], 'frame-a');
+    p.answer(0, missing); await first;
+    assert.equal(facts.textContent, missing.facts);
+    assert.equal(reason.textContent, missing.reason);
+    assert.equal(p.get('pixelUpdate').textContent, missing.update);
+    assert.equal(guide.hidden, false);
+    const retry = check.onclick();
+    assert.equal(facts.textContent, '');
+    assert.equal(p.get('pixelUpdate').textContent, '');
+    assert.equal(guide.hidden, true);
+    p.answer(1, {error:'/home/private TOKEN=private'}, false); await retry;
+    assert.doesNotMatch(reason.textContent, /private|libav/);
+    assert.equal(check.disabled, false);
+    const old = check.onclick();
+    p.switchHeadset();
+    assert.equal(reason.textContent, '');
+    assert.equal(check.disabled, false);
+    const recovered = check.onclick();
+    p.answer(2, missing); await old;
+    assert.equal(check.disabled, true);
+    p.answer(3, {facts:'v1.11.0', reason:'Libraries found', update:''}); await recovered;
+    assert.equal(facts.textContent, 'v1.11.0');
+    assert.equal(reason.textContent, 'Libraries found');
+    assert.equal(guide.hidden, true);
+    p.switchHeadset();
+    assert.equal(facts.textContent, '');
+    assert.equal(reason.textContent, '');
+  },
   async newer_success() {
     const p=page(), old=p.refresh('old'), current=p.refresh('current');
     p.answer(1, snapshot('current')); await current;
