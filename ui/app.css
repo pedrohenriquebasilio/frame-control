@@ -1209,3 +1209,11 @@
   .lib-card.stale .lib-name small { color:var(--warn); }
   .imported-shortcuts { margin-top:12px; padding-top:12px; border-top:1px solid rgba(255,255,255,.07); }
   .imported-shortcuts-head { font-size:11px; letter-spacing:1.2px; text-transform:uppercase; color:var(--muted); margin-bottom:8px; }
+
+  #gameInput { overflow-wrap:anywhere; font-size:14px; line-height:1.45; max-height:90dvh; }
+  #gameInput p { margin:6px 0 10px; }
+  #gameInput label { flex:1 1 190px; min-width:0; }
+  #gameInput select { display:block; width:100%; margin-top:4px; }
+  #gameInput .reading { padding:10px 12px; background:#0003; border-left:3px solid var(--link); }
+  #gameInput a, #gameInput summary { color:var(--link); cursor:pointer; }
+  #gameInput [hidden] { display:none; }

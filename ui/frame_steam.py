@@ -8,6 +8,7 @@ JavaScript context ("SharedJSContext") answers the Chrome DevTools protocol on
 client for it, plus the few actions Frame Control needs.
 
 Usage: python3 - owned            # owned games + download status, JSON
+       python3 - input APPID      # read game-specific controller settings
        python3 - install APPID    # start an install; reports the wizard state
        python3 - store APPID      # open the app's store page in the headset
 Prints one JSON object. Errors are {"error": "..."} with exit status 1.
@@ -337,6 +338,67 @@ def install(appid):
         page.close()
 
 
+# Read only this game's input settings from the Frame's Steam client. Its
+# controller list, per-app configuration and SteamVR scene can fail independently.
+INPUT_JS = r"""
+(async appid => {
+  async function read(fn) {
+    let timer;
+    try {
+      return await Promise.race([fn(), new Promise(resolve => {
+        timer = setTimeout(() => resolve(null), 2500);
+      })]);
+    } catch { return null; }
+    finally { clearTimeout(timer); }
+  }
+  const app = window.appStore?.GetAppOverviewByAppID(appid);
+  if (!app) return {unavailable: true};
+  // Request a fresh override even if the details store cached a previous read.
+  async function readOverride() {
+    let subscription;
+    try {
+      const details = await read(() => new Promise(resolve => {
+        subscription = SteamClient.Apps.RegisterForAppDetails(appid, resolve);
+      }));
+      if (details?.unAppID !== appid) return null;
+      const value = details.eEnableThirdPartyControllerConfiguration;
+      return [0, 1, 2].includes(value) ? ["off", "default", "on"][value] : null;
+    } finally { subscription?.unregister(); }
+  }
+  const [override, layouts, vrGamepad] = await Promise.all([
+    readOverride(),
+    read(async () => {
+      const controllers = window.ControllerStore.GetControllers();
+      return Promise.all(controllers.map(async controller => {
+        const index = controller.nControllerIndex;
+        if (!Number.isInteger(index)) return null;
+        const config = await read(() => SteamClient.Input.GetConfigForAppAndController(appid, index));
+        if (!config || typeof config.bConfigurationEnabled !== "boolean") return null;
+        if (!config.bConfigurationEnabled) return "off";
+        if (config.bUsesSIAPI && config.appID && config.appID !== appid) return "different";
+        if ([2, 3].includes(config.eMajorRevisionMismatch)) return "outdated";
+        return config.bOfficial ? "official" : "on";
+      }));
+    }),
+    read(async () => {
+      const props = SteamClient.OpenVR.PathProperties;
+      const root = "/steam/scene_app_input_preference/";
+      const scene = () => props.GetInt32PathProperty(root + "app_id");
+      if (await scene() !== appid) return null;
+      const value = await props.GetBoolPathProperty(root + "prefers_steam_input");
+      return typeof value === "boolean" && await scene() === appid ? value : null;
+    })
+  ]);
+  return {override, layouts, vrGamepad, support: [null, "partial", "full"][app.xbox_controller_support] || null};
+})(APPID)
+"""
+
+
+def game_input(appid):
+    with Page() as page:
+        return page.eval(INPUT_JS.replace("APPID", str(int(appid))))
+
+
 def store(appid):
     steam_url(f"steam://store/{appid}")
     return {"message": "Opened the store page in the headset"}
@@ -353,11 +415,11 @@ def main():
                 out = {"utilities": page.eval(UTILITIES_JS)}
             finally:
                 page.close()
-        elif (cmd in ("install", "store") and len(sys.argv) == 3
+        elif (cmd in ("install", "store", "input") and len(sys.argv) == 3
               and sys.argv[2].isascii() and sys.argv[2].isdigit() and int(sys.argv[2]) > 0):
-            out = (install if cmd == "install" else store)(int(sys.argv[2]))
+            out = {"install": install, "store": store, "input": game_input}[cmd](int(sys.argv[2]))
         else:
-            raise Fail("usage: owned | install APPID | store APPID")
+            raise Fail("usage: owned | input APPID | install APPID | store APPID")
     except (Fail, OSError) as e:
         print(json.dumps({"error": str(e)}))
         sys.exit(1)

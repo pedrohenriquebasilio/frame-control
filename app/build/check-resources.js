@@ -104,6 +104,7 @@ const REQUIRED = [
   "ui/app.css",
   "ui/connection-ui.js",
   "ui/capture-ui.js",
+  "ui/game-input.js",
   "ui/store-ui.js",
   "ui/input-pad.js",
   "frame/nxnative/stage.py",

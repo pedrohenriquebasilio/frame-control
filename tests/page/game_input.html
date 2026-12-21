@@ -1,0 +1,97 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' file:; style-src file: 'unsafe-inline'">
+<link rel="stylesheet" href="../../ui/app.css">
+<link rel="stylesheet" href="../../ui/control-center.css">
+<div id="gmGrid"></div>
+<dialog id="steamDetail" class="store-dialog"><div id="steamDetailBody" class="detail-content"></div></dialog>
+<script src="../../ui/game-input.js"></script>
+<script src="../../ui/store-ui.js"></script>
+<pre id="result"></pre>
+<script>
+const one = selector => document.querySelector(selector);
+const choose = (name, value) => {
+  const select = one('[name=' + name + ']');
+  select.value = value;
+  select.dispatchEvent(new Event('change'));
+};
+const assert = (value, message) => { if (!value) throw Error(message); };
+const tick = () => new Promise(resolve => setTimeout(resolve, 10));
+const calls = [];
+let reading = {layouts:['different'], override:'off', support:'full'};
+const store = FrameStoreUI.mount({api:async (path, body) => {
+  if (path.startsWith('/api/steam/details?')) return {game:{}};
+  calls.push([path,body]);
+  if (!reading) throw Error('offline');
+  return reading;
+}});
+async function show(game) {
+  store.gm.country = 'US';
+  store.gm.byId.set(game.id, game);
+  store.gm.results = [game];
+  store.gm.shown = 0;
+  one('#gmGrid').replaceChildren();
+  store.moreGames();
+  if (game.installed) await store.openSteamDetail(game.id);
+  else one('[data-steam-detail]').click();
+  one('[data-game-controls]').click();
+  await tick();
+}
+async function run() {
+  await show({id:620, name:'Portal 2', installed:false});
+  const text = selector => one('#gameInput ' + selector).innerText;
+  assert(one('[name=mode]').value === 'stream' && text('.reading').includes('another game'), 'wrong streamed game readback');
+  assert(text('.test').includes('stick'), 'no pad test');
+  const urls = () => [...document.querySelectorAll('#gameInput a')].filter(a => a.offsetWidth).map(a => a.href);
+  assert(urls().join() === 'steam://gameproperties/620,steam://currentcontrollerconfig/620/', 'wrong Steam links');
+  one('[name=failed]').click();
+  assert(text('.test').includes('controller order'), 'no failure action');
+  choose('profile', 'keys');
+  assert(text('.test').includes('movement key') && text('.step').includes('WASD'), 'no keyboard test');
+  one('#gameInput summary').click();
+  assert(text('.reset').includes('previous Controller override'), 'missing restore path');
+  reading = null;
+  one('[name=retry]').click();
+  await tick();
+  assert(text('.reading').includes('Couldn’t read'), 'stale check');
+  reading = {layouts:['official'], override:'default'};
+  one('[name=retry]').click();
+  await tick();
+  assert(text('.reading').includes('official') && text('.test').includes('movement key'), 'retry lost profile');
+  one('[name=works]').click();
+  assert(text('.test').includes('confirmed'), 'missing confirmation');
+  one('[name=close]').click();
+  await tick();
+  reading = {layouts:[], override:'default', support:null};
+  await show({id:42, name:'Keyboard-only fixture', installed:false});
+  choose('profile', 'keys');
+  assert(text('.reading').includes('independently') && !text('.reading').includes('lists full'), 'assumed controller support');
+  one('[name=failed]').click();
+  assert(text('.test').includes('keyboard forwarding'), 'missing keyboard recovery');
+  choose('mode', 'flat');
+  assert(!urls().length && !text('.test').includes('forwarding'), 'PC instructions for local game');
+  one('[name=close]').click();
+  await tick();
+  reading = {vrGamepad:true};
+  await show({id:1067310, name:'Gravitas', installed:true});
+  choose('mode', 'mod');
+  choose('profile', 'custom');
+  assert(urls().join() === 'http://localhost:27062/dashboard/controllerbinding.html?app=steam.app.1067310&desktop=1', 'wrong binding link');
+  assert(text('.reading').includes('prefers gamepad') && text('.note').includes('bindings_oculus_touch.json'), 'mod evidence');
+  assert(text('.step').includes('personal copy') && text('.test').includes('wrist'), 'custom binding test');
+  one('#gameInput summary').click();
+  assert(text('.reset').includes('switch back to Default'), 'missing VR reset');
+  one('[name=failed]').click();
+  assert(text('.test').includes('recalibrate'), 'missing calibration');
+  one('[name=close]').click();
+  await tick();
+  window.frameApp = {platform:'ios'};
+  await show({id:2177750, name:'Episode One', vrOnly:true, installed:true});
+  assert(one('[name=mode]').value === 'vr' && !urls().length && text('.note').includes('bindings_frame.json'), 'VR-only handset guide');
+  assert(calls.map(([,body]) => body.appid).join() === '620,620,620,42,1067310,2177750', 'wrong game');
+  assert(calls.every(([path,body]) => path === '/api/steam' && body.action === 'input'), 'unexpected write');
+  store.clearOnSwitch();
+  assert(!one('#gameInput[open]'), 'still showing the previous headset');
+}
+run().then(() => one('#result').textContent = 'passed', e => one('#result').textContent = e.stack);
+</script>

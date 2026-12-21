@@ -1103,12 +1103,16 @@ def force_quit(body):
 
 
 def steam(body):
-    """Steam games: install an owned game, or open its store page in the headset."""
+    """Install, open the store or inspect input settings on the headset."""
     appid, action = str(body.get("appid", "")), body.get("action")
     if not APPID.fullmatch(appid):
         raise Failure("bad appid", 400)
+    if action == "input":
+        if not 0 < int(appid) < 2**32:
+            raise Failure("bad appid", 400)
+        return steam_frame(action, appid, timeout=15)
     if action not in ("install", "store"):
-        raise Failure("action must be install or store", 400)
+        raise Failure("action must be install, store or input", 400)
     if action == "store":
         return steam_frame(action, appid)
     # Starts Steam's download; Steam reports the rest in the headset.
@@ -3184,6 +3188,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_bytes((HERE / 'connection-ui.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/capture-ui.js":
                 self.send_bytes((HERE / 'capture-ui.js').read_bytes(), 'text/javascript; charset=utf-8')
+            elif path == "/game-input.js":
+                self.send_bytes((HERE / 'game-input.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/store-ui.js":
                 self.send_bytes((HERE / 'store-ui.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/input-pad.js":

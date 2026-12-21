@@ -512,10 +512,12 @@
       const storeUrl = key ? `https://store.steampowered.com/${key[1]}/${key[2]}/` : `https://store.steampowered.com/app/${id}/`;
       const open = `<button class="small" data-gm="store" data-id="${id}" data-name="${esc(name)}" title="Open the Steam store page in the headset">Store in headset</button>`;
       if (d && d.appid === id) return `<span class="tag">${d.paused ? "Paused" : "Downloading"} ${d.percent ?? 0}%</span>`;
+      const controls = !g ? "" : detail ? '<button class="small" data-game-controls>Check controls</button>'
+        : gm.src === "owned" ? `<button class="small" data-steam-detail="${id}">Details &amp; controls</button>` : "";
       if (g && g.installed) return (detail ? `<span class="tag">Installed</span>` : "") +
         `<button class="play small" data-launch="${id}" data-name="${esc(name)}">▶ Play</button>` +
-        (detail && !nativeVROnly ? `<button class="small" data-mod="${id}" data-name="${esc(name)}" title="Flat-to-VR mod for Unreal Engine games">VR mod</button>` : "");
-      if (g) return `<button class="action small" data-gm="install" data-id="${id}" data-name="${esc(name)}">Install on Frame</button>`;
+        (detail && !nativeVROnly ? `<button class="small" data-mod="${id}" data-name="${esc(name)}" title="Flat-to-VR mod for Unreal Engine games">VR mod</button>` : "") + controls;
+      if (g) return `<button class="action small" data-gm="install" data-id="${id}" data-name="${esc(name)}">Install on Frame</button>` + controls;
       return `<a class="steam-primary" href="${storeUrl}" target="_blank" rel="noopener" title="Opens Steam in your browser; purchases happen there">${free ? "Get on Steam" : "View on Steam"} ↗</a>${detail && !key ? open : ""}`;
     }
 
@@ -1588,6 +1590,7 @@
       sourceState.jobs.clear(); sourceState.detail = null; sourceState.detailRequest++;
       $("appDetail")?.close();
       gm.loading = false; gm.error = ""; gm.browseLoaded = false; gm.detail = null; gm.detailSeq++;
+      $("gameInput")?.close();
       $("steamDetail")?.close();
       gm.country = null; gm.dl = null; clearTimer(gm.poll);
       gm.start = 0; gm.total = null; gm.hasMore = false; gm.storeDraft = ""; gm.owned = null; gm.byId = new Map();
@@ -1861,6 +1864,11 @@
         doc.body.addEventListener("click", async e => {
           const details = e.target.closest?.("[data-steam-detail]");
           if (details) return openSteamDetail(details.dataset.steamDetail);
+          if (e.target.closest?.("[data-game-controls]") && gm.detail) {
+            const game = gm.detail, own = steamOwnership(game.id);
+            if (own) win.FrameGameInput.open({ ...own, ...game }, api);
+            return;
+          }
           const gmBtn = e.target.closest?.("[data-gm]");
           if (gmBtn) {
             const action = gmBtn.dataset.gm, appid = gmBtn.dataset.id, name = gmBtn.dataset.name;

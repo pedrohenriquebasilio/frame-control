@@ -818,6 +818,9 @@ function createWindow(showOnReady = !process.argv.includes("--hidden") || !tray)
   // External links open in the default browser; the app never navigates away.
   win.webContents.setWindowOpenHandler(({ url: target }) => {
     if (/^https?:\/\//.test(target)) shell.openExternal(target);
+    // Only per-game settings and the current layout. Never pass arbitrary Steam commands.
+    if (/^steam:\/\/(?:gameproperties\/[1-9]\d{0,9}|currentcontrollerconfig\/[1-9]\d{0,9}\/)$/.test(target))
+      shell.openExternal(target).catch(() => {});  // the guide also shows the manual route
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (e, target) => {
