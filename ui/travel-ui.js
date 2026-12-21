@@ -9,18 +9,24 @@
   // What the card says for a status reply from /api/travel; pure, so it is tested directly.
   function describe(s) {
     if (!s) return { text: 'Checking travel mode…', button: 'Turn travel mode on', next: 'on', busy: true };
-    if (typeof s.on !== 'boolean') {
+    if (typeof s.on !== 'boolean' || (!s.on && typeof s.live !== 'boolean')) {
       return { text: 'Could not check travel mode' + (s.error ? ': ' + s.error : '.'), button: 'Try again', next: 'status' };
     }
     let text, button, next;
     if (s.on) {
-      text = s.live === false
-        ? 'On. SteamVR switched it off after the headset slept; putting it back now…'
-        : 'On. Tracking is set for a moving plane, train or car. Turn it off when you are back on solid ground.';
+      if (s.live === true) {
+        text = 'On. Tracking is set for a moving plane, train or car. Turn it off when you are back on solid ground.';
+      } else if (s.live === false) {
+        text = s.error ? 'Travel mode is currently off in SteamVR.'
+          : 'SteamVR switched it off after the headset slept; putting it back now…';
+      } else {
+        text = 'Travel mode is enabled in Frame Control. Tracking could not be confirmed.';
+      }
       button = 'Turn travel mode off';
       next = 'off';
     } else if (s.live === true) {
-      text = 'On in the headset (not from Frame Control). It turns off when the headset next sleeps.';
+      text = s.error ? 'Still on in the headset. Try turning it off again.'
+        : 'On in the headset. It turns off when the headset next sleeps.';
       button = 'Turn travel mode off';
       next = 'off';
     } else {
@@ -28,7 +34,7 @@
       button = 'Turn travel mode on';
       next = 'on';
     }
-    if (s.note && !s.on) text += ' ' + s.note;
+    if (s.note && !s.on && s.live === false) text += ' ' + s.note;
     if (s.error) text += ' ' + s.error;
     return { text, button, next, on: s.on || s.live === true };
   }
@@ -70,10 +76,13 @@
       const label = action === 'on' ? 'Turn on travel mode' : 'Turn off travel mode';
       const s = await act(label, async () => {
         const r = await api('/api/travel', { action });
+        if (r.error || r.live !== (action === 'on')) {
+          throw new Error(r.error || 'SteamVR did not confirm the change.');
+        }
         return { ...r, message: action === 'on' ? 'Travel mode on' : 'Travel mode off' };
       }, button);
       if (s && mine === seq) render(s);
-      else if (!s) refresh();
+      else if (!s && mine === seq) { render(null); await refresh(); }
     });
 
     function show() { if (visible()) { refresh(); schedule(); } else schedule(); }

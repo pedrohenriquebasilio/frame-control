@@ -2,6 +2,15 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const T = require('../ui/travel-ui.js');
+const control = require('../ui/control-center.js');
+
+test('Control Center finds the Tools shortcut by travel terms', () => {
+  const card = control.catalog.find(item => item.id === 'travel');
+  for (const term of ['plane', 'train', 'moving vehicle', 'travel mode']) {
+    assert.ok(control.matches(card, term, 'all'), term);
+  }
+  assert.equal(card.links[0][0], '#travel');
+});
 
 test('status text and the one button follow the headset state', () => {
   assert.deepEqual([T.describe(null).busy, T.describe(null).text], [true, 'Checking travel mode…']);
@@ -21,15 +30,18 @@ test('status text and the one button follow the headset state', () => {
 });
 
 function page(replies) {
-  const els = {}, calls = [], listeners = {};
+  const els = {}, calls = [], listeners = {}, messages = [];
   const el = id => els[id] ||= {id, textContent:'', disabled:false, attrs:{}, setAttribute(k, v){this.attrs[k]=v;},
     addEventListener(name, cb){this['on'+name]=cb;}};
   const win = {connDevice:'frame', location:{hash:'#travel'}, setTimeout(){return 1;}, clearTimeout(){},
     addEventListener(n, cb){listeners[n]=cb;}};
   const api = async (path, body) => { calls.push([path, body]); const r = replies.shift(); if (r instanceof Error) throw r; return r; };
-  const act = async (label, fn) => { try { return await fn(); } catch { return undefined; } };
+  const act = async (label, fn) => {
+    try { const result = await fn(); messages.push(result.message); return result; }
+    catch { return undefined; }
+  };
   const ui = T.attach({$: el, api, act, win, doc:{hidden:false, addEventListener(){}}});
-  return {ui, el, calls, win, listeners};
+  return {ui, el, calls, win, listeners, messages};
 }
 const settle = () => new Promise(r => setImmediate(r));
 
@@ -46,6 +58,43 @@ test('opening the card checks status; one click turns it on, the next turns it o
   await p.el('travelToggle').onclick();
   assert.deepEqual(p.calls[2], ['/api/travel', {action:'off'}]);
   assert.equal(p.el('travelStatus').textContent, 'Off. Normal room tracking.');
+  assert.deepEqual(p.messages, ['Travel mode on', 'Travel mode off']);
+});
+
+test('an unconfirmed off never reports success or offers to turn it back on', async () => {
+  const unknown = {on:false, live:null, worker:false, error:'SteamVR is not answering'};
+  const p = page([{on:true, live:true}, unknown, unknown, {...unknown, live:true}, {on:false, live:false}]);
+  await settle();
+  const button = p.el('travelToggle'), status = p.el('travelStatus');
+  await button.onclick();
+  await settle();
+  assert.deepEqual(p.messages, []);
+  assert.match(status.textContent, /SteamVR is not answering/);
+  assert.doesNotMatch(status.textContent, /Normal room tracking/);
+  assert.equal(button.textContent, 'Try again');
+  await button.onclick();
+  assert.equal(button.textContent, 'Turn travel mode off');
+  assert.doesNotMatch(status.textContent, /not from Frame Control/);
+  await button.onclick();
+  assert.equal(status.textContent, 'Off. Normal room tracking.');
+  assert.deepEqual(p.calls.map(c => c[1].action), ['status','off','status','status','off']);
+});
+
+test('unknown tracking still lets the user stop the worker', () => {
+  const unknown = T.describe({on:true, live:null, error:'SteamVR is not answering'});
+  assert.equal(unknown.next, 'off');
+  assert.doesNotMatch(unknown.text, /Tracking is set/);
+  const live = T.describe({on:false, live:true, note:'The headset restarted, so travel mode is off.'});
+  assert.doesNotMatch(live.text, /travel mode is off/);
+});
+
+test('an accepted write with the wrong live value rechecks before reporting status', async () => {
+  const p = page([{on:false, live:false}, {on:true, live:false}, {on:true, live:true}]);
+  await settle();
+  await p.el('travelToggle').onclick();
+  assert.deepEqual(p.messages, []);
+  assert.deepEqual(p.calls.map(c => c[1].action), ['status', 'on', 'status']);
+  assert.match(p.el('travelStatus').textContent, /^On\./);
 });
 
 test('a failed change re-checks instead of showing a guess; a reply for another headset is dropped', async () => {
