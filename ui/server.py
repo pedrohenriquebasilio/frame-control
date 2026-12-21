@@ -927,6 +927,21 @@ def headset_calls(body):
     return controller.action(body)
 
 
+def headset_glance():
+    """Read just the two local sensors used by the docked headset view."""
+    if not HEADSET_RUNTIME:
+        raise Failure('Battery and audio glance requires the local VR panel', 400)
+    import frame_status
+    battery = frame_status.battery()
+    # A peripheral can be the only supply and can omit its Device scope.
+    if battery and (battery['source'] == '/sys/class/power_supply/max1720x_bat_7-36'
+                    or frame_status.read(battery['source'] + '/scope') == 'System'):
+        battery = {k: battery[k] for k in ('percent', 'status')}
+    else:
+        battery = None
+    return {'battery': battery, 'volume': frame_status.volume()}
+
+
 def headset_quick(body):
     """Narrow actions for the local SteamVR panel, never exposed to the phone server."""
     if not HEADSET_RUNTIME:
@@ -3153,6 +3168,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({'error':'not found'}, 404)
                 else:
                     self.send_bytes((HERE/name).read_bytes(), 'text/javascript; charset=utf-8', framey=True)
+            elif path == "/api/headset/glance":
+                self.send_json(headset_glance())
             elif path == "/api/headset":
                 if LOCAL:
                     raise Failure("Manage this panel from Frame Control on your computer", 400)
@@ -3202,7 +3219,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_bytes((HERE / 'setup-wizard.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/community-card.js":
                 self.send_bytes((HERE / 'community-card.js').read_bytes(), 'text/javascript; charset=utf-8')
-            elif path in ("/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/voice-worker.js", "/phone-ui.js", "/travel-ui.js", "/phone-calls.js"):
+            elif path in ("/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/voice-worker.js",
+                          "/phone-ui.js", "/travel-ui.js", "/phone-calls.js", "/headset-glance.js"):
                 self.send_bytes((HERE / path[1:]).read_bytes(), 'text/javascript; charset=utf-8')
             elif path in VOICE_VENDOR:
                 name, ctype = VOICE_VENDOR[path]

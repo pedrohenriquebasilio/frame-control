@@ -18,6 +18,19 @@ iframe{display:block;width:100%;height:560px;background:#0d1925;border:1px solid
 #statusScreen .card{min-height:170px}#statusScreen .value{font-size:clamp(40px,6vw,76px)}
 #statusScreen .value.warn{color:#ffd27a}#statusScreen .value.bad{color:#ff9585}
 #statusScreen .meta{font-size:20px;margin-top:22px;color:#b9c9d6}
+body:has(#glance:not([hidden])) > :not(#glance,#calls.ringing){display:none}
+#glance:not([hidden]){position:fixed;inset:0;overflow:auto;background:#0d1925;padding:4vmin;
+  display:grid;grid-template-rows:auto 1fr auto;gap:4vmin;font-size:clamp(20px,4vmin,48px)}
+#glance header{display:flex;align-items:center;justify-content:space-between;gap:1em;color:#b9c9d6}
+#glance .readings,#glance .controls{display:grid;grid-template-columns:1fr 1fr;gap:3vmin}
+#glance .readings>div{display:grid;align-content:center;justify-items:center;background:#1b3042;
+  border-radius:3vmin;padding:3vmin 1vmin;min-width:0}
+#glance .label{font-size:1.15em;font-weight:600}
+#glance strong{font-size:min(17vmin,14vw);line-height:1.35;font-variant-numeric:tabular-nums}
+#glance .detail{color:#89e2cd;font-size:min(5vmin,5vw)}
+#glance .controls{grid-template-columns:1fr 1.35fr 1fr}
+#glance button{font-weight:600;min-height:12vmin}
+#glance .controls button{font-size:1.3em;min-height:18vmin;padding:8px}
 #castPassword{font:inherit;background:#0d1925;color:inherit;border:1px solid #8aa7bc;border-radius:10px;padding:14px;width:min(100%,360px)}
 #cast [hidden]{display:none}#cast p{margin:0 0 12px}#castHeading{margin-top:0}
 #cast.playing{position:fixed;inset:0;z-index:12;background:#080e15;display:flex;flex-direction:column;padding:10px;border:0;border-radius:0}
@@ -48,9 +61,23 @@ iframe{display:block;width:100%;height:560px;background:#0d1925;border:1px solid
   <div class="card"><span class="label">SteamVR</span><span class="value" id="steamvr">…</span></div>
 </div>
 <p id="message" role="status" aria-live="polite"></p>
-<div class="row"><button id="refresh">Refresh status</button><button id="statusScreenOpen" class="secondary">Large status screen</button><button id="gameMode" class="secondary">Return to Game Mode</button>
+<div class="row"><button id="refresh">Refresh status</button><button id="statusScreenOpen" class="secondary">Large status screen</button>
+  <button id="glanceOpen" class="secondary" hidden>Battery &amp; audio glance</button>
+  <button id="gameMode" class="secondary">Return to Game Mode</button>
   <button id="screenshot" class="secondary">Save screenshot</button><button id="record" class="secondary">Start recording</button></div>
 <p id="actionStatus" role="status" aria-live="polite"></p>
+<section id="glance" aria-label="Battery and audio glance" hidden>
+  <header><span id="glanceNote">Dock on either controller in SteamVR</span><button id="glanceClose" class="secondary">Back</button></header>
+  <div class="readings">
+    <div><span class="label">Headset</span><strong id="glanceCharge">—</strong><span class="detail" id="glancePower"></span></div>
+    <div><span class="label">Output</span><strong id="glanceLevel">—</strong><span class="detail" id="glanceSound"></span></div>
+  </div>
+  <div class="controls" role="group" aria-label="Output volume">
+    <button id="glanceDown" aria-label="Lower volume by 5 percentage points" disabled>−5%</button>
+    <button id="glanceMute" disabled>Mute</button>
+    <button id="glanceUp" aria-label="Raise volume by 5 percentage points" disabled>+5%</button>
+  </div>
+</section>
 <section id="statusScreen" role="dialog" aria-modal="true" aria-labelledby="statusScreenTitle" hidden>
   <div class="row"><button id="statusScreenClose">Close status screen</button><button id="statusScreenRefresh" class="secondary">Refresh</button></div>
   <h2 id="statusScreenTitle">Frame status</h2>
@@ -157,7 +184,7 @@ if(key)try{sessionStorage.setItem('frameHeadsetKey',key);}catch(_){}
 history.replaceState(null,'',location.pathname);
 const byId=id=>document.getElementById(id);
 let latestStatus=null, activeExtension=null, recordBusy=false, statusInFlight=0;
-async function api(path,body){const response=await fetch(path,{method:body?'POST':'GET',
+async function api(path,body,signal){const response=await fetch(path,{method:body?'POST':'GET',signal,
   headers:{'X-Frame-UI':key,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
   const data=await response.json();if(!response.ok){const error=Error(data.error||'Frame request failed');
     error.status=response.status;throw error;}return data;}
@@ -704,6 +731,7 @@ wirelessDisplay();
 checkDeckyJob();
 setInterval(()=>{if(!document.hidden){if(!statusInFlight)refresh();refreshRecord();}},15000);
 </script>
+<script src="/headset-glance.js"></script>
 <script src="/phone-calls.js"></script>
 <script src="/phone-screen.js"></script>
 </body></html>

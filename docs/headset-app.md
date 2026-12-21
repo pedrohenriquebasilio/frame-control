@@ -61,6 +61,21 @@ The per-run UI key is passed in the URL fragment, removed from the address bar a
 and sent in the `X-Frame-UI` header. The key is absent from the HTTP request
 line and server log. The usual host/origin and anti-framing checks still apply.
 
+## Battery and audio during play
+
+Choose **Battery & audio glance** in the headset panel. In SteamVR, use
+**Dock on Left Controller** or **Dock on Right Controller** and adjust **Size**
+before closing the dashboard. This reuses the Frame Control panel. It leaves
+the separate [performance HUD](vr-utilities.md) alone.
+
+The glance shows headset charge, charging state, default output volume and
+mute state. Use **−5%**, **+5%** or **Mute** to change output. Opening the
+view makes no audio changes. It reads neither microphone nor headphone battery.
+Missing or stale readings clear automatically. Output controls need a fresh
+reading. **Back** or Escape stops the glance and returns to the panel.
+Use SteamVR to change docking. Visibility and input during play still need
+a worn-headset check.
+
 ## Phone calls (experimental)
 
 Pair one phone in Bluetooth settings and enable **Phone calls** for the
