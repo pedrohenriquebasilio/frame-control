@@ -41,7 +41,7 @@ def num(path, scale=1.0):
     v = read(path)
     try:
         return int(v) * scale
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -120,13 +120,25 @@ def memory():
     return {"total": info["MemTotal"], "available": info.get("MemAvailable", 0)}
 
 
-def max_temp():
-    temps = []
-    for z in glob.glob("/sys/class/thermal/thermal_zone*/temp"):
-        t = num(z, 0.001)
-        if t is not None and math.isfinite(t):
-            temps.append(t)
-    return max(temps) if temps else None
+def max_temp(source=None):
+    hottest = None
+    for path in sorted(glob.glob("/sys/class/thermal/thermal_zone*/temp")):
+        t = num(path, 0.001)
+        # Same sensor validity range as the power sampler, unrelated to safety trips.
+        if t is not None and -273.15 <= t <= 200 and (hottest is None or t > hottest):
+            hottest, zone = t, os.path.dirname(path)
+    if hottest is not None and source is not None:
+        source.update(zone=os.path.basename(zone), type=read(zone + "/type"),
+                      trips=[{"kind": kind, "limitC": limit} for kind, limit in zone_trips(zone)])
+    return hottest
+
+
+def sleep_counters():
+    # Compare only within a boot. Never send the kernel boot UUID to the page.
+    boot = read("/proc/sys/kernel/random/boot_id")
+    count = read("/sys/power/suspend_stats/success") or ""
+    return {"boot": hashlib.sha256(boot.encode()).hexdigest()[:16] if boot else None,
+            "suspends": int(count) if re.fullmatch(r"[0-9]{1,20}", count) else None}
 
 
 def wifi():
@@ -205,16 +217,22 @@ def flatpaks():
     return out
 
 
+def zone_trips(zone):
+    for trip in glob.glob(zone + "/trip_point_*_type"):
+        kind = read(trip)
+        if kind in ("hot", "critical"):
+            limit = num(trip[:-4] + "temp", 0.001)
+            if limit is not None and math.isfinite(limit) and limit > 0:
+                yield kind, limit
+
+
 def thermal_alerts():
     """Use the kernel's per-zone hot/critical trips, never a guessed chip limit."""
     alerts, known = [], False
     for z in glob.glob("/sys/class/thermal/thermal_zone*"):
         t = num(z + "/temp", 0.001)
-        for trip in glob.glob(z + "/trip_point_*_type"):
-            if read(trip) not in ("hot", "critical"):
-                continue
-            limit = num(trip[:-4] + "temp", 0.001)
-            if t is not None and limit is not None and limit > 0:
+        for _, limit in zone_trips(z):
+            if t is not None:
                 known = True
                 if t >= limit:
                     alerts.append({"zone": read(z + "/type"), "tempC": t, "limitC": limit})
@@ -354,6 +372,7 @@ def performance():
 
 def status():
     procs = process_names()
+    source = {}
     return {
         "time": time.time(),
         "performance": performance(),
@@ -364,7 +383,9 @@ def status():
         "power": power_source(),
         "disk": {"root": disk("/"), "home": disk("/home")},
         "memory": memory(),
-        "temp": max_temp(),
+        "temp": max_temp(source),
+        "tempSource": source or None,
+        "sleepCounters": sleep_counters(),
         "thermalAlerts": thermal_alerts(),
         "wifi": wifi(),
         "ip": ip_addr(),

@@ -1063,7 +1063,7 @@
         shared.runningGames = [];
         if ($("nowRunning")) $("nowRunning").hidden = true;
         if ($("runningList")) $("runningList").innerHTML = "";
-        ["titleDlg", "apkAltDlg", "pwDlg", "repDlg"].forEach(id => { if ($(id) && $(id).open) $(id).close(); });
+        ["titleDlg", "apkAltDlg", "pwDlg", "repDlg", "chargeDialog"].forEach(id => { if ($(id) && $(id).open) $(id).close(); });
         const wi = hooks.getWi ? hooks.getWi() : null;
         const preserveQueuedWi = wi && wi.open && wi.waitConnect && (!prev?.device || prev.device.id === "none" || !!prev.device.transient);
         if ($("wiDlg")?.open && (!wi || (!wi.job && !wi.starting && !preserveQueuedWi))) $("wiDlg").close();

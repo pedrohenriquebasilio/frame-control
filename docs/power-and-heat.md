@@ -1,5 +1,40 @@
 # Read-only power and heat measurements
 
+## Charge and sleep history
+
+Open the battery chip or **Control Center → Battery & thermal health → Charge
+& sleep history**. The latter also works offline on desktop. Select **Refresh
+history** to reread the local snapshot without contacting the Frame.
+
+Frame Control saves the latest status reading and up to 100 changes per
+headset in its app data directory under `charge-history`. Desktop history
+belongs to the selected device entry (or SSH alias). When a phone starts
+the server on the Frame, history stays on that Frame. These histories do
+not sync. **Clear history** removes the selected history. The next status
+read starts a fresh one.
+
+- A desktop power request means the confirmation terminal opened. The
+  phone flow records submission and any returned command result. Neither
+  proves shutdown. The history cannot see requests made outside this app.
+- A gap shows the charge readings on either side. A failed poll, more
+  than 90 seconds between readings, a clock moving backwards, a new boot
+  or an observed suspend breaks continuity. There is no measurement of
+  charge or time spent powered off inside a gap.
+- A rise in the kernel’s successful suspend count on the same boot shows
+  sleep and resume between reads. The exact time is unknown. Missing
+  counters leave sleep unconfirmed. A new boot does not establish why
+  the previous boot ended.
+
+The battery chip and Control Center show the hottest readable thermal
+zone, its driver label when available, system CPU load and GPU clock.
+The trend compares consecutive readings of the same winning zone on
+the same boot without a gap. Only that zone’s reported hot and critical
+trip points appear beside it. A trip point is a kernel setting, not a
+personal safety limit. Battery temperature comes from the fuel gauge
+and is shown separately.
+
+## On-demand sampler
+
 Issue [#52](https://github.com/saphid/frame-control/issues/52) starts with
 measurement. `scripts/frame-power-sample.sh` is a bounded, on-demand sampler
 over the existing `ssh frame` alias. It needs Python 3 on both computers and

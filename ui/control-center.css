@@ -49,3 +49,14 @@
 @media (max-width:640px), (max-height:500px) and (hover:none) { .cc-links a { min-height:44px; }.cc-audio-actions button,.cc-topline button { min-height:44px; }.cc-search button { min-width:36px; min-height:44px; } }
 .cc-running { list-style:none; margin:12px 0 0; padding:0; display:grid; gap:6px; }.cc-running:empty { display:none; }.cc-running li { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 10px; border-radius:6px; background:#ffffff0a; }.cc-running span { min-width:0; overflow-wrap:anywhere; }.cc-running small { display:block; font-size:11px; color:var(--muted); }.cc-running button { border-radius:5px; flex:none; }
 @media (max-width:640px), (max-height:500px) and (hover:none) { .cc-running button { min-height:44px; } }
+
+.pop .hottest { grid-column:1 / -1; }
+.stat .heat-context, .cc-card .heat-context { white-space:pre-line; overflow-wrap:anywhere; line-height:1.55; }
+[data-charge-history] { margin-top:12px; }
+#chargeDialog .shelf-head h2 { margin:0; }
+#chargeLatest { color:var(--bright); font-size:16px; font-weight:600; }
+#chargeEvents { max-height:40vh; overflow:auto; padding:0; list-style:none; font-variant-numeric:tabular-nums; }
+#chargeEvents li { padding:10px 12px; border-bottom:1px solid #ffffff14; background:#151d25; line-height:1.5; overflow-wrap:anywhere; }
+#chargeEvents .gap { border-left:3px solid #e1b96e; }
+#chargeEvents .request { border-left:3px solid var(--link); }
+#chargeEvents small { display:block; color:var(--muted); font-size:12px; }
