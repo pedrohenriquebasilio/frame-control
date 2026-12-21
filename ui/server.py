@@ -381,9 +381,9 @@ def charge_history(body):
         raise Failure("Couldn’t access local charge history. Retry or clear this headset’s history.", 409)
 
 
-def _public_status(sample, device):
+def _public_status(sample, device, started):
     if "sleepCounters" in sample:
-        frame_charge_history.record(device, sample=sample)
+        frame_charge_history.record(device, sample=sample, started=started)
     osr = sample.get("os")
     if isinstance(osr, dict):
         # The headset's hash is for usage statistics only; the page and MCP clients don't get it.
@@ -393,19 +393,45 @@ def _public_status(sample, device):
     return sample
 
 
+def _status_history_target():
+    """Return a check for the route that must stay in place throughout the poll."""
+    link = LINK
+    if not link or LOCAL:
+        device = _history_device()
+        return lambda: device if LINK is link and _history_device() == device else None
+
+    with link.route_lock:
+        routed, generation, applied = link.routed_device, link.gen, link.applied
+        # Another server can remove the registry entry before SSH is rerouted.
+        if (not routed or routed["id"] == "none" or routed["alias"] != FRAME
+                or applied[0] != FRAME or routed["id"] != link.active_device()["id"]):
+            return lambda: None
+
+    def current_device():
+        with link.route_lock:
+            # Link.apply replaces the tuple even on a switch away and back.
+            if (LINK is link and link.gen == generation and link.applied is applied
+                    and routed["id"] == link.active_device()["id"]):
+                return routed["id"]
+        return None
+
+    return current_device
+
+
 def status(_body):
-    device = _history_device()
+    started = time.monotonic_ns()
+    current_device = _status_history_target()
     try:
         sample = _read_status()
-    except Failure:
-        if device == _history_device():
-            frame_charge_history.record(device)
+    except (Failure, OSError):
+        frame_charge_history.record(current_device(), started=started)
         raise
-    return _public_status(sample, device if device == _history_device() else None)
+    return _public_status(sample, current_device(), started)
 
 
 def attempt_status(device_id, status_id):
     """Read on the requested attempt without borrowing a later attempt's SSH master."""
+    started = time.monotonic_ns()
     link = LINK
     route = link.status_route(device_id, status_id) if link else None
     if not route:
@@ -414,14 +440,14 @@ def attempt_status(device_id, status_id):
     command = (*MUX_BASE, "-o", "ControlPath=none", *opts, *SSH_TAIL, alias)
     try:
         sample = _read_status(route=command)
-    except Failure:
+    except (Failure, OSError):
         if link is LINK and link.status_route(device_id, status_id) == route:
-            frame_charge_history.record(device_id)
+            frame_charge_history.record(device_id, started=started)
             raise
         return {"stale": True}
     if link is not LINK or link.status_route(device_id, status_id) != route:
         return {"stale": True}
-    return {"status_id": status_id, "sample": _public_status(sample, device_id)}
+    return {"status_id": status_id, "sample": _public_status(sample, device_id, started)}
 
 
 def decky(body):

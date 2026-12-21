@@ -15,6 +15,7 @@ GAP_SECONDS = 90
 LIMIT = 100
 _lock = threading.Lock()
 _unsaved = set()
+_latest_poll = {}
 
 
 def _path(device):
@@ -54,10 +55,16 @@ def _charge(row):
 def _observe(state, sample, counters, now):
     battery = sample.get("battery") or {}
     source = sample.get("tempSource") or {}
-    current = dict(at=now, percent=battery.get("percent"), status=battery.get("status"),
+    current = dict(at=now, uptime=sample.get("uptime"), percent=battery.get("percent"), status=battery.get("status"),
                    boot=counters.get("boot"), suspends=counters.get("suspends"),
                    temp=sample.get("temp"), zone=source.get("zone"), name=source.get("type"))
     last = state.get("last")
+    # Different servers can write this file. Compare the headset's own clock
+    # before touching the last reading, pending gap or suspend count.
+    if (last and current["boot"] and last.get("boot") == current["boot"]
+            and None not in (last.get("uptime"), current["uptime"])
+            and current["uptime"] <= last["uptime"]):
+        return
     state["last"] = current
     missing = state.pop("missing", False)
     row = _charge(current)
@@ -82,13 +89,18 @@ def _observe(state, sample, counters, now):
     state["events"].append(row)
 
 
-def record(device, *, sample=None, request=None, outcome=None):
+def record(device, *, sample=None, request=None, outcome=None, started=None):
     """A missing sample marks a failed read. Storage must never block power or status."""
     counters = sample.pop("sleepCounters", {}) if sample is not None else {}
     if not device:
         return
     path = _path(device)
     with _lock:
+        # In this server, also discard late failures and pre-reboot replies.
+        if started is not None:
+            if started < _latest_poll.get(device, started):
+                return
+            _latest_poll[device] = started
         try:
             with frame_devices.file_lock(path.with_suffix(".lock"), timeout=.2):
                 state = _read(path)

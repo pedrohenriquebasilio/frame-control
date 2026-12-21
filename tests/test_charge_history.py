@@ -1,5 +1,6 @@
 """Offline status, power paths and local history. No SSH or power commands."""
 import sandbox  # noqa: F401
+from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
 import os
@@ -43,6 +44,111 @@ class History(unittest.TestCase):
         history.record("a", sample=data)
         self.assertNotIn("sleepCounters", data)
         return data
+
+    def test_removed_headset_does_not_write_to_registry_fallback(self):
+        registry = server.frame_devices.Registry()
+        first = registry.add_device("frame", hosts=["192.0.2.1"])
+        second = registry.add_device("frame-2", hosts=["192.0.2.2"])
+        registry.set_active(first["id"])
+        link = server.frame_link.Link(registry, env_alias=None, mux_base=server.MUX_BASE,
+                                      control=None, apply=server.route, explain=str)
+        self.addCleanup(server.route, server.FRAME, list(server.HOST_OPTS))
+        with patch.object(server, "LINK", link), patch.object(link, "run"), \
+             patch.object(server.frame_host, "run_ssh", return_value=subprocess.CompletedProcess(
+                 [], 0, json.dumps(sample(83)))) as run:
+            link.start()
+            link.thread.join(5)
+            link.publish(phase="connected", device=link.public_device(first))
+            server.frame_devices.Registry().remove_device(first["id"])
+            self.assertEqual(link.active_device()["id"], second["id"])
+            server.status({})
+            self.assertEqual(run.call_args.args[0][-2], first["alias"])
+            self.assertIsNone(history.history(second["id"])["last"])
+            self.assertIsNone(history.history(first["id"])["last"])
+
+    def test_older_same_boot_sample_cannot_consume_gap_from_disk(self):
+        history.record("a", sample=dict(sample(80, count=1), uptime=903))
+        history.record("a")
+        late = dict(sample(81, count=0), uptime=902)
+        history.record("a", sample=late)
+        self.assertTrue(history.history("a")["gap"])
+        self.assertEqual(history.history("a")["last"]["percent"], 80)
+        history.record("a", sample=dict(sample(79, count=1), uptime=904))
+        self.assertEqual(history.history("a")["events"][-1]["sleeps"], 0)
+        history.record("a", sample=dict(sample(78, boot="two"), uptime=1))
+        self.assertTrue(history.history("a")["events"][-1]["reboot"])
+
+    def test_failed_obsolete_attempt_cannot_mark_current_device_missing(self):
+        link = self.link()
+        link.status_route.side_effect = [(server.FRAME, ()), None]
+        self.log()
+        with patch.object(server, "LINK", link), patch.object(server, "_read_status", side_effect=OSError):
+            self.assertEqual(server.attempt_status("a", "old"), {"stale": True})
+        self.assertFalse(history.history("a")["gap"])
+
+    def test_changed_generation_drops_late_status_even_after_returning_to_same_device(self):
+        link = self.link()
+
+        def switch():
+            link.gen += 1
+            return sample()
+
+        with patch.object(server, "LINK", link), patch.object(server, "_read_status", switch):
+            self.assertNotIn("sleepCounters", server.status({}))
+            self.assertIsNone(history.history("a")["last"])
+
+    def test_overlapping_reads_cannot_count_one_sleep_twice(self):
+        started, release = threading.Event(), threading.Event()
+        ticks = iter(range(1, 5))
+
+        def read():
+            tick = next(ticks)
+            data = dict(sample(81 if tick < 3 else 80, count=int(tick >= 3)), uptime=900 + tick)
+            if tick == 2:
+                started.set()
+                self.assertTrue(release.wait(5))
+            return data
+
+        with patch.object(server, "_read_status", read), ThreadPoolExecutor(1) as pool:
+            server.status({})
+            pending = pool.submit(server.status, {})
+            try:
+                self.assertTrue(started.wait(5))
+                server.status({})
+            finally:
+                release.set()
+            self.assertNotIn("tempTrend", pending.result())
+            self.assertEqual(server.charge_history({"action": "read"})["last"]["percent"], 80)
+            server.status({})
+            events = server.charge_history({"action": "read"})["events"]
+            self.assertEqual(sum(e.get("sleeps", 0) for e in events), 1)
+
+    @staticmethod
+    def link():
+        link = Mock(gen=1, route_lock=threading.Lock(), routed_device={"id": "a", "alias": server.FRAME},
+                    applied=(server.FRAME, []))
+        link.active_device.return_value = link.routed_device
+        link.named_route.return_value = (server.FRAME, [])
+        link.status_route.return_value = (server.FRAME, ())
+        return link
+
+    def test_ssh_start_failure_breaks_trend_on_both_status_paths(self):
+        ok = subprocess.CompletedProcess([], 0, json.dumps(sample()))
+        with patch.object(server, "LINK", self.link()):
+            for read in (lambda: server.status({}), lambda: server.attempt_status("a", "attempt")["sample"]):
+                with self.subTest(read=read), patch.object(server.frame_host, "run_ssh",
+                        side_effect=[ok, OSError("SSH unavailable"), ok, ok]):
+                    history.history("a", clear=True)
+                    read()
+                    self.now += 30
+                    with self.assertRaisesRegex(OSError, "SSH unavailable"):
+                        read()
+                    self.assertTrue(history.history("a")["gap"])
+                    self.now += 30
+                    self.assertNotIn("tempTrend", read())
+                    self.assertFalse(history.history("a")["gap"])
+                    self.now += 30
+                    self.assertIn("tempTrend", read())
 
     def test_same_zone_only_and_no_trend_across_gaps(self):
         self.assertNotIn("tempTrend", self.log(temp=90))
@@ -118,9 +224,7 @@ class History(unittest.TestCase):
         self.assertNotIn("private-error", str(rows))
 
     def test_http_status_offline_request_and_stale_clear(self):
-        link = Mock()
-        link.active_device.return_value = {"id": "a"}
-        link.named_route.return_value = ("frame", [])
+        link = self.link()
         httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
         self.addCleanup(httpd.server_close)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
