@@ -228,7 +228,12 @@ def _play(args, details):
         """Submit a frame. During standby return False; a video frame is dropped."""
         nonlocal dropped, busy_since
         try:
-            vr.pixels(handle, data, w, h)
+            attempt = time.monotonic() if video else None
+            try:
+                vr.pixels(handle, data, w, h)
+            finally:
+                if video:
+                    stats.submitted(attempt, time.monotonic())
         except OverlayBusy:
             if not video:
                 return False  # stills and the surround just wait; nothing is lost
@@ -320,9 +325,7 @@ def _play(args, details):
             if photo:
                 still = data, outw, outh
             else:
-                attempt = time.monotonic()
                 show(screen, data, outw, outh, video=True)
-                stats.submitted(attempt, time.monotonic())
             if frames == 1 or frames % FPS == 0:
                 snapshot()
                 write_status(status, state='playing', **details)

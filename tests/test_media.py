@@ -308,6 +308,37 @@ class Media(unittest.TestCase):
         self.assertIsNone(self.writes[0]['diagnostics']['maxReadMs'])
         self.assertIsNone(d['conversion'])
 
+    def test_slow_surround_retry_only_delays_the_next_screen_attempt(self):
+        clock = [10.]
+
+        def delay_retry(n):
+            if n == 3:
+                clock[0] += .120
+
+        with patch.object(player.time, 'monotonic', side_effect=lambda: clock[0]):
+            result, calls = self.play_with('clip_SBS.mp4', busy=1, on_pixels=delay_retry)
+        self.assertEqual([handle for handle, _, _ in calls], [0, 1, 0, 1, 1, 1])
+        d = result['diagnostics']
+        self.assertEqual((d['maxSubmitMs'], d['maxGapMs'], d['longGaps']), (0, 120, 1))
+
+    def test_failed_screen_attempt_keeps_its_gap_and_duration(self):
+        clock = [10.]
+
+        def fail_second_screen(n):
+            if n == 2:
+                clock[0] += .100
+            if n == 3:
+                clock[0] += .200
+                raise RuntimeError('OpenVR SetOverlayRaw failed: 11')
+
+        with patch.object(player.time, 'monotonic', side_effect=lambda: clock[0]):
+            with self.assertRaisesRegex(RuntimeError, 'SetOverlayRaw failed'):
+                self.play_with('clip_SBS.mp4', on_pixels=fail_second_screen)
+        result = self.writes[-1]
+        self.assertEqual((result['state'], result['frames'], result['dropped']), ('error', 2, 0))
+        d = result['diagnostics']
+        self.assertEqual((d['maxSubmitMs'], d['maxGapMs'], d['longGaps']), (200, 100, 1))
+
     def test_failed_decoder_retains_last_measurements_and_new_play_resets(self):
         with self.assertRaisesRegex(RuntimeError, 'ffmpeg exited 1'):
             self.play_with('clip_SBS.mp4', busy=2, rc=1)
