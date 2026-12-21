@@ -326,7 +326,7 @@
   /* ---- Steam screenshots from the headset ---- */
   .shot-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; }
   .shot-card { display: flex; flex-direction: column; gap: 6px; }
-  .shot-card .thumb { width: 100%; aspect-ratio: 16 / 9; border-radius: 3px; object-fit: cover; background: rgba(0,0,0,.3);
+  .shot-card .thumb { width: 100%; aspect-ratio: 16 / 9; border-radius: 3px; object-fit: contain; background: rgba(0,0,0,.3);
                       display: block; cursor: zoom-in; box-shadow: 0 6px 16px rgba(0,0,0,.45); }
   .shot-card .thumb:hover { box-shadow: 0 6px 16px rgba(0,0,0,.45), 0 0 0 1px rgba(255,255,255,.25); }
   .shot-card .row { flex-wrap: nowrap; }

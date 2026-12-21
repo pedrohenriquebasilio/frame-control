@@ -698,7 +698,7 @@ def list_shots():
         except OSError:
             saved = False
         shots.append({"id": shot_id, "appid": parts[3], "file": parts[-1], "size": size_int, "time": when,
-                      "saved": saved})
+                      "saved": saved, "localPath": str(local) if saved else None})
     shots.sort(key=lambda s: s["time"], reverse=True)
     return {"shots": shots, "folder": str(SHOTS_DIR)}
 

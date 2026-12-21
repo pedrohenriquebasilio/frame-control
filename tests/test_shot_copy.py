@@ -1,5 +1,6 @@
 """Screenshot copies retain the headset, Steam account and game identity."""
 import sandbox  # noqa: F401
+import os
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ui"))
 import server  # noqa: E402
+import frame_vrshot as vrshot  # noqa: E402
 
 
 NAME = "20261025020000_1.jpg"
@@ -41,6 +43,28 @@ class ShotCopyTest(unittest.TestCase):
             remote = source.split(":", 1)[1]
             (target / Path(remote).name).write_bytes(self.payloads[remote])
         return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def test_openvr_returns_the_stereo_file_and_only_sweeps_capture_leftovers(self):
+        old = self.folder / "shot-123-vr.png"
+        other = self.folder / "holiday.png"
+        for path in (old, other):
+            path.write_bytes(b"keep")
+            os.utime(path, (1, 1))
+
+        def screenshot(handle, kind, preview, stereo):
+            Path(os.fsdecode(stereo) + ".png").write_bytes(b"both eyes")
+            Path(os.fsdecode(preview) + ".png").write_bytes(b"left only")
+            return 0
+
+        table = vrshot.ScreenshotsFnTable()
+        table.RequestScreenshot = type(table.RequestScreenshot)(screenshot)
+        vr = mock.Mock()
+        vr.VR_GetGenericInterface.return_value = vrshot.C.addressof(table)
+        with mock.patch.object(vrshot, "OUT_DIR", str(self.folder)):
+            source = Path(vrshot.capture(vr))
+        self.assertEqual(source.read_bytes(), b"both eyes")
+        self.assertEqual(other.read_bytes(), b"keep")
+        self.assertEqual(set(self.folder.iterdir()), {source, other})
 
     def test_windows_copy_retries_one_pending_socket_failure(self):
         attempts = []
@@ -84,7 +108,10 @@ class ShotCopyTest(unittest.TestCase):
                 f"1/760/remote/730/screenshots/{NAME}\t11\t1792893601",
             ])
             with mock.patch.object(server, "ssh", return_value=listing):
-                self.assertTrue(all(s["saved"] for s in server.list_shots()["shots"]))
+                shots = server.list_shots()["shots"]
+                self.assertTrue(all(s["saved"] for s in shots))
+                self.assertEqual({s["appid"]: s["localPath"] for s in shots},
+                                 {"620": str(first), "730": str(second)})
             with mock.patch.object(server.frame_host, "reveal_path") as reveal:
                 server.open_thing({"what": "shot", "id": SECOND})
                 reveal.assert_called_once_with(second)

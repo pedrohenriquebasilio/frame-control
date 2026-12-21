@@ -87,15 +87,12 @@ def recording_name(now=None):
 
 
 def probe_command(work=WORK):
-    """Checks before a recording, run on the Frame: prints audio=1 or audio=0.
-
-    One recording runs at a time, so anything left in the folder is from one that was
-    cut off (the app quit, or the copy failed); it's removed to free the space."""
+    """Check device, space and audio without removing interrupted recordings."""
     work = _check_work(work)
     return (f"set -u; export XDG_RUNTIME_DIR=${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}}; "
             f"[ -e {STREAM_DEVICE} ] || {{ echo 'No headset view device ({STREAM_DEVICE}). Is SteamVR running?' >&2; exit 3; }}; "
             f"command -v ffmpeg >/dev/null || {{ echo 'ffmpeg is missing on the Frame' >&2; exit 3; }}; "
-            f"d=\"$HOME/{work}\"; mkdir -p \"$d\" && rm -f \"$d\"/rec-*; "
+            f"d=\"$HOME/{work}\"; mkdir -p \"$d\" || exit 1; "
             f"free=$(df -Pk \"$d\" | awk 'NR==2 {{print $4}}'); "
             f"[ \"${{free:-0}}\" -ge {NEED_KB} ] || {{ echo 'Not enough free space on the Frame to record: "
             f"it needs {NEED_KB // 1024 // 1024 + 1} GB' >&2; exit 4; }}; "
@@ -112,7 +109,7 @@ def record_command(name, audio, max_seconds=MAX_SECONDS, work=WORK):
     Not a signal: SteamOS's ffmpeg (n7.0) catches SIGTERM and SIGINT and records on
     (seen on a Frame, build 20261015.6141207). If it's still there 10 s later it's
     killed. A recording that ends by itself (the time limit, an error) ends the wait
-    too. The shell prints "started" once ffmpeg is running and "exit N" when it has gone."""
+    too. stdout carries ffmpeg's progress reports followed by the shell's "exit N"."""
     work = _check_work(work)
     if not isinstance(name, str) or not REC_NAME.fullmatch(name):
         raise ValueError(f"bad recording name {name!r}")
@@ -130,11 +127,10 @@ def record_command(name, audio, max_seconds=MAX_SECONDS, work=WORK):
     # ffmpeg's stdin is a FIFO the shell holds open on fd 3 (opening it waits for both
     # ends, so ffmpeg is started first); it's unlinked once both ends are open.
     script = (f"export XDG_RUNTIME_DIR=${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}}; d=\"$HOME/{work}\"; "
-              f"trap '' PIPE; c=\"$d/{name}.ctl\"; rm -f \"$c\"; mkfifo \"$c\" || exit 1; "
-              f"ffmpeg -hide_banner -loglevel error -y {inputs} {maps} {codecs} -t {max_seconds} "
-              f"\"$d/{name}.mkv\" <\"$c\" >/dev/null 2>\"$d/{name}.log\" & p=$!; "
+              f"trap '' PIPE; c=\"$d/{name}.ctl\"; mkfifo \"$c\" || exit 1; "
+              f"ffmpeg -hide_banner -loglevel error -n -nostats -progress pipe:1 {inputs} {maps} {codecs} -t {max_seconds} "
+              f"\"$d/{name}.mkv\" <\"$c\" & p=$!; "
               f"exec 3>\"$c\"; rm -f \"$c\"; "
-              f"echo started; "
               f"while kill -0 $p 2>/dev/null; do read -r -t 1 _; r=$?; [ $r -eq 0 ] || [ $r -gt 128 ] || break; done; "
               f"kill -0 $p 2>/dev/null && printf q >&3 2>/dev/null; exec 3>&-; "
               f"i=0; while kill -0 $p 2>/dev/null && [ $i -lt 40 ]; do sleep 0.25; i=$((i+1)); done; "
@@ -148,8 +144,8 @@ def finish_command(name, work=WORK):
     if not isinstance(name, str) or not REC_NAME.fullmatch(name):
         raise ValueError(f"bad recording name {name!r}")
     return (f"cd \"$HOME/{work}\" || exit 1; "
-            f"[ -s {name}.mkv ] || {{ tail -c 2000 {name}.log >&2 2>/dev/null; echo 'The recording is empty' >&2; exit 1; }}; "
-            f"ffmpeg -hide_banner -loglevel error -nostdin -y -i {name}.mkv -map 0 -c copy -movflags +faststart {name}.mp4 "
+            f"[ -s {name}.mkv ] || {{ echo 'The recording is empty' >&2; exit 1; }}; "
+            f"ffmpeg -hide_banner -loglevel error -nostdin -n -i {name}.mkv -map 0 -c copy -movflags +faststart {name}.mp4 "
             f"&& rm -f {name}.mkv && wc -c < {name}.mp4")
 
 
@@ -157,7 +153,22 @@ def cleanup_command(name, work=WORK):
     work = _check_work(work)
     if not isinstance(name, str) or not REC_NAME.fullmatch(name):
         raise ValueError(f"bad recording name {name!r}")
-    return f"rm -f \"$HOME/{work}/{name}\".*"
+    return f'rm -f "$HOME/{work}/{name}.mp4"'
+
+
+def _video_started(lines, timeout=20):
+    """Wait for an ongoing encode with video packets, even if audio starts first."""
+    deadline = time.monotonic() + timeout
+    video = False
+    while (remaining := deadline - time.monotonic()) > 0:
+        line = _next_line(lines, remaining)
+        if not line or line.startswith("exit ") or line == "progress=end":
+            break
+        if line.startswith("frame="):
+            video = bool(re.fullmatch(r"frame=\s*[1-9][0-9]*", line))
+        if line == "progress=continue" and video:
+            return True
+    return False
 
 
 class Recorder:
@@ -203,16 +214,15 @@ class Recorder:
             proc = self.open_channel(record_command(name, audio) if self.work == WORK else
                                      record_command(name, audio, work=self.work), errors)
             lines = _line_reader(proc.stdout)
-            first = _next_line(lines, 20)
-            if first != "started":
+            if not _video_started(lines):
                 _end(proc)
-                errors.seek(0)
+                errors.seek(max(0, errors.tell() - 2000))
                 err = errors.read().decode(errors="replace").strip()
                 errors.close()
                 errors = None
                 self.release(proc)
                 proc = None
-                raise ClipError(err or "The Frame didn't start recording")
+                raise ClipError(err or "No video frames received. Check SteamVR and try again.")
         except BaseException as e:
             if proc is not None:
                 _end(proc)
@@ -272,7 +282,7 @@ class Recorder:
             line = _next_line(lines, 30 if stopping else 5)
             if line is None or line.startswith("exit "):
                 break  # ffmpeg has gone and the file is finished
-            if line == "" and (stopping or time.time() > deadline):
+            if (line == "" and stopping) or time.time() > deadline:
                 break  # no answer within 30 s of Stop, or well past the limit: close the channel
         _end(proc)
         _close(errors)
@@ -282,17 +292,18 @@ class Recorder:
             seconds = max(0, round(time.time() - self._state["started"]))
             self._state = dict(self._state, state="saving")
         try:
-            self.save(name)
-            msg = f"Saved {name}.mp4 to {self.destination_label}" + ("" if audio else " (no sound)")
-            state = {"state": "saved", "file": str(self.folder / f"{name}.mp4"), "audio": audio,
+            saved = self.save(name)
+            msg = f"Saved {saved.name} to {self.destination_label}" + ("" if audio else " (no sound)")
+            state = {"state": "saved", "file": str(saved), "audio": audio,
                      "seconds": seconds, "message": msg}
         except Exception as e:
-            state = {"state": "failed", "error": f"Couldn't save the recording: {e}"}
-        finally:
+            state = {"state": "failed", "error": f"Couldn't save the recording: {e}. "
+                     f"Look for {name}.mkv or {name}.mp4 in ~/{self.work} on the Frame."}
+        else:
             try:
                 self.run(cleanup_command(name) if self.work == WORK else cleanup_command(name, self.work), 20)
             except Exception:
-                pass  # the next recording's checks remove it
+                pass  # keep the cached copy if the connection dropped
         with self._lock:
             self._state = state
 
@@ -308,8 +319,25 @@ class Recorder:
         _make_room(self.folder, size)
         incoming = Path(tempfile.mkdtemp(prefix=".incoming-", dir=self.folder))
         try:
-            self.fetch(f"{self.work}/{name}.mp4", incoming / f"{name}.mp4")
-            os.replace(incoming / f"{name}.mp4", self.folder / f"{name}.mp4")
+            staged = incoming / f"{name}.mp4"
+            self.fetch(f"{self.work}/{name}.mp4", staged)
+            copied = staged.stat().st_size
+            if not copied or (size and copied != size):
+                raise ClipError("Incomplete recording copy")
+            # Reserve a fresh name even on filesystems without hard links.
+            destination = self.folder / staged.name
+            while True:
+                try:
+                    destination.touch(exist_ok=False)
+                    break
+                except FileExistsError:
+                    destination = self.folder / f"{name}-{secrets.token_hex(3)}.mp4"
+            try:
+                os.replace(staged, destination)
+            except OSError:
+                destination.unlink(missing_ok=True)
+                raise
+            return destination
         finally:
             shutil.rmtree(incoming, ignore_errors=True)
 

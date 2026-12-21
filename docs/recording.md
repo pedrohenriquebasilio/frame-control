@@ -19,9 +19,35 @@ that build created a saved clip with Steam's own recorder and exported it with
 Frame Control's production export function. The parts we're least sure of are
 listed under [What hasn't been checked](#what-hasnt-been-checked).
 
+## Screenshots
+
+Under **Screenshots**, **Test capture** opens a fresh SteamVR still in the
+viewer. This can include your room. It does not add a screenshot to Steam.
+**Original** saves the file as received. A 1920×1080 stereo PNG contains two
+960×1080 eyes. **Left eye** or **Right eye** previews just those pixels and
+saves a separate PNG. Zoom only changes how the preview fits on screen.
+
+For game attribution use Steam’s screenshot shortcut. The library shows the
+title Steam filed it under, which can be SteamVR, or the app ID if the title
+is unknown. **Save** on a card keeps the original in its per-game folder.
+Open a card to compare the original with a centered 16∶9 crop when the
+aspect ratio differs. The viewer shows both source and save dimensions.
+Selecting **Original** or opening another still resets the crop. A viewer
+download leaves Steam’s file and the per-game copy alone.
+
 ## Record
 
-Press **Record** next to **Live**. The button turns into **Stop**, and a line
+Press **Record** next to **Live**. Wait for **Recording** before an action
+you want to capture. The recorder waits for FFmpeg to report video frames.
+Sound alone, an open file or a running encoder cannot confirm a start.
+A sleeping Frame may still send blank frames.
+
+In the optional headset panel, **Start recording** sends the request on the
+click. You can leave the dashboard while the service records. Reopen the
+panel to stop. Keep the service running. It saves to
+`~/Videos/FrameControl` on the Frame.
+
+On the computer the button turns into **Stop**, and a line
 under the viewer counts the time. Press **Stop**: the recording is finished on
 the Frame, converted to `.mp4` there (without re-encoding) and copied to
 `~/Videos/SteamFrame/rec-<date>-<time>.mp4`. The line says when it's saved.
@@ -44,9 +70,12 @@ the Frame, converted to `.mp4` there (without re-encoding) and copied to
 - **If the connection drops or the app quits** while recording, the Frame
   stops `ffmpeg` cleanly when the SSH channel closes: it types `q` into
   `ffmpeg`'s input, as at its keyboard, and kills it if it's still there 10
-  seconds later. Not a signal: SteamOS's `ffmpeg` 7.0 catches SIGTERM and
-  SIGINT and carries on recording. A recording that was never copied is
-  deleted when the next one starts.
+  seconds later. SteamOS’s `ffmpeg` 7.0 can keep recording after SIGTERM or
+  SIGINT. For interrupted copies, look for the timestamped `.mkv` or `.mp4`
+  in the cache above, or `~/.cache/frame-control/headset-video/` for the
+  headset panel. The next start leaves these files in place. After recovery,
+  remove unneeded copies to reclaim space. If the name is already taken,
+  Frame Control adds a suffix to the new recording.
 
 Recording and **Live** can run together; both read the same device.
 
@@ -216,7 +245,8 @@ The API, with the same guards as every other request:
 They aren't available when the server runs on the Frame itself (the iPhone
 app), since they save to a computer.
 
-Tests: `tests/test_clips.py`, `tests/test_clip_copy.py` for server destinations
+Tests include `tests/test_capture_browser.py` for the viewer and dashboard,
+`tests/test_clips.py`, `tests/test_clip_copy.py` for server destinations
 and collision coverage, and `tests/test_autosync.py` for automatic
 copying (with a fake headset). They run the recording's shell under bash with a
 stand-in `ffmpeg`, so Stop, the time limit and the clean-up are tested as they

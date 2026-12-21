@@ -201,10 +201,6 @@
           <button data-view="flat" title="The app panel in use, flat: it stays still however the wearer looks around">Desktop</button>
         </div>
         <select id="panelPick" class="small" hidden aria-label="Which panel to show"></select>
-        <div class="seg" id="eyeSeg" aria-label="Crop">
-          <button data-eye="left" class="on" title="One eye, like pointing a camera into one lens">Left eye</button>
-          <button data-eye="both" title="Both eyes side by side">Both eyes</button>
-        </div>
         <div class="spacer"></div>
         <span class="view-actions">
           <button class="action" id="shotBtn">Capture</button>
@@ -214,6 +210,15 @@
           <button id="copyBtn" disabled title="Copy the image to the clipboard (or right-click it)">Copy</button>
           <button id="saveBtn" disabled>Save</button>
         </span>
+      </div>
+      <div class="toolbar" id="eyeSeg" hidden>
+        <div class="seg" role="group" aria-label="Preview and save">
+          <button data-eye="both" class="on" aria-pressed="true">Original</button>
+          <button data-eye="left" aria-pressed="false">Left eye</button>
+          <button data-eye="right" aria-pressed="false">Right eye</button>
+          <button data-eye="wide" aria-pressed="false">Crop to 16∶9</button>
+        </div>
+        <span class="sub" id="shotSize" role="status"></span>
       </div>
       <div class="viewer" id="viewer">
         <div class="empty" id="viewerEmpty">
@@ -299,22 +304,25 @@
 
   <section id="shots">
     <div class="shelf-head"><h2>Screenshots</h2><span class="count" id="shotCount"></span><span class="spacer"></span>
+      <button class="small" id="testCapture">Test capture</button>
       <button class="small" id="shotsRefresh">Refresh</button>
       <button class="small" id="shotsFolder" title="Open the SteamFrame folder in your Pictures">Show folder</button>
       <button class="action small" id="shotsSaveNew" disabled>Save new to this computer</button>
     </div>
+    <p class="sub">In SteamVR, hold the system button and press the trigger. On a keyboard, Steam defaults to <b>F12</b>. <b>Test capture</b> previews both eyes here without saving or adding a Steam screenshot.</p>
     <div class="shot-grid" id="shotGrid"><div class="sub">Loading…</div></div>
     <div class="sub sync-note" id="shotsSyncNote" hidden></div>
-    <div class="hint">Screenshots you take in the headset with Steam's screenshot shortcut. New ones appear on their own. Click one to open it in the viewer, Copy puts it on the clipboard, and Save copies it to <code>~/Pictures/SteamFrame</code>. Right-click for more.</div>
+    <div class="hint">Open a screenshot to preview a crop. Save on the card keeps the original<span id="shotDestination"> under Steam’s game ID in <code>~/Pictures/SteamFrame</code></span>.</div>
   </section>
   <section id="clips">
     <div class="shelf-head"><h2>Steam clips</h2><span class="count" id="clipCount"></span><span class="spacer"></span>
       <button class="small" id="clipsRefresh">Refresh</button>
       <button class="small" id="videosFolder" title="Open the SteamFrame folder in your Videos">Show folder</button>
     </div>
+    <p class="sub">Set capture shortcuts in <b>Steam → Settings → Game Recording</b>. Export saves the full clip or background recording, even past 60 seconds. The separate <b>Record</b> button stops after 20 minutes.</p>
     <div class="list" id="clipList"><div class="sub">Loading…</div></div>
     <div class="sub sync-note" id="clipsSyncNote" hidden></div>
-    <div class="hint">Clips and background recordings from Steam's game recording in the headset. Export joins one into a single <code>.mp4</code> in <code>~/Videos/SteamFrame</code>, however long it is, without re-encoding it. Recordings you make with <b>Record</b> go there too.</div>
+    <div class="hint">Export joins the original streams into one <code>.mp4</code> in <code>~/Videos/SteamFrame</code> without re-encoding.</div>
   </section>
 
   </div>
@@ -1750,7 +1758,7 @@ function applyHostWording(h) {
   $("desktopBatteryComfort").hidden = !!h.mobile || !window.frameApp?.notify;
   // The iPhone app: the server runs on the Frame, and saving goes to the phone's Photos.
   document.body.classList.toggle("mobile", !!h.mobile);
-  $("shotsFolder").hidden = !!h.mobile;
+  $("shotsFolder").hidden = $("shotDestination").hidden = !!h.mobile;
   $("recBtn").hidden = $("clips").hidden = !!h.mobile;  // recordings are saved to a computer
   $("syncLink").hidden = !!h.mobile;  // and so are automatic copies
   $("quest").hidden = !!h.mobile;

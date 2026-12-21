@@ -12,6 +12,7 @@ back and deletes it.
 import ctypes as C
 import json
 import os
+import re
 import sys
 import time
 
@@ -62,6 +63,8 @@ def capture(vr):
 
     os.makedirs(OUT_DIR, mode=0o700, exist_ok=True)
     for name in os.listdir(OUT_DIR):  # leftovers from interrupted captures
+        if not re.fullmatch(r"shot-[0-9]+-(vr|preview)\.png", name):
+            continue
         p = os.path.join(OUT_DIR, name)
         try:
             # Older than the server's 15 s `timeout`, so no capture still owns it.
@@ -105,4 +108,5 @@ def main():
         vr.VR_ShutdownInternal()
 
 
-main()
+if __name__ == "__main__":
+    main()

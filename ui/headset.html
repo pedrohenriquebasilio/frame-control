@@ -49,7 +49,8 @@ iframe{display:block;width:100%;height:560px;background:#0d1925;border:1px solid
 </div>
 <p id="message" role="status" aria-live="polite"></p>
 <div class="row"><button id="refresh">Refresh status</button><button id="statusScreenOpen" class="secondary">Large status screen</button><button id="gameMode" class="secondary">Return to Game Mode</button>
-  <button id="screenshot" class="secondary">Save screenshot</button><button id="record" class="secondary">Start recording</button></div>
+  <button id="screenshot" class="secondary">Save screenshot</button><button id="record" class="secondary" disabled>Start recording</button></div>
+<p id="recordStatus" role="status"></p>
 <p id="actionStatus" role="status" aria-live="polite"></p>
 <section id="statusScreen" role="dialog" aria-modal="true" aria-labelledby="statusScreenTitle" hidden>
   <div class="row"><button id="statusScreenClose">Close status screen</button><button id="statusScreenRefresh" class="secondary">Refresh</button></div>
@@ -158,6 +159,7 @@ history.replaceState(null,'',location.pathname);
 const byId=id=>document.getElementById(id);
 let latestStatus=null, activeExtension=null, recordBusy=false, statusInFlight=0;
 async function api(path,body){const response=await fetch(path,{method:body?'POST':'GET',
+  keepalive:path==='/api/record'&&!!body,
   headers:{'X-Frame-UI':key,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
   const data=await response.json();if(!response.ok){const error=Error(data.error||'Frame request failed');
     error.status=response.status;throw error;}return data;}
@@ -602,16 +604,35 @@ window.addEventListener('message',async event=>{
 });
 window.addEventListener('pointerup',event=>{if(event.isTrusted)
   api('/api/framey/check',{kind:'input'}).catch(()=>{});},{passive:true});
-async function refreshRecord(){try{const data=await api('/api/record');
-  byId('record').textContent=['recording','starting'].includes(data.state)?'Stop recording':'Start recording';
-  byId('record').disabled=recordBusy||['stopping','saving'].includes(data.state);
-  if(data.state==='recording')byId('actionStatus').textContent=`Recording ${Math.round(data.elapsed||0)} s${data.audio?' with sound':' without sound'}`;
-  else if(data.state==='saved'||data.state==='failed')byId('actionStatus').textContent=data.message||data.error;
-  }catch(error){byId('record').disabled=true;byId('actionStatus').textContent=error.message;}}
-async function toggleRecord(){if(recordBusy)return;recordBusy=true;byId('record').disabled=true;
-  try{const state=await api('/api/record');const action=state.state==='recording'?'stop':'start';
-    const result=await api('/api/record',{action});byId('actionStatus').textContent=result.message||result.state;}
-  catch(error){byId('actionStatus').textContent=error.message;}finally{recordBusy=false;refreshRecord();}}
+let recordState='idle',recordRequest=0;
+function showRecord(data){
+  recordState=data.state;
+  const active=data.state==='recording';
+  byId('record').textContent=active?'Stop recording':'Start recording';
+  byId('record').disabled=['starting','stopping','saving'].includes(data.state);
+  byId('recordStatus').textContent=active
+    ?`Recording ${Math.round(data.elapsed||0)} s${data.audio?' with sound':' without sound'}`
+    :data.state==='starting'?'Waiting for the first video frame…'
+    :data.state==='stopping'?'Stopping the recording…'
+    :data.state==='saving'?'Saving the recording…':data.message||data.error||'';
+}
+async function refreshRecord(){
+  if(recordBusy)return;
+  const request=++recordRequest;
+  try{const data=await api('/api/record');if(request===recordRequest)showRecord(data);}
+  catch(error){if(request===recordRequest){byId('record').disabled=true;byId('recordStatus').textContent=error.message;}}
+}
+async function toggleRecord(){
+  if(recordBusy||byId('record').disabled)return;
+  recordBusy=true;
+  recordRequest++;
+  const action=recordState==='recording'?'stop':'start';
+  showRecord({state:action==='start'?'starting':'stopping'});
+  // Dispatch on the click. SteamVR can suspend this page as soon as the dashboard closes.
+  try{showRecord(await api('/api/record',{action}));}
+  catch(error){byId('recordStatus').textContent=error.message;}
+  finally{recordBusy=false;refreshRecord();}
+}
 async function refreshExtensions(){const list=byId('extensions');try{const data=await api('/api/extensions');
   byId('extensionsFolder').textContent=`Folder: ${data.folder}`;list.replaceChildren();
   for(const ext of data.extensions){const row=document.createElement('div');row.className='block game';
@@ -700,6 +721,7 @@ function wirelessDisplay(){
   update('status');
 }
 refresh();refreshGames();refreshRecord();refreshExtensions();refreshDecky();
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshRecord();});
 wirelessDisplay();
 checkDeckyJob();
 setInterval(()=>{if(!document.hidden){if(!statusInFlight)refresh();refreshRecord();}},15000);
