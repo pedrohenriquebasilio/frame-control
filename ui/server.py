@@ -1121,6 +1121,19 @@ def steam(body):
     return res
 
 
+def tracking(body):
+    if body == {"action": "check"}:
+        action = "check"
+    elif body == {"action": "hands", "consent": True} and body["consent"] is True:
+        action = "hands"
+    else:
+        raise Failure("Choose check or allow one hand test.", 400)
+    version = frame_telemetry.app_version()
+    source = (HERE / "frame_tracking.py").read_text(encoding="utf-8")
+    result = _parse_remote_dict(ssh(f"timeout 22 python3 - {action}", stdin=source, timeout=30))
+    return {**result, "appVersion": version}
+
+
 def vr(body):
     try:
         action = frame_vr.validate(body)
@@ -2935,7 +2948,7 @@ POST = {
     "/api/headset/calls": headset_calls,
     "/api/headset/cast": headset_cast,
     "/api/headset/phone-screen": headset_phone_screen,
-    "/api/vr": vr,
+    "/api/vr": vr, "/api/tracking": tracking,
     "/api/comfort": comfort, "/api/phone": phone, "/api/travel": travel, "/api/media": media, "/api/agent/call": agent_call,
     "/api/agent/approval": agent_approval, "/api/assistant/chat": assistant_chat,
     "/api/input": remote_input, "/api/touch": remote_touch,
@@ -3202,7 +3215,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_bytes((HERE / 'setup-wizard.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/community-card.js":
                 self.send_bytes((HERE / 'community-card.js').read_bytes(), 'text/javascript; charset=utf-8')
-            elif path in ("/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/voice-worker.js", "/phone-ui.js", "/travel-ui.js", "/phone-calls.js"):
+            elif path in ("/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/voice-worker.js", "/phone-ui.js", "/travel-ui.js", "/phone-calls.js", "/tracking-ui.js"):
                 self.send_bytes((HERE / path[1:]).read_bytes(), 'text/javascript; charset=utf-8')
             elif path in VOICE_VENDOR:
                 name, ctype = VOICE_VENDOR[path]
@@ -3493,6 +3506,8 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(body, dict):
                 raise Failure("request body must be a JSON object", 400)
+            if path == '/api/tracking' and LINK and not meant:
+                raise Failure('Select a headset before checking tracking.', 400)
             if path == '/api/power' and body.get('action') == 'start' and LINK and not meant:
                 raise Failure('Observation start needs the intended X-Frame-Device headset', 400)
             # Not headset work: switching headsets mustn't wait for (or refuse) these.

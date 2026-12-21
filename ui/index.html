@@ -507,7 +507,7 @@
 
   <div class="page" data-page="tools">
 <div class="workspace-heading"><div><a href="#tools" id="toolBack" class="workspace-link" hidden>← All tools</a><h1 id="toolTitle">Tools</h1><p id="toolSubtitle">Choose a task for your Frame.</p></div></div>
-<div id="toolDirectory"><section class="tool-group"><h2>Content & files</h2><div class="quick-routes"><a href="#transfer"><span>Send to Frame</span><small>Add files, APKs or your own games</small></a><a href="#media"><span>Media player</span><small>Play your own videos and media</small></a><a href="#linuxApps"><span>Linux apps</span><small>Install and manage desktop apps</small></a></div></section><section class="tool-group"><h2>Play & control</h2><div class="quick-routes"><a href="#capture"><span>Capture & Live</span><small>See and control the headset view</small></a><a href="#pad" title="Type on the headset (T)"><span>Type on the headset</span><small>Keyboard, trackpad and clipboard</small></a><a href="#panels"><span>Panel switcher</span><small>Bring an open panel into view</small></a><a href="#vrTools"><span>VR tools</span><small>Performance HUD and VR utilities</small></a><a href="#travel"><span>Travel mode</span><small>Steadier tracking on planes and trains</small></a><a href="#comfort"><span>Family & comfort</span><small>Session reminders and breaks</small></a><a href="#phone"><span>Phone notifications</span><small>Android notifications and calls in the headset</small></a><a href="#macview" id="macToolLink" hidden><span>Mac in the headset</span><small>Share Mac windows and displays</small></a><a href="#steamPipewire" id="steamPipewireLink" hidden><span>Steam desktop sharing</span><small>Linux: launch Steam or re-pick a screen</small></a><a href="#macview" id="pcToolLink" hidden><span>PC in the headset</span><small>Experimental: share this PC's screen</small></a></div></section><section class="tool-group" id="wirelessToolGroup" hidden><h2>This PC</h2><div class="quick-routes"><a href="#wireless"><span>Wireless Adapter doctor</span><small>Read-only Windows adapter and interference checks</small></a></div></section><section class="tool-group"><h2>Your Frame</h2><div class="quick-routes"><a href="#powerReport"><span>Power &amp; heat report</span><small>Read-only observation and offline downloads</small></a><a href="#storage"><span>Game storage</span><small>Free space and Steam install sizes</small></a><a href="#backup" id="backupToolLink"><span>Backup &amp; recovery</span><small>Save games and settings, restore after a reset</small></a></div><a class="workspace-link" href="#settings">Connection, display &amp; preferences →</a></section><section class="tool-group"><h2>Modding & extensions</h2><div class="quick-routes"><a href="#extensions"><span>Extensions</span><small>Add local tools to Frame Control</small></a><a href="#decky"><span>Decky Loader</span><small>Experimental Steam plugin loader</small></a><a href="#headsetPanel"><span>Frame Control in VR</span><small>Open tools inside the headset</small></a></div></section><section class="tool-group"><h2>Assistant</h2><a class="workspace-link" href="/assistant">Open assistant &amp; AI agents →</a><p class="sub">Use your own model endpoint or review a proposed MCP action.</p></section></div>
+<div id="toolDirectory"><section class="tool-group"><h2>Content & files</h2><div class="quick-routes"><a href="#transfer"><span>Send to Frame</span><small>Add files, APKs or your own games</small></a><a href="#media"><span>Media player</span><small>Play your own videos and media</small></a><a href="#linuxApps"><span>Linux apps</span><small>Install and manage desktop apps</small></a></div></section><section class="tool-group"><h2>Play & control</h2><div class="quick-routes"><a href="#capture"><span>Capture & Live</span><small>See and control the headset view</small></a><a href="#pad" title="Type on the headset (T)"><span>Type on the headset</span><small>Keyboard, trackpad and clipboard</small></a><a href="#panels"><span>Panel switcher</span><small>Bring an open panel into view</small></a><a href="#vrTools"><span>VR tools</span><small>Tracking diagnostics, HUD and VR utilities</small></a><a href="#travel"><span>Travel mode</span><small>Steadier tracking on planes and trains</small></a><a href="#comfort"><span>Family & comfort</span><small>Session reminders and breaks</small></a><a href="#phone"><span>Phone notifications</span><small>Android notifications and calls in the headset</small></a><a href="#macview" id="macToolLink" hidden><span>Mac in the headset</span><small>Share Mac windows and displays</small></a><a href="#steamPipewire" id="steamPipewireLink" hidden><span>Steam desktop sharing</span><small>Linux: launch Steam or re-pick a screen</small></a><a href="#macview" id="pcToolLink" hidden><span>PC in the headset</span><small>Experimental: share this PC's screen</small></a></div></section><section class="tool-group" id="wirelessToolGroup" hidden><h2>This PC</h2><div class="quick-routes"><a href="#wireless"><span>Wireless Adapter doctor</span><small>Read-only Windows adapter and interference checks</small></a></div></section><section class="tool-group"><h2>Your Frame</h2><div class="quick-routes"><a href="#powerReport"><span>Power &amp; heat report</span><small>Read-only observation and offline downloads</small></a><a href="#storage"><span>Game storage</span><small>Free space and Steam install sizes</small></a><a href="#backup" id="backupToolLink"><span>Backup &amp; recovery</span><small>Save games and settings, restore after a reset</small></a></div><a class="workspace-link" href="#settings">Connection, display &amp; preferences →</a></section><section class="tool-group"><h2>Modding & extensions</h2><div class="quick-routes"><a href="#extensions"><span>Extensions</span><small>Add local tools to Frame Control</small></a><a href="#decky"><span>Decky Loader</span><small>Experimental Steam plugin loader</small></a><a href="#headsetPanel"><span>Frame Control in VR</span><small>Open tools inside the headset</small></a></div></section><section class="tool-group"><h2>Assistant</h2><a class="workspace-link" href="/assistant">Open assistant &amp; AI agents →</a><p class="sub">Use your own model endpoint or review a proposed MCP action.</p></section></div>
   <div class="grid-3" id="toolWorkspace">
   <section class="panel" id="extensions">
     <div class="shelf-head"><h2>Extensions</h2><span class="spacer"></span><button class="small" id="extensionsRefresh">Refresh</button></div>
@@ -611,6 +611,19 @@
       <button class="small" id="hudStop">Close HUD</button>
     </div>
     <div class="hint">The HUD is ours and uses the Frame’s built-in tools. Place its panel with SteamVR’s Float in World or controller docking controls. It updates every two seconds until closed.</div>
+    <h3>Tracking diagnostics</h3>
+    <p class="sub">Keep your controllers and trackers still for two seconds. Check visibility, room calibration and eye and hand support on this Frame. No settings change.</p>
+    <div class="row">
+      <button class="small" id="trackingCheck">Check tracking</button>
+      <button class="small" id="trackingReset" hidden>Clear results</button>
+      <span class="sub" role="status" id="trackingStatus"></span>
+    </div>
+    <div id="trackingReport"></div>
+    <div id="handTest" hidden>
+      <p class="hint">For a recovery test, put controllers down, show your hands, move them out of view and bring them back. Run again holding still to check jitter. This uses wrist tracking on the Frame for 12 seconds. Only totals and timings return here. No camera images, gaze or joint recordings.</p>
+      <button class="small" id="handStart">Allow one 12-second hand test</button>
+      <div id="handReport" aria-live="polite"></div>
+    </div>
     <h3>Playspace and seated comfort</h3>
     <p class="sub" id="comfortNote">Tracking-origin controls are not available yet: reversible changes still need an idle-headset test. Use SteamVR’s recenter and room setup for now. A seated origin only affects apps that use seated tracking; it cannot force a game into seated mode.</p>
     <div class="hint">For motion comfort, choose snap-turn, teleport movement and a movement vignette in each game’s settings. SteamVR has no verified universal snap-turn or locomotion-vignette switch.</div>
@@ -4249,8 +4262,8 @@ const sharedState = {
   get state() { return state; }, set state(v) { state = v; },
   get stateReceivedAt() { return stateReceivedAt; }, set stateReceivedAt(v) { stateReceivedAt = v; },
   get stateRead() { return stateRead; }, set stateRead(v) { stateRead = v; },
-  get online() { return online; }, set online(v) { online = v; },
-  get devGen() { return devGen; }, set devGen(v) { devGen = v; },
+  get online() { return online; }, set online(v) { online = v; if (v === false) window.trackingCheckUI?.reset(); },
+  get devGen() { return devGen; }, set devGen(v) { devGen = v; window.trackingCheckUI?.reset(); },
   get statusReady() { return statusReady; }, set statusReady(v) { statusReady = v; },
   get telemetryReady() { return telemetryReady; }, set telemetryReady(v) { telemetryReady = v; },
   get volTimer() { return volTimer; }, set volTimer(v) { volTimer = v; },
@@ -4397,6 +4410,8 @@ window.frameCustomArtwork = FrameCustomArtwork.mount({
   toast,
 });
 </script>
+<script src="/tracking-ui.js"></script>
+<script>window.trackingCheckUI = window.FrameTrackingUI?.attach({$, api, esc});</script>
 <script src="/travel-ui.js"></script>
 <script>window.FrameTravelUI?.attach({$, api, act});</script>
 <script src="/control-center.js"></script>
