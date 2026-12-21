@@ -85,6 +85,42 @@ then select the resulting layout. Non-quarter-turn or invalid rotation metadata
 also needs an exported copy. These changes have local decoder and player tests;
 their appearance in a real Frame remains unverified.
 
+## Compare movie playback
+
+In **Tools → Media player**, play a movie and press **Refresh** during playback
+or after it ends. **Keep for comparison** holds that reading in the current
+tab. Play the other copy with the same layout and theatre setting, then
+refresh at a similar frame count. **Clear comparison**, switching headsets
+or reloading the page discards the kept reading.
+
+**Send media** always copies the file. Even if you selected it from a shared
+drive on your computer, playback normally reads local storage on the Frame.
+For a network test, the other copy must already be on a mounted filesystem
+inside the Frame's library, for example a read-only share mounted at
+`~/Videos/FrameControl/<32 lowercase hex digits>/` containing the movie.
+The player accepts the same library files as before. It doesn't mount shares,
+accept credentials, follow library symlinks or open a URL supplied by the UI.
+The file picker distinguishes local storage from recognized network mounts
+such as SMB, NFS and SSHFS. Unrecognized filesystems show **Unknown**.
+
+The player checks size and a hash of the first 64 KiB to catch mismatched
+copies without scanning a whole movie. This is a sample check. Use known
+identical copies for a controlled comparison. Each play starts fresh counters.
+The last snapshot is available through the existing media status and list
+actions, including after Stop. A dash means the measurement is unavailable.
+
+| Reading | What the player measured |
+|---|---|
+| Video rate and selected decoder | The selected track's reported average fps and bitrate when available, plus the decoder requested from FFmpeg. A decoder can fail before producing a frame. |
+| Frame attempts and SteamVR refused | Screen frames submitted and how many returned RequestFailed (23), including standby. Acceptance doesn't establish display or worn frame rate. |
+| FFmpeg drops / repeats | FFmpeg's latest progress counters for conversion to the 30 fps target. A source with a different frame rate may require these even during smooth playback. |
+| First frame wait and long waits | Time blocked reading the first complete RGBA frame, then the count of long reads and longest subsequent read. This includes input, decoding, conversion and FFmpeg pacing. It can't isolate network buffering. |
+| Long gaps and longest submission | Count and maximum interval between the starts of screen submissions, and peak time inside a submission. A late frame can still be accepted. |
+
+Long means at least two target frame intervals (about 67 ms). The player
+updates the snapshot after the first frame, every 30 frames and at exit.
+A blocked read can only be timed once it returns.
+
 ## What was verified
 
 **Verified remotely, 2026-09-28:** SteamOS 0.4.1, BUILD_ID

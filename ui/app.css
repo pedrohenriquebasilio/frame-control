@@ -177,6 +177,12 @@
 
   /* ---- drop anywhere ---- */
   #media select { min-width: 0; max-width: 100%; flex: 1; }
+  #mediaDiagnostics { border-block: 1px solid #ffffff1c; padding: 12px 0; overflow-wrap: anywhere; }
+  #mediaMetrics { width: 100%; font-size: 12.5px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  #mediaMetrics th, #mediaMetrics td { text-align: right; padding: 3px; }
+  #mediaMetrics th:first-child { text-align: left; }
+  #mediaMetrics tbody th { font-weight: normal; color: var(--muted); }
+  #mediaMetrics tbody tr:nth-child(odd) { background: #ffffff08; }
   .dropzone { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; pointer-events: none;
               background: rgba(14,20,27,.82); backdrop-filter: blur(3px); }
   .dropzone > div { padding: 42px 60px; border: 2px dashed var(--blue); border-radius: 8px; text-align: center;

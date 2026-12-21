@@ -30,12 +30,14 @@ function page() {
   const act = html.slice(html.indexOf('async function act('), html.indexOf('\nfunction setOnline('));
   const media = html.slice(html.indexOf('function copyToDownloads('), html.indexOf('let apkLookup ='));
   vm.createContext(context);
-  vm.runInContext(api + '\n' + act + '\n' + media, context);
+  const escape = html.match(/^function esc\(s\).*$/m)[0];
+  const device = html.slice(html.indexOf('get devGen()'), html.indexOf('get statusReady()'));
+  vm.runInContext(escape + '\n' + api + '\n' + act + '\n' + media + '\nconst shared={' + device + '};', context);
   return {
     get, requests, notifications, logs,
     refresh:selectId => context.refreshMedia(selectId),
     answer:(index, data, ok=true) => requests[index].resolve({ok, status:ok ? 200 : 500, json:async()=>data}),
-    switchHeadset() { context.window.connDevice = 'frame-b'; vm.runInContext('devGen++', context); },
+    switchHeadset() { context.window.connDevice = 'frame-b'; vm.runInContext('shared.devGen++', context); },
     flush:() => new Promise(resolve => setImmediate(resolve)),
   };
 }
@@ -47,6 +49,43 @@ const assertDisplay = (p, name, state='playing') => {
 };
 
 const cases = {
+  async compare_movies() {
+    const p=page(), table=p.get('mediaMetrics'), pin=p.get('mediaPin');
+    const read=async (storage, sample='same') => {
+      const data=snapshot('movie','ended');
+      data.files[0].storage=storage;
+      Object.assign(data.player, {layout:'sbs', frames:64, dropped:3, diagnostics:{
+        storage, sample, runId:p.requests.length, width:1920, height:1080, targetFps:30, decoder:'<decoder>',
+        firstFrameMs:151, maxReadMs:95, longReads:1, maxGapMs:99, longGaps:2,
+        maxSubmitMs:4, conversion:storage==='network' ? {drops:2,duplicates:0} : null,
+      }});
+      const done=p.refresh(); p.answer(p.requests.length-1,data); await done;
+    };
+    await read('local');
+    assert.match(table.innerHTML,/&lt;decoder&gt;/);
+    assert.match(table.innerHTML,/SteamVR refused.*<td>3<\/td>/);
+    assert.match(table.innerHTML,/1 \/ 95 ms/);
+    assert.match(table.innerHTML,/2 \/ 99 ms/);
+    pin.onclick();
+    assert.doesNotMatch(table.innerHTML,/<th>Kept/);
+    await read('network','different');
+    assert.match(p.get('mediaCompare').textContent,/Different/);
+    assert.doesNotMatch(table.innerHTML,/<th>Kept/);
+    await read('network');
+    assert.match(p.get('mediaFile').children[0].text,/Network mount/);
+    assert.match(table.innerHTML,/<td>Local<\/td><td>Network mount/);
+    assert.match(table.innerHTML,/<td>—<\/td><td>2 \/ 0/);
+    pin.onclick();
+    assert.doesNotMatch(table.innerHTML,/<th>Kept/);
+    pin.onclick();
+    p.switchHeadset();
+    assert.equal(p.get('mediaDiagnostics').hidden,true);
+    assert.equal(table.innerHTML,'');
+    await read('local');
+    assert.doesNotMatch(table.innerHTML,/<th>Kept/);
+    const old=p.refresh(); p.answer(p.requests.length-1,snapshot('still')); await old;
+    assert.equal(p.get('mediaDiagnostics').hidden,true);
+  },
   async newer_success() {
     const p=page(), old=p.refresh('old'), current=p.refresh('current');
     p.answer(1, snapshot('current')); await current;

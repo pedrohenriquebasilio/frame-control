@@ -2607,7 +2607,7 @@ def media(body):
     with _MEDIA_LOCK:
         # Ship only our small stdlib modules, atomically, to the user account.
         sources = {name: (HERE / name).read_text(encoding="utf-8") for name in (
-            "frame_media.py", "frame_media_player.py", "frame_media_remote.py", "frame_splat.py")}
+            "frame_media.py", "frame_media_stats.py", "frame_media_player.py", "frame_media_remote.py", "frame_splat.py")}
         installer = """import json, os, pathlib, sys, tempfile
 root = pathlib.Path.home()/'.local/share/frame-control/media'
 root.mkdir(parents=True, exist_ok=True)

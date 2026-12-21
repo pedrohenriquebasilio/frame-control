@@ -6,7 +6,9 @@ import json
 import os
 import signal
 from pathlib import Path
+import shlex
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -17,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'ui'))
 import frame_media as media
 import frame_media_player as player
 import frame_media_remote as remote
+import frame_media_stats as stats
 import frame_splat as splat
 import server
 
@@ -215,7 +218,8 @@ class Media(unittest.TestCase):
                                      'side_data_list': [{'side_data_type': 'Display Matrix', 'rotation': rotation}]})
 
     def play_with(self, name, busy=0, on_pixels=None, sleeps=None, info=None,
-                  fail=None, layout='auto', on_create=None, on_call=None, frame=None, on_frame=None):
+                  fail=None, layout='auto', on_create=None, on_call=None, frame=None, on_frame=None,
+                  reader=None, rc=0):
         """Run the player against a fake OpenVR; returns (status, pixels calls).
 
         Handle 0 is the theatre surround and 1 the screen. `fail(handle, n)` makes
@@ -258,8 +262,8 @@ class Media(unittest.TestCase):
 
         frame = bytes(4*2*4) if frame is None else frame
         proc = unittest.mock.MagicMock()
-        proc.stdout = io.BytesIO(frame*4)
-        proc.wait.return_value = 0
+        proc.stdout = reader or io.BytesIO(frame*4)
+        proc.wait.return_value = rc
         proc.poll.return_value = 0
         old = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)
         with tempfile.TemporaryDirectory() as d, \
@@ -279,6 +283,116 @@ class Media(unittest.TestCase):
                 signal.signal(signal.SIGTERM, old[0])
                 signal.signal(signal.SIGINT, old[1])
             return json.loads(status.read_text()), calls
+
+    def test_video_measures_waits_submission_gaps_and_refusals_separately(self):
+        clock = [10.]
+        waits = iter([.5, .01, .09, .01, 1.])  # EOF is not a frame
+
+        class TimedPipe(io.BytesIO):
+            def read(self, size):
+                clock[0] += next(waits)
+                return super().read(size)
+
+        def submit(n):
+            if n == 2:  # first movie frame after surround
+                clock[0] += .08
+
+        with patch.object(player.time, 'monotonic', side_effect=lambda: clock[0]):
+            result, _ = self.play_with('clip_OU.mp4', reader=TimedPipe(bytes(32*4)),
+                                       on_pixels=submit, fail=lambda h, n: n == 4)
+        self.assertEqual((result['frames'], result['dropped']), (4, 1))
+        d = result['diagnostics']
+        self.assertEqual((d['decoder'], d['targetFps']), ('h264_v4l2m2m', 30))
+        self.assertEqual((d['firstFrameMs'], d['maxReadMs'], d['longReads']), (500, 90, 1))
+        self.assertEqual((d['maxSubmitMs'], d['maxGapMs'], d['longGaps']), (80, 90, 2))
+        self.assertIsNone(self.writes[0]['diagnostics']['maxReadMs'])
+        self.assertIsNone(d['conversion'])
+
+    def test_failed_decoder_retains_last_measurements_and_new_play_resets(self):
+        with self.assertRaisesRegex(RuntimeError, 'ffmpeg exited 1'):
+            self.play_with('clip_SBS.mp4', busy=2, rc=1)
+        failed = self.writes[-1]
+        self.assertEqual((failed['state'], failed['dropped']), ('error', 1))
+        self.assertEqual(failed['diagnostics']['decoder'], 'h264_v4l2m2m')
+        result, _ = self.play_with('clip_SBS.mp4', info={
+            'codec_name': 'hevc', 'width': 4, 'height': 2, 'avg_frame_rate': '24000/1001', 'bit_rate': '10800000'})
+        self.assertEqual((result['diagnostics']['decoder'], result['dropped']), ('hevc_v4l2m2m', 0))
+        self.assertEqual((result['diagnostics']['sourceFps'], result['diagnostics']['mbps']), (23.98, 10.8))
+        still, _ = self.play_with('image_SBS.png', sleeps=lambda _: stop_now())
+        self.assertNotIn('diagnostics', still)
+
+    def test_stop_preserves_stats_and_unexpected_exit_keeps_last_snapshot(self):
+        result, _ = self.play_with('clip_SBS.mp4', sleeps=lambda _: stop_now())
+        self.assertEqual(result['state'], 'stopped')
+        self.assertIsNotNone(result['diagnostics']['firstFrameMs'])
+        with tempfile.TemporaryDirectory() as d, patch.object(remote, 'STATUS', Path(d)/'status.json'), \
+                patch.object(remote, 'active', return_value=False):
+            remote.write_status(**dict(result, state='playing'))
+            self.assertEqual(remote.status()['diagnostics'], result['diagnostics'])
+            self.assertEqual(remote.status()['state'], 'stopped')
+
+    def test_stop_during_optional_sample_read_is_not_swallowed(self):
+        with patch.object(stats.hashlib, 'sha256', side_effect=lambda data: stop_now()):
+            result, calls = self.play_with('clip_SBS.mp4')
+        self.assertEqual((result['state'], calls), ('stopped', []))
+
+    def test_installed_runtime_lists_movie_and_last_reading_in_isolation(self):
+        reading, _ = self.play_with('movie_SBS.mp4', busy=2)
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            movie = home/'Videos'/'FrameControl'/('a'*32)/reading['file']
+            movie.parent.mkdir(parents=True)
+            movie.write_bytes(b'x')
+            runtime = home/'.local'/'share'/'frame-control'/'media'
+            runtime.mkdir(parents=True)
+            (runtime/'status.json').write_text(json.dumps(reading))
+
+            def isolated(command, stdin, timeout=10):
+                # Run the shipped installer and remote CLI in an empty home.
+                # An empty PATH also keeps the real user systemd out of this test.
+                args = [arg.replace('~/', d + '/') if arg.startswith('~/') else arg
+                        for arg in shlex.split(command)[1:]]
+                env = dict(os.environ, HOME=d, USERPROFILE=d, PATH='', PYTHONPATH='')
+                return subprocess.run([sys.executable, *args], input=stdin, capture_output=True,
+                                      text=True, env=env, cwd=d, timeout=timeout, check=True).stdout
+
+            with patch.object(server, 'ssh', side_effect=isolated):
+                result = server.media({'action': 'list'})
+            self.assertEqual(result['player']['diagnostics'], reading['diagnostics'])
+            self.assertEqual(result['player']['dropped'], 1)
+            self.assertEqual(result['files'][0]['storage'], stats.storage(movie, stats.mounts()))
+
+    @unittest.skipUnless(hasattr(os, 'pread'), 'Frame progress file needs pread')
+    def test_conversion_counts_leave_writer_alone_and_ignore_partial_update(self):
+        with tempfile.TemporaryFile() as stream:
+            stream.write(b'x'*5000 + b'\ndup_frames=6\ndrop_frames=3\nprogress=continue\n'
+                         b'dup_frames=7\ndrop_frames=4')
+            stream.flush()
+            offset = stream.tell()
+            self.assertEqual(stats.conversion_counts(stream), {'duplicates': 6, 'drops': 3})
+            self.assertEqual(os.lseek(stream.fileno(), 0, os.SEEK_CUR), offset)
+            stream.write(b'0\nprogress=end\n')
+            stream.flush()
+            self.assertEqual(stats.conversion_counts(stream), {'duplicates': 7, 'drops': 40})
+
+    def test_mount_classes_use_nearest_parent_and_samples_match_across_paths(self):
+        with patch.object(Path, 'read_text', return_value=(
+                '1 0 0:1 / / rw - ext4 disk rw\n'
+                '2 1 0:2 / /Movies\\040here rw - cifs //server/private rw\n'
+                '3 2 0:3 / /Movies\\040here/other rw - fuse.custom volume rw\n')):
+            table = stats.mounts()
+        self.assertEqual(stats.storage(Path('/Movies here/movie.mp4'), table), 'network')
+        self.assertEqual(stats.storage(Path('/Movies here/other/a'), table), 'unknown')
+        self.assertEqual(stats.storage(Path('/Movies here2/movie.mp4'), table), 'local')
+        self.assertNotIn('private', str(table))
+        with tempfile.TemporaryDirectory() as d:
+            a, b = Path(d)/'a', Path(d)/'b'
+            a.write_bytes(b'abc')
+            self.assertIsNone(stats.sample(b))
+            b.write_bytes(a.read_bytes())
+            self.assertEqual(stats.sample(a), stats.sample(b))
+            b.write_bytes(b'def')
+            self.assertNotEqual(stats.sample(a), stats.sample(b))
 
     def test_video_survives_standby_and_stop_after_end_stays_ended(self):
         # Verified 2026-09-29: an unworn Frame enters standby within seconds and

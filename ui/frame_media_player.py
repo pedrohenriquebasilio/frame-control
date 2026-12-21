@@ -12,9 +12,11 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import tempfile
 import time
 
 import frame_media
+from frame_media_stats import FPS, MovieStats, conversion_counts
 import frame_splat
 
 LIB = '/opt/steamvr/bin/linuxarm64/libopenvr_api.so'
@@ -152,7 +154,7 @@ def decoder_command(path, info, width, height, audio, photo=False):
     if photo:
         cmd += ['-frames:v', '1']
     else:
-        cmd += ['-r', '30']
+        cmd += ['-r', str(FPS)]
     cmd += ['-f', 'rawvideo', 'pipe:1']
     if audio is not None and not photo:
         audio_index = _stream_index(audio, 'audio stream')
@@ -189,6 +191,15 @@ def write_status(path, **values):
 
 
 def play(args):
+    details = {}
+    try:
+        _play(args, details)
+    except Exception as e:
+        write_status(Path(args.status), state='error', error=str(e), **details)
+        raise
+
+
+def _play(args, details):
     path = Path(args.file).resolve(strict=True)
     status = Path(args.status)
     splat = path.suffix.lower() == '.splat'
@@ -205,6 +216,13 @@ def play(args):
         command = decoder_command(path, info, width, height, audio, photo)
     vr, proc, frames, started = None, None, 0, time.monotonic()
     dropped, busy_since, pending = 0, None, []
+    stats, progress = None, None
+
+    def snapshot():
+        details.update(file=path.name, frames=frames, dropped=dropped,
+                       seconds=time.monotonic()-started, **plan)
+        if stats:
+            details['diagnostics'] = dict(stats.values, conversion=conversion_counts(progress))
 
     def show(handle, data, w, h, video=False):
         """Submit a frame. During standby return False; a video frame is dropped."""
@@ -249,11 +267,28 @@ def play(args):
 
     # systemd sends SIGTERM to the whole unit, including ffmpeg. Python unwinds
     # ownership; no unrelated Steam/SteamVR process or setting is touched.
+    class StopRequested(Exception):
+        """Must pass through optional diagnostics' OSError handlers."""
+
     def stop(signum, frame):
-        raise InterruptedError('Stopped')
+        raise StopRequested('Stopped')
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     try:
+        options = {}
+        if not photo:
+            decoder = command[command.index('-c:%s' % info['index']) + 1]
+            stats = MovieStats(path, info, decoder)
+            # Keep progress separate from both raw pixels and the error log.
+            # An anonymous file can't backpressure a blocked decoder pipe.
+            if hasattr(os, 'pread'):
+                try:
+                    progress = tempfile.TemporaryFile()
+                except OSError:
+                    pass
+                else:
+                    options['pass_fds'] = (progress.fileno(),)
+                    command[1:1] = ['-progress', 'pipe:%s' % progress.fileno()]
         vr = Overlay()
         if args.theatre:
             try:
@@ -269,25 +304,30 @@ def play(args):
         if splat:
             write_status(status, state='playing', file=path.name, frames=1, **plan)
             hold(screen, data, width, height)
-        proc = subprocess.Popen(command, stdout=subprocess.PIPE)
+        proc = subprocess.Popen(command, stdout=subprocess.PIPE, **options)
         video_start = time.monotonic()
         while True:
+            before = time.monotonic()
             data = proc.stdout.read(width * height * 4)
             if not data:
                 break
+            if stats and len(data) == width * height * 4:
+                stats.read(time.monotonic() - before)
             data, outw, outh = frame_media.stereo_pixels(data, width, height, plan['layout'])
             if not photo:
-                time.sleep(max(0, video_start + frames/30 - time.monotonic()))
+                time.sleep(max(0, video_start + frames/FPS - time.monotonic()))
+            frames += 1
             if photo:
                 still = data, outw, outh
             else:
+                attempt = time.monotonic()
                 show(screen, data, outw, outh, video=True)
-            frames += 1
-            if frames == 1 or frames % 30 == 0:
-                write_status(status, state='playing', file=path.name, frames=frames,
-                             dropped=dropped, seconds=time.monotonic()-started, **plan)
+                stats.submitted(attempt, time.monotonic())
+            if frames == 1 or frames % FPS == 0:
+                snapshot()
+                write_status(status, state='playing', **details)
         if not photo:
-            time.sleep(max(0, video_start + frames/30 - time.monotonic()))
+            time.sleep(max(0, video_start + frames/FPS - time.monotonic()))
         rc = proc.wait(timeout=10)
         if rc:
             raise RuntimeError('ffmpeg exited %s; see media log' % rc)
@@ -298,11 +338,15 @@ def play(args):
         # From here on a Stop can't change the outcome; don't let it turn
         # 'ended' into an error while we write status and clean up.
         ignore_signals()
-        write_status(status, state='ended', frames=frames, dropped=dropped,
-                     seconds=time.monotonic()-started)
-    except InterruptedError:
+        snapshot()
+        write_status(status, state='ended', **details)
+    except StopRequested:
         ignore_signals()
-        write_status(status, state='stopped', frames=frames, dropped=dropped)
+        snapshot()
+        write_status(status, state='stopped', **details)
+    except Exception:
+        snapshot()
+        raise
     finally:
         ignore_signals()
         if proc:
@@ -318,6 +362,8 @@ def play(args):
                         pass
             if proc.stdout:
                 proc.stdout.close()
+        if progress:
+            progress.close()
         if vr:
             vr.close()
 
@@ -329,11 +375,7 @@ def main():
     ap.add_argument('--theatre', action='store_true')
     ap.add_argument('--status', required=True)
     args = ap.parse_args()
-    try:
-        play(args)
-    except Exception as e:
-        write_status(Path(args.status), state='error', error=str(e))
-        raise
+    play(args)
 
 
 if __name__ == '__main__':

@@ -833,6 +833,14 @@
       <div class="row" style="margin-top:12px"><button class="action small" id="mediaPlay">Play</button>
         <button class="small" id="mediaStop">Stop</button></div>
       <p class="sub" id="mediaState" role="status" aria-live="polite">Choose a file to begin.</p>
+      <div id="mediaDiagnostics" hidden>
+        <div class="row"><b class="grow">Playback details</b>
+          <button class="small" id="mediaPin">Keep for comparison</button></div>
+        <p class="sub" id="mediaCompare"></p>
+        <table id="mediaMetrics" aria-label="Movie playback measurements"></table>
+        <p class="hint">Refresh for a new reading. Long waits and gaps span at least two frames.
+          Waiting for FFmpeg includes decoding and its own pacing. SteamVR can refuse frames in standby.</p>
+      </div>
       <div class="hint">H.264/H.265 video; SBS/OU PNG or JPEG photos. Screens follow your head.
         Small .splat files show a stationary stereo preview (up to 20,000 Gaussians).
         Native HEIC/MPO photos, large splat scenes, seeking and subtitles aren't supported yet.
@@ -2301,6 +2309,51 @@ function sendMedia(file, path, dev = window.connDevice) {
   });
 }
 let mediaRefreshSeq = 0;
+let mediaReading, mediaBaseline;
+function mediaStorage(kind) {
+  return kind === "network" ? "Network mount" : kind === "local" ? "Local" : "Unknown";
+}
+function renderMediaStats(player) {
+  mediaReading = player?.diagnostics ? player : null;
+  const p = mediaReading, saved = mediaBaseline;
+  $("mediaDiagnostics").hidden = !p && !saved;
+  if (!p && !saved) {
+    $("mediaMetrics").innerHTML = $("mediaCompare").textContent = "";
+    return;
+  }
+  $("mediaPin").textContent = saved ? "Clear comparison" : "Keep for comparison";
+  $("mediaPin").disabled = !saved && !p?.diagnostics.sample;
+  const otherRun = saved && p && saved.diagnostics.runId !== p.diagnostics.runId;
+  const match = otherRun && saved.diagnostics.sample === p.diagnostics.sample && saved.layout === p.layout;
+  $("mediaCompare").textContent = !saved && !p.diagnostics.sample ? "File sample unavailable for comparison." :
+    !saved ? "Keep a reading, then play the same movie from another location." :
+    !otherRun ? `Kept ${saved.file} in this tab. Play the other copy to compare.` :
+    !match ? `Different file sample or layout. Kept ${saved.file} for comparison.` :
+    "Size, first 64 KiB and layout match. Compare readings at similar frame counts.";
+  const ms = value => value == null ? "—" : value + " ms";
+  const rows = [
+    ["Storage", d => mediaStorage(d.storage)],
+    ["Source", (d, r) => `${d.width}×${d.height} · ${r.layout}`],
+    ["Video rate", d => [d.sourceFps && d.sourceFps + " fps", d.mbps && d.mbps + " Mb/s"].filter(Boolean).join(" · ") || "—"],
+    ["Selected decoder", d => d.decoder],
+    ["Frame attempts", (_, r) => r.frames],
+    ["SteamVR refused", (_, r) => r.dropped],
+    ["FFmpeg drops / repeats", d => d.conversion ? `${d.conversion.drops} / ${d.conversion.duplicates}` : "—"],
+    ["First frame wait", d => ms(d.firstFrameMs)],
+    ["Long waits / worst", d => `${d.longReads} / ${ms(d.maxReadMs)}`],
+    ["Long gaps / worst", d => `${d.longGaps} / ${ms(d.maxGapMs)}`],
+    ["Longest submission", d => ms(d.maxSubmitMs)],
+  ];
+  const runs = match ? [saved, p] : [p || saved];
+  $("mediaMetrics").innerHTML =
+    `<thead><tr><th>Target ${esc(runs[0].diagnostics.targetFps)} fps</th>${match || !p ? "<th>Kept</th>" : ""}${p ? "<th>Latest</th>" : ""}</tr></thead>` +
+    "<tbody>" + rows.map(([label, read]) => `<tr><th scope="row">${label}</th>` +
+      runs.map(r => `<td>${esc(read(r.diagnostics, r))}</td>`).join("") + "</tr>").join("") + "</tbody>";
+}
+$("mediaPin").onclick = () => {
+  mediaBaseline = mediaBaseline ? null : mediaReading;
+  renderMediaStats(mediaReading);
+};
 async function refreshMedia(selectId) {
   const seq = ++mediaRefreshSeq, gen = devGen;
   let data;
@@ -2313,10 +2366,14 @@ async function refreshMedia(selectId) {
   const selected = selectId || $("mediaFile").value;
   $("mediaFile").replaceChildren();
   if (!data.files.length) $("mediaFile").add(new Option("Send media to begin", ""));
-  for (const file of data.files) $("mediaFile").add(new Option(file.name, file.id));
+  for (const file of data.files) {
+    const suffix = file.storage ? " · " + mediaStorage(file.storage) : "";
+    $("mediaFile").add(new Option(file.name + suffix, file.id));
+  }
   if (data.files.some(f => f.id === selected)) $("mediaFile").value = selected;
   const p = data.player;
   $("mediaState").textContent = p.error || `${p.state}${p.file ? ": " + p.file : ""}`;
+  renderMediaStats(p);
   return data;
 }
 $("mediaChoose").onclick = () => $("mediaInput").click();
@@ -2347,6 +2404,8 @@ $("mediaPlay").onclick = () => act("Play media", async () => {
   if (!id) throw new Error("Send or select a media file first");
   const result = await api("/api/media", { action: "play", id,
     layout: $("mediaLayout").value, theatre: $("mediaTheatre").checked });
+  ++mediaRefreshSeq;
+  renderMediaStats(null);
   $("mediaState").textContent = "Starting…";
   setTimeout(() => refreshMedia().catch(e => { $("mediaState").textContent = e.message; }), 1500);
   return result;
@@ -4250,7 +4309,11 @@ const sharedState = {
   get stateReceivedAt() { return stateReceivedAt; }, set stateReceivedAt(v) { stateReceivedAt = v; },
   get stateRead() { return stateRead; }, set stateRead(v) { stateRead = v; },
   get online() { return online; }, set online(v) { online = v; },
-  get devGen() { return devGen; }, set devGen(v) { devGen = v; },
+  get devGen() { return devGen; }, set devGen(v) {
+    devGen = v;
+    mediaBaseline = null;
+    renderMediaStats(null);
+  },
   get statusReady() { return statusReady; }, set statusReady(v) { statusReady = v; },
   get telemetryReady() { return telemetryReady; }, set telemetryReady(v) { telemetryReady = v; },
   get volTimer() { return volTimer; }, set volTimer(v) { volTimer = v; },

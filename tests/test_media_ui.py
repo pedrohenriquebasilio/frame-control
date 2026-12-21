@@ -16,6 +16,9 @@ class MediaUI(unittest.TestCase):
                              capture_output=True, text=True, timeout=15)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
+    def test_compare_matching_movie_copies_and_clear_on_headset_change(self):
+        self.check_order('compare_movies')
+
     def test_latest_success_keeps_its_library_and_player_state(self):
         self.check_order('newer_success')
 
