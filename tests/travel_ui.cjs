@@ -33,12 +33,14 @@ function page(replies) {
   const els = {}, calls = [], listeners = {}, messages = [];
   const el = id => els[id] ||= {id, textContent:'', disabled:false, attrs:{}, setAttribute(k, v){this.attrs[k]=v;},
     addEventListener(name, cb){this['on'+name]=cb;}};
-  const win = {connDevice:'frame', location:{hash:'#travel'}, setTimeout(){return 1;}, clearTimeout(){},
+  const win = {connDevice:'frame', location:{hash:'#travel'}, setTimeout(fn){this.poll=fn; return 1;}, clearTimeout(){},
     addEventListener(n, cb){listeners[n]=cb;}};
   const api = async (path, body) => { calls.push([path, body]); const r = replies.shift(); if (r instanceof Error) throw r; return r; };
-  const act = async (label, fn) => {
+  const act = async (label, fn, button) => {
+    button.disabled = true;
     try { const result = await fn(); messages.push(result.message); return result; }
     catch { return undefined; }
+    finally { button.disabled = false; }
   };
   const ui = T.attach({$: el, api, act, win, doc:{hidden:false, addEventListener(){}}});
   return {ui, el, calls, win, listeners, messages};
@@ -59,6 +61,29 @@ test('opening the card checks status; one click turns it on, the next turns it o
   assert.deepEqual(p.calls[2], ['/api/travel', {action:'off'}]);
   assert.equal(p.el('travelStatus').textContent, 'Off. Normal room tracking.');
   assert.deepEqual(p.messages, ['Travel mode on', 'Travel mode off']);
+});
+
+test('a timer poll during On cannot prevent recovery when the reply is lost', async () => {
+  let loseReply;
+  const write = new Promise((_, reject) => { loseReply = reject; });
+  const off = {on:false, live:false}, on = {on:true, live:true};
+  const replies = [off, write, off];
+  const p = page(replies);
+  await settle();
+  const button = p.el('travelToggle');
+  const click = button.onclick();
+  await p.win.poll();  // the headset still reports Off until the write lands
+  const pending = button.disabled;
+  replies.splice(0, replies.length, on);
+  loseReply(new Error('lost reply after apply'));
+  await click;
+  assert.match(p.el('travelStatus').textContent, /^On\./);
+  assert.equal(button.textContent, 'Turn travel mode off');
+  assert.equal(pending, true);
+  assert.deepEqual(p.calls.map(c => c[1].action), ['status', 'on', 'status']);
+  replies.push(off);
+  await p.win.poll();
+  assert.equal(button.textContent, 'Turn travel mode on');
 });
 
 test('an unconfirmed off never reports success or offers to turn it back on', async () => {

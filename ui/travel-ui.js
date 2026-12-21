@@ -42,7 +42,7 @@
   function attach({ $, api, act, win = window, doc = document }) {
     const status = $('travelStatus'), button = $('travelToggle');
     if (!status || !button) return null;
-    let seq = 0, timer = null, next = 'on';
+    let seq = 0, timer = null, next = 'on', changing = false;
 
     function render(s) {
       const d = describe(s);
@@ -54,6 +54,8 @@
     }
 
     async function refresh() {
+      // A poll can read the old value before a pending write takes effect.
+      if (changing) return;
       const mine = ++seq, device = win.connDevice;
       try {
         const s = await api('/api/travel', { action: 'status' });
@@ -72,7 +74,9 @@
 
     button.addEventListener('click', async () => {
       if (next === 'status') { render(null); await refresh(); return; }
-      const action = next, mine = ++seq;
+      const action = next, device = win.connDevice;
+      changing = true;
+      ++seq;  // discard any status read that started before the click
       const label = action === 'on' ? 'Turn on travel mode' : 'Turn off travel mode';
       const s = await act(label, async () => {
         const r = await api('/api/travel', { action });
@@ -81,8 +85,9 @@
         }
         return { ...r, message: action === 'on' ? 'Travel mode on' : 'Travel mode off' };
       }, button);
-      if (s && mine === seq) render(s);
-      else if (!s && mine === seq) { render(null); await refresh(); }
+      changing = false;
+      if (s && device === win.connDevice) render(s);
+      else { render(null); await refresh(); }
     });
 
     function show() { if (visible()) { refresh(); schedule(); } else schedule(); }
