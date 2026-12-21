@@ -2,7 +2,8 @@
 """Frame Control Discord bot: answers mentions, /ask, /report, release posts, owner-only PM requests.
 
 Runs on lxso2 as frame-discord-bot.service. The token is read into memory from 1Password via
-op-agent on lxso1 at start and never written anywhere. No privileged intents. See
+op-agent on lxso1 at start and never written anywhere. The Message Content
+intent is only for noticing a typed "@frame"; other messages are dropped unread by the model. See
 docs/discord-bot.md for the trust model and operations.
 """
 import argparse
@@ -70,9 +71,9 @@ class StartupRefused(RuntimeError):
 
 class Bot(discord.Client):
     def __init__(self, cfg):
-        # guild_messages is not privileged: Discord leaves the text empty except in messages that
-        # mention the bot (a reply to it counts) and its own.
-        super().__init__(intents=discord.Intents(guilds=True, guild_messages=True),
+        # Without message_content Discord blanks the text of "@frame hi" typed by hand, because only
+        # a mention picked from its list counts. on_message drops everything not addressed to the bot.
+        super().__init__(intents=discord.Intents(guilds=True, guild_messages=True, message_content=True),
                          activity=discord.CustomActivity(name='Mention me with a question'))
         self.cfg = cfg
         self.tree = app_commands.CommandTree(self)
@@ -173,7 +174,7 @@ class Bot(discord.Client):
         if (message.author.bot or message.webhook_id or message.guild is None
                 or message.guild.id != self.cfg['guild_id'] or self.talk is None or self.user is None
                 or message.type not in (discord.MessageType.default, discord.MessageType.reply)
-                or self.user.id not in [u.id for u in message.mentions]):
+                or not (self.user.id in [u.id for u in message.mentions] or core.typed_name(message.content))):
             return
         # The same exact-id check as every owner command.
         owner = core.owner_allowed(self.cfg, message.guild.id, message.author.id, self.application_id,
@@ -218,8 +219,8 @@ class Bot(discord.Client):
         parent = await self.replied_to(message)
         if not text and not images:
             if parent is not None and parent.author.id != self.user.id:
-                return await self.say(message, "I can only read messages that mention me, so I can't see that one. "
-                                               'Mention me with the question and I will look it up.')
+                return await self.say(message, "I only answer what's written to me. Mention me with the question and "
+                                               'I will look it up.')
             if message.attachments:
                 return await self.say(message, 'I can only read PNG, JPEG, WebP or GIF images up to 5 MB. '
                                                'Tell me in words what is going on?')

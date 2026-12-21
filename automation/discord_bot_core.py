@@ -322,9 +322,17 @@ def data_url(content_type, data):
     return f'data:{content_type};base64,{base64.b64encode(data).decode()}'
 
 
+# The bot's name typed by hand instead of picked from Discord's list. Not steamos@frame or @frame.local.
+TYPED_NAME = re.compile(r'(?<![\w.@-])@frame(?:[ -]?(?:control|bot))?(?!\w|[.-]\w)', re.I)
+
+
+def typed_name(text):
+    return bool(TYPED_NAME.search(text or ''))
+
+
 def strip_self(text, bot_id):
     """A message without the bot's own mention, which is only how it was addressed."""
-    return re.sub(rf'<@!?{int(bot_id)}>', ' ', text or '').strip()
+    return TYPED_NAME.sub(' ', re.sub(rf'<@!?{int(bot_id)}>', ' ', text or '')).strip()
 
 
 class Conversation:

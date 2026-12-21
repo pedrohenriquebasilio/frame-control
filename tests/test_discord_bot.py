@@ -359,6 +359,14 @@ class ConversationTests(unittest.TestCase):
     def test_own_mention_is_stripped(self):
         self.assertEqual(core.strip_self('<@55> hi <@!55> <@66>', 55), 'hi   <@66>')
 
+    def test_a_typed_name_counts_as_addressing_the_bot(self):
+        for text in ('@frame hi', 'hey @Frame, how?', '@Frame Control hi', '@framecontrol hi', '@frame-bot hi', '@frame'):
+            self.assertTrue(core.typed_name(text), text)
+        for text in ('ssh steamos@frame', '@framework', '@frame.local', '@frame-sim', 'the frame', '@@frame', '', None):
+            self.assertFalse(core.typed_name(text), text)
+        self.assertEqual(core.strip_self('@frame hi', 55), 'hi')
+        self.assertEqual(core.strip_self('@Frame Control hi', 55), 'hi')
+
     def test_owner_message_fences_both_texts_and_authorises_nothing(self):
         msg = core.owner_chat_message('do ``` it', 'https://d/1', 'o-1', 'https://d/2', 'member ``` text')
         self.assertEqual(msg.count('```'), 4)
@@ -656,8 +664,7 @@ class GlueOwnerGate(unittest.TestCase):
             glue.load_config(path)
 
     def test_privileged_commands_are_hidden_and_guild_only(self):
-        self.assertEqual(self.bot.intents.value, discord.Intents(guilds=True, guild_messages=True).value)
-        self.assertFalse(self.bot.intents.message_content)
+        self.assertEqual(self.bot.intents.value, discord.Intents(guilds=True, guild_messages=True, message_content=True).value)
         for name in ('framebot-improve', 'framebot-status', 'Send to PM thread', 'Report as bug'):
             cmd = self.cmds[name]
             self.assertEqual(cmd.default_permissions.value, 0, name)
@@ -817,6 +824,16 @@ class GlueConversation(unittest.TestCase):
         m.reply.assert_awaited_once()
         self.assertEqual(m.reply.await_args.kwargs['allowed_mentions'], glue.NO_MENTIONS)
         self.assertFalse(m.reply.await_args.kwargs['mention_author'])
+
+    def test_a_name_typed_by_hand_works_like_a_mention(self):
+        m = self.send(self.message(text='@frame how do I pair?', mentions=()))
+        self.bot.talk.reply.assert_called_once_with('how do I pair?', [], [])
+        m.reply.assert_awaited_once()
+        self.answer('request')
+        self.send(self.message(text='@frame look into mdns', mentions=()))
+        self.bot.send_pm.assert_not_awaited()
+        self.send(self.message(text='@frame look into mdns', mentions=(), author=OWNER))
+        self.bot.send_pm.assert_awaited_once()
 
     def test_everything_not_addressed_to_the_bot_is_ignored(self):
         for kw in ({'mentions': ()}, {'webhook_id': 5}, {'guild': None}, {'guild': SimpleNamespace(id=GUILD + 1)},
