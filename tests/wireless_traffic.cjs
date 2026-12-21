@@ -70,6 +70,25 @@ test('explicit reads only, labels by identity, partial drop, failed read and ret
   assert.equal(get('history').text,'');
 });
 
+test('missing byte counters preserve measured drops and errors, including zero',async()=>{
+  const {get,answers} = doctor();
+  answers.push({...sample(), interfaces:[
+    {id:'a', name:'Radio', wifi:true, drops:3, errors:6},
+    {id:'b', name:'USB', wifi:true, errors:0},
+    {id:'c', name:'Offline', wifi:true}
+  ]});
+  get('phase').value = 'Dropout';
+  await get('read').onclick();
+  const partial = /↑ — ↓ — Mbps · idle —\/3 · drops 3 · errors 6/;
+  assert.match(get('history').text,partial);
+  assert.match(get('history').text,/drops — · errors 0/);
+  assert.match(get('history').text,/Offline Unavailable/);
+  get('wifi').value = 'a';
+  get('wifi').onchange();
+  assert.match(get('history').text,partial);
+  assert.match(get('history').text,/Dropout.*Unavailable/);
+});
+
 test('same scene, restore guard, actual vs set Mbps, missing and tied stages, no uploads',async()=>{
   const {get,requests,answers,submit} = doctor();
   answers.push(sample(3,0),sample(3,0),sample(3,0));

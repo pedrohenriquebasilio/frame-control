@@ -92,7 +92,7 @@
   }
 
   function traffic(row, seconds) {
-    if (!row || (row.tx == null && row.rx == null)) return 'Unavailable';
+    if (!row || [row.tx, row.rx, row.idle, row.drops, row.errors].every(v => v == null)) return 'Unavailable';
     const rate = bytes => bytes == null ? '—' : bytes ? (bytes * 8 / 1e6 / seconds).toPrecision(3) : '0';
     return `↑ ${rate(row.tx)} ↓ ${rate(row.rx)} Mbps · idle ${row.idle ?? '—'}/3 · drops ${row.drops ?? '—'} · errors ${row.errors ?? '—'}`;
   }
