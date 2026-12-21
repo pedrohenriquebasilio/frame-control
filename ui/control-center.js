@@ -1,9 +1,9 @@
 /* The Control Center uses the shared page's guarded api() and status poll.
  * Browsing never starts a stream, installs a helper or changes the headset. */
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.FrameControlCenter = factory();
-})(typeof window === 'object' ? window : globalThis, function () {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require("./audio-routes.js"));
+  else root.FrameControlCenter = factory(root.FrameAudioRoutes);
+})(typeof window === 'object' ? window : globalThis, function (routes) {
   'use strict';
   const categories = [
     ['all', 'Everything', 'grid'], ['device', 'Device & audio', 'device'],
@@ -21,10 +21,9 @@
     {id:'storage', category:'device', icon:'files', title:'Storage & memory', kind:'read', label:'Read-only metrics',
       description:'Check free user and system storage plus available RAM. Manage installed apps in their existing libraries, or use SFTP for files.',
       keywords:'disk space root home free total ram memory capacity cleanup usage storage', special:'storage', links:[['#library','Installed games'],['#linuxApps','Linux apps'],['#power','SFTP & remote tools']]},
-    {id:'microphone', category:'device', icon:'audio', title:'Microphone & audio routing', kind:'headset', label:'In the headset',
-      description:'Frame Control controls the default output volume only. Microphone mute, input gain, output selection, balance and per-app mixers have no verified API here.',
-      keywords:'mic input microphone audio sink output device gain mute eq equalizer spatial audio balance headphones',
-      guidance:'Check the headset’s audio controls or the app’s own audio settings for these adjustments.'},
+    {id:'microphone', category:'device', icon:'audio', title:'Microphone & audio routing', kind:'read', label:'Read-only',
+      description:'Take a before snapshot, then switch apps, open the dashboard, join a call or reconnect. Compare after to see which Frame audio routes changed.',
+      keywords:'mic input microphone audio sink output device gain mute eq equalizer spatial audio balance headphones voice chat', special:'routes'},
     {id:'power', category:'device', icon:'power', title:'Power & sleep', kind:'flow', label:'Existing controls',
       description:'Sleep, restart or shut down with confirmation and your Developer Mode password. A sleeping Frame must be woken on the device.',
       keywords:'battery suspend reboot off awake idle timeout keep awake inhibitor', links:[['#power','Power controls']],
@@ -225,8 +224,9 @@
     const forcequit = `<div class="cc-quit"><div class="cc-audio-actions"><button class="small" type="button" id="ccRunningCheck">Check what’s running</button></div><ul class="cc-running" id="ccRunningList"></ul><p class="cc-note" id="ccRunningResult" role="status"></p></div>`;
     const storage = `<dl class="cc-readings">${[['storage','User storage free'],['rootFree','System storage free'],['rootTotal','System storage total'],['memoryAvailable','Memory available']].map(([id,label])=>metric(id,label)).join('')}</dl>`;
     get('ccCategories').innerHTML = categories.map(([id,label,symbol])=>`<button type="button" data-cc-category="${id}" aria-pressed="${id === 'all'}">${icon(symbol)}<span>${label}</span><span class="cc-category-count"></span></button>`).join('');
-    const specials = {audio, performance:perf, health, storage, forcequit};
+    const specials = {audio, routes:routes.markup, performance:perf, health, storage, forcequit};
     get('ccCards').innerHTML = catalog.map(item=>`<section class="cc-card" data-cc-card="${item.id}"><div class="cc-card-head"><span class="cc-icon">${icon(item.icon)}</span><span class="cc-kind cc-kind-${item.kind}">${item.label}</span></div><h2>${item.title}</h2><p>${item.description}</p>${specials[item.special] || ''}${item.guidance ? `<div class="cc-guidance">${item.guidance}</div>` : ''}${item.links ? `<div class="cc-links">${item.links.map(([href,label,desktop])=>`<a href="${href}"${desktop ? ' class="desk-only"' : ''}${item.platform === 'mac' ? ' data-cc-mac-link' : ''}>${label}<span aria-hidden="true">↗</span></a>`).join('')}</div>` : ''}</section>`).join('');
+    const audioRoutes = routes.mount({get, api, getContext, esc});
     // Host-only features stay searchable with a reason; only their unsupported
     // action disappears. The host API, rather than viewport/UA, decides availability.
     let macSupported = platform === 'darwin';
@@ -388,7 +388,7 @@
       },
       unavailable(reason) { if (reason?.stale) return; available = false; error = `No live sample${reason?.message ? ' · ' + reason.message : ''}`; renderSample(); },
       connection(ok) { if (!ok) { available = false; renderSample(); } else audioAvailability(); },
-      reset() { sample = null; receivedAt = null; available = false; error = ''; dirty = false; get('ccVolume').value = 0; get('ccAudioResult').textContent = ''; runningApps = []; renderRunning(''); renderSample(); },
+      reset() { audioRoutes.reset(true); sample = null; receivedAt = null; available = false; error = ''; dirty = false; get('ccVolume').value = 0; get('ccAudioResult').textContent = ''; runningApps = []; renderRunning(''); renderSample(); },
       destroy() { clearInterval(timer); },
     };
   }

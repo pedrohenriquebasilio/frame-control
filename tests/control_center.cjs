@@ -643,3 +643,81 @@ test('the Control Center finds force quit by what a stuck game looks like', () =
   for(const q of ['frozen game','hung','not responding','kill','stuck app'])assert.ok(cc.matches(item,q,'all'),q);
   assert.ok(cc.matches(item,'','apps'));
 });
+
+const audioDevice = (id, values = {}) => ({id, label:id, muted:false, level:50, apps:[], state:'IDLE', port:'jack', ...values});
+const audioSample = () => ({
+  output:{default:'speaker',devices:[audioDevice('speaker',{apps:['Game']}),audioDevice('dock')]},
+  input:{default:'mic',devices:[audioDevice('mic',{level:0})]},
+});
+test('manual route checks compare both directions across dashboard, call and same-device reconnect', async t => {
+  const samples = [audioSample(), audioSample(), audioSample(), audioSample()];
+  samples[1].output.devices[0].apps = ['Dashboard <a>'];
+  samples[2].input.devices[0] = audioDevice('mic',{apps:['Chat'],state:'RUNNING',muted:true});
+  samples[3].output = {default:'usb',devices:[audioDevice('usb'),audioDevice('speaker')]};
+  const calls = [];
+  const f = mounted({api:async(...args)=>{calls.push(args);return samples.shift();}});
+  t.after(()=>f.ui.destroy());
+  const html = () => f.element('ccRoutes').innerHTML;
+  assert.equal(calls.length,0);
+  await f.element('ccBefore').onclick();
+  assert.match(html(),/Before output volume/);
+  assert.match(html(),/Before input gain.*0%/);
+  await f.element('ccAfter').onclick();
+  assert.match(html(),/Changed · app routes/);
+  assert.match(html(),/Dashboard &lt;a&gt;/);
+  await f.element('ccAfter').onclick();
+  assert.match(html(),/Changed · level, mute, state, app routes/);
+  assert.match(html(),/Chat/);
+  assert.doesNotMatch(html(),/Dashboard/);
+  f.context = {...f.context,generation:2};
+  f.ui.reset();
+  assert.equal(f.element('ccAfter').disabled,false);
+  await f.element('ccAfter').onclick();
+  for (const label of ['Default changed','Added','Removed','Game']) assert.ok(html().includes(label));
+  assert.deepEqual(calls,Array(4).fill(['/api/audio-routes',undefined,'frame-a']));
+});
+test('audio read failures clear the last comparison, keep before for retry and never infer removal from unknown', async t => {
+  const partial = audioSample();
+  partial.input = null;
+  partial.output.devices[0].level = null;
+  const samples = [audioSample(),audioSample(),new Error('lost'),{input:null,output:null},partial,audioSample()];
+  const f = mounted({api:async()=>{const s=samples.shift();if(s instanceof Error)throw s;return s;}});
+  t.after(()=>f.ui.destroy());
+  const compare = f.element('ccAfter').onclick, html = () => f.element('ccRoutes').innerHTML;
+  await f.element('ccBefore').onclick();
+  await compare();
+  assert.match(html(),/After input gain/);
+  await compare();
+  assert.doesNotMatch(html(),/After input gain/);
+  assert.match(f.element('ccRouteStatus').textContent,/retry/);
+  await compare();
+  assert.match(f.element('ccRouteStatus').textContent,/unknown/);
+  await compare();
+  assert.match(html(),/After unknown/);
+  assert.match(html(),/Unknown volume/);
+  assert.doesNotMatch(html(),/Removed/);
+  await compare();
+  assert.match(html(),/After input gain/);
+});
+test('reset and device switch retire pending audio snapshots and late results', async t => {
+  const pending = deferred(), second = deferred();
+  const replies = [pending.promise,audioSample(),second.promise];
+  const f = mounted({api:()=>replies.shift()});
+  t.after(()=>f.ui.destroy());
+  const take = f.element('ccBefore').onclick;
+  const first = take();
+  await take();
+  f.element('ccClearRoutes').onclick();
+  pending.resolve(audioSample());
+  await first;
+  assert.equal(f.element('ccRoutes').innerHTML,'');
+  await take();
+  const after = f.element('ccAfter').onclick();
+  f.context = {device:'frame-b',generation:2,online:true};
+  f.ui.reset();
+  second.resolve(audioSample());
+  await after;
+  assert.equal(f.element('ccRoutes').innerHTML,'');
+  assert.equal(f.element('ccAfter').disabled,true);
+  assert.equal(f.element('ccBefore').disabled,false);
+});
