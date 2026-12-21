@@ -2939,6 +2939,7 @@ POST = {
     "/api/comfort": comfort, "/api/phone": phone, "/api/travel": travel, "/api/media": media, "/api/agent/call": agent_call,
     "/api/agent/approval": agent_approval, "/api/assistant/chat": assistant_chat,
     "/api/input": remote_input, "/api/touch": remote_touch,
+    "/api/input/focus": server_input.focused_text,
     "/api/settings/artwork": frame_steamgriddb.save_settings,
     "/api/artwork/custom": custom_artwork_post,
     "/api/sources": source_manage, "/api/sources/install": source_install, "/api/android/display": android_display, "/api/android": android, "/api/imported": imported_action, "/api/quest": quest, "/api/meta": meta, "/api/queue": queue_action, "/api/titles": titles, "/api/launch": launch, "/api/running": force_quit, "/api/steam": steam, "/api/mods": mods, "/api/volume": set_volume, "/api/clipboard": clipboard,

@@ -39,6 +39,53 @@ Ctrl+Alt+T needs a desktop terminal shortcut, for example. Browser/OS intercepti
 focus and app bindings still apply. The separate Capture viewer retains its
 existing Command-to-Ctrl mapping; this page describes **Keyboard and trackpad**.
 
+## Check the destination before typing
+
+In **Tools → Type on the headset**, enter non-secret text under **Send text**.
+Put the cursor in an empty, harmless field in the headset and press **Check focus**.
+Confirm the preview and the cursor, then choose **Type test “x”** or **Type text
+above**. Check the result in the headset. Each action needs a new preview, which
+expires after a minute. This works without turning on trackpad capture.
+
+- **Desktop** uses the nested Plasma panel. To paste from its clipboard, use
+  Ctrl+V or the **Ctrl+Shift+V** terminal shortcut. Ctrl+Shift+C copies in many
+  terminals. Ctrl+C can interrupt a running command.
+- **Steam in Game Mode** can take keys directly, for example in Launch Options.
+  The desktop clipboard may have no effect there.
+- **Lepton** has no Android clipboard service on the tested OS. The check needs a
+  recognized instance and an active Android text editor matching its foreground
+  package. It refuses password and numeric inputs, ambiguous focus and missing
+  editor data. Some apps expose no standard editor.
+- **Stream viewers** have a second focus on the sending computer. The one-shot
+  typing buttons stay unavailable there and on unidentified panels.
+
+Direct typing sends up to 500 printable ASCII characters on a US layout.
+For Unicode use the regular keyboard field. For tabs and multiple lines use
+the [desktop clipboard](file-transfer.md#clipboard). Pasted text in the
+keyboard field no longer generates Tab or Enter. Explicit key presses still work.
+
+Frame Control rechecks the gamescope panel before each character and Android
+editor metadata every eight characters. It cannot identify individual fields in
+Steam or Plasma. Focus can change between checks. Keep the cursor still and
+never use secrets. If delivery stops, check for partial text before retrying.
+The helper reports key dispatch only. It never reads back the field, submits
+it, changes focus or queues a retry.
+
+## Check a Bluetooth keyboard in a Windows stream
+
+In **PC in the headset**, open **Keyboard check** in the viewer. Press X in
+the test field. Ordinary forwarding pauses until you end the check or leave
+the viewer. An x in the field confirms the viewer received it. A PC reply
+confirms the stream connection and reports whether input is enabled. For a
+shared screen it checks whether the active window’s centre is on that screen.
+For a shared window it checks whether that window is in front.
+
+The check sends a numbered probe over the viewer connection. No key contents
+are sent to the PC or injected into an app. If the viewer receives X but the
+PC does not reply, reconnect the stream. If focus is elsewhere, select the
+intended window yourself and repeat the check. The result cannot verify game
+bindings or Valve’s separate Steam Remote Play connection.
+
 ## Windows: video works but input fails
 
 If **Keyboard and trackpad** reports `[WinError 206] The filename or extension

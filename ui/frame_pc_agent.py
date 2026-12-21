@@ -304,6 +304,24 @@ class Session:
                 native.fc_capture_close(capture)
             self.ws.close()
 
+    def keyboard_focus(self):
+        """Only compare foreground geometry/identity. Never activate a window."""
+        if not isinstance(self.input, WindowsInput):
+            return 'unknown'
+        host = self.input.host
+        hwnd = host.user.GetForegroundWindow()
+        if not hwnd:
+            return 'unknown'
+        if self.src.startswith('window:'):
+            return 'window' if self.src == f'window:{hwnd}' else 'elsewhere'
+        try:
+            x, y, w, h = host.rect(hwnd)
+        except RuntimeError:
+            return 'unknown'
+        left, top, width, height = (self.source[k] for k in ('x', 'y', 'w', 'h'))
+        return ('display' if left <= x + w / 2 < left + width and top <= y + h / 2 < top + height
+                else 'elsewhere')
+
     def start(self):
         if self.stop_event.is_set():
             self.controller.close()
@@ -311,6 +329,7 @@ class Session:
         self.ws.send(dict(t='hello', r=self.key))
         self.ws.send(dict(t='info', src=self.src, title=self.source.get('title', self.source.get('name', 'Test pattern')),
                           app='PC', codec=self.codec, input=self.input_enabled,
+                          keyboardCheck=isinstance(self.input, WindowsInput),
                           inputMessage='Allow pointer and keyboard control in the host sharing dialog.',
                           aspect=self.w/self.h, warm=0))
         with self.lock:
@@ -329,6 +348,9 @@ class Session:
                 elif t == 'ack':
                     with self.agent.lock:
                         self.agent.grants.ack(self.key)
+                elif t == 'keyboard-check' and type(m.get('id')) is int:
+                    self.ws.send(dict(t='keyboard-check', id=m['id'], enabled=self.input_enabled,
+                                      focus=self.keyboard_focus()))
                 elif t == 'key-frame':
                     self.key_event.set()
                 elif t in ('rx', 'fd', 'clock'):

@@ -704,6 +704,8 @@
       <select id="padShortcut">
         <option value="copy">Ctrl+C — Copy</option>
         <option value="paste">Ctrl+V — Paste headset clipboard</option>
+        <option value="terminalCopy">Ctrl+Shift+C — Copy in terminal</option>
+        <option value="terminalPaste">Ctrl+Shift+V — Paste in terminal</option>
         <option value="undo">Ctrl+Z — Undo</option>
         <option value="switch">Alt+Tab — Switch window</option>
         <option value="terminal">Ctrl+Alt+T — Open terminal</option>
@@ -723,10 +725,25 @@
       install and no internet needed. Accents and emoji go through KDE Connect, which comes with Frame Control and starts
       the first time you type one (it copies Valve's build for the Frame, 3.6 MB, into your home folder there). <a href="#" data-about>Licences</a></div>
     </div>
-    <div class="shelf-head" style="margin-top:18px"><h2>Clipboard</h2></div>
-    <textarea id="clipText" placeholder="Text to put on the Frame's clipboard…"></textarea>
+    <div class="shelf-head" style="margin-top:18px"><h2>Send text</h2></div>
+    <textarea id="clipText" aria-label="Non-secret text" autocomplete="off" spellcheck="false"
+              placeholder="Enter non-secret text here…"></textarea>
+    <div class="shelf-head" style="margin-top:12px"><h3>Type into the focused panel</h3><span class="spacer"></span>
+      <button class="small" id="focusCheck">Check focus</button>
+    </div>
+    <div class="hint">If paste fails, place the cursor in a safe field in the headset. Type one line of up to 500 US keyboard characters. Never send passwords or secrets.</div>
+    <p id="focusStatus" role="status"></p>
+    <div id="focusActions" hidden>
+      <div id="focusLimit" role="status" class="hint err" hidden>Use one line of 1–500 printable ASCII characters. The desktop clipboard also accepts Unicode and line breaks.</div>
+      <label><input type="checkbox" id="focusSafe"> I see the cursor in a safe text field. Focus can change inside a panel.</label>
+      <div class="row" style="margin-top:8px">
+        <button class="small" id="focusTest" disabled>Type test “x”</button>
+        <button class="action small" id="focusType" disabled>Type text above</button>
+      </div>
+    </div>
+    <h3 style="margin-top:18px">Desktop clipboard</h3>
     <div class="row" style="margin-top:8px">
-      <button class="action small" id="clipSend">Send text</button>
+      <button class="action small" id="clipSend">Copy text to desktop</button>
       <button class="small" id="clipMac">Send this computer's clipboard</button>
       <button class="small" id="clipFrom">Copy the headset's clipboard here</button>
     </div>

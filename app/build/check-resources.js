@@ -19,6 +19,8 @@ const REQUIRED = [
   "ui/frame_phone.py",
   "ui/frame_travel.py",
   "ui/frame_input_agent.py",
+  "ui/frame_touch.py",
+  "ui/frame_text.py",
   "ui/phone-ui.js",
   "ui/travel-ui.js",
   "ui/headset.html",

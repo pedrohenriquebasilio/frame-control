@@ -68,7 +68,7 @@ headset.
 **Tools → Type on the headset** (also on Home, and press `T` anywhere) has the
 clipboard next to the keyboard and trackpad, both ways:
 
-- **Send text** or **Send this computer's clipboard** puts text on the headset's
+- **Copy text to desktop** or **Send this computer's clipboard** puts text on the headset's
   clipboard, as above.
 - **Copy the headset's clipboard** brings it back: copy something in a desktop
   app on the Frame, then press it, and paste on your computer. It calls
@@ -78,6 +78,10 @@ clipboard next to the keyboard and trackpad, both ways:
   in a browser, the server sets the clipboard of the computer it runs on:
   `pbcopy` on macOS, PowerShell's `Set-Clipboard` (or `clip.exe`) on Windows,
   `wl-copy`, `xclip` or `xsel` on Linux.
+
+This clipboard belongs to Plasma. For a Game Mode field or a Lepton app,
+use [Check focus and direct typing](keyboard-input.md#check-the-destination-before-typing)
+with a single line of non-secret text. Direct typing leaves the clipboard alone.
 
 It's text only, and copying back takes up to 1 MB; a bigger clipboard is
 refused with a message, so send big things as a file. An empty clipboard, or

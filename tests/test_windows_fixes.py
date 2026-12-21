@@ -257,6 +257,7 @@ class WindowsArgvBudget(unittest.TestCase):
             ("InputAgent.command()", ssh_opts,
              server.InputAgent().command("/home/deck/.local/share/frame-control/kdeconnect/incoming/0123456789abcdef")),
             ("TouchAgent.command()", ssh_opts, server.TouchAgent().command()),
+            ("focus check and typing", ssh_opts, server.server_input._TEXT_COMMAND),
             ("frame_android_data backup", backup_opts,
              android_data._data_command("backup", {"package": "com.example.game", "instance": 1})),
             ("frame_android_data restore", backup_opts,
@@ -284,7 +285,7 @@ class WindowsArgvBudget(unittest.TestCase):
             "frame_backup.py": 1,
             "frame_backup_remote.py": 2,  # comments/docstrings only
             "server.py": 1,
-            "server_input.py": 2,
+            "server_input.py": 3,
             "server_ssh.py": 1,
         }
         found = {}

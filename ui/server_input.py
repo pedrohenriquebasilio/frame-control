@@ -160,6 +160,67 @@ def clipboard(body):
         raise _get("desktop_failure")(e) or e from None
 
 
+# Keep both helper sources and the request off the command line. Only the
+# bundled sources are code, even if the text looks like shell or Python.
+_TEXT_COMMAND = "python3 -c " + shlex.quote("""
+import json, sys, types
+source, helper, request = json.load(sys.stdin)
+touch = sys.modules["frame_touch"] = types.ModuleType("frame_touch")
+exec(source, vars(touch))
+exec(helper)
+try:
+    print(json.dumps(run(request)))
+except Exception:
+    print('{"state":"interrupted"}')
+""")
+_focus_lock = threading.Lock()
+_preview = None
+
+
+def focused_text(body):
+    """One preview authorizes one explicit send, only on this headset."""
+    global _preview
+    action = body.get("action")
+    if action not in ("check", "test", "type"):
+        raise Failure("Choose a focus check, a test or typing", 400)
+    request = {"action": action}
+    if action != "check":
+        text = "x" if action == "test" else body.get("text")
+        if not isinstance(text, str) or not re.fullmatch(r"[ -~]{1,500}", text):
+            raise Failure("Use one line of up to 500 printable US keyboard characters", 400)
+        if body.get("safeField") is not True:
+            raise Failure("Confirm a safe text field first", 400)
+        request["text"] = text
+    if not _focus_lock.acquire(blocking=False):
+        raise Failure("A focus check or typing is already in progress", 409)
+    try:
+        preview, _preview = _preview, None
+        route = _get("_kde_route")
+        if action != "check":
+            if (not preview or preview[0] is not route or preview[1] < time.monotonic()
+                    or preview[2] != body.get("preview")):
+                raise Failure("Check focus again before typing", 409)
+            if _get("typed_in_kde")([]) or time.time() < _get("_typed_until"):
+                raise Failure("Wait for earlier typing to finish, then check focus again", 409)
+            request["target"] = preview[3]
+        here = _get("HERE")
+        payload = [(here / name).read_text(encoding="utf-8") for name in ("frame_touch.py", "frame_text.py")]
+        try:
+            result = json.loads(_get("ssh")(_TEXT_COMMAND, stdin=json.dumps([*payload, request]), timeout=35))
+        except (Failure, OSError, ValueError):
+            # No transport detail, captured output or retry for a possible partial send.
+            raise Failure("Could not confirm input. Check the field before trying again.", 409) from None
+        if not isinstance(result, dict):
+            raise Failure("Could not confirm input. Check the field before trying again.", 409)
+        if action == "check" and result.get("target"):
+            token = secrets.token_hex(16)
+            _preview = route, time.monotonic() + 60, token, result.pop("target")
+            result["preview"] = token
+        return result
+    finally:
+        _focus_lock.release()
+
+
 # ---- keyboard and pointer (KDE Connect on the Frame, see frame_input_agent.py) ----
 
 INPUT_FLAGS = ("singleclick", "doubleclick", "middleclick", "rightclick", "singlehold", "singlerelease",

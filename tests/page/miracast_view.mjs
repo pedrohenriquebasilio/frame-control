@@ -15,8 +15,9 @@ async function open(host) {
       return elements[id] ??= {
         hidden: true, width: 16, height: 9, getContext: () => ({}),
         getBoundingClientRect: () => ({left: 0, top: 0, width: 160, height: 90}),
-        addEventListener(name, fn) { this[name] = fn; },
-        focus() { document.activeElement = this; },
+        addEventListener(name, fn) { this['on' + name] = fn; if (name !== 'focus' && name !== 'blur') this[name] = fn; },
+        focus() { document.activeElement = this; this.onfocus?.(); },
+        blur() { document.activeElement = null; this.onblur?.(); },
         setAttribute(name, value) { this[name] = value; },
       };
     },
@@ -63,6 +64,40 @@ for (const host of ['mac', 'windows']) {
   key({key: 'a', shiftKey: true});
   assert.equal(messages[0].key, 'a');
   assert.deepEqual(messages[0].mods, ['shift']);
+}
+
+{
+  const {elements, key, messages, control, info, events} = await open('windows');
+  const {keyboardTools, keyboardCheck, probeResult, probeField, keyboardProbe} = elements;
+  assert.equal(keyboardTools.hidden, true);
+  control({...info, keyboardCheck: true});
+  assert.equal(keyboardTools.hidden, false);
+  keyboardCheck.click();
+  assert.deepEqual(messages, [{t: 'release'}]);
+  key({target: probeField});
+  key({target: probeField, code: 'Enter'});
+  key({target: probeField, code: 'KeyX', isTrusted: false});
+  key({target: probeField, code: 'KeyX', ctrlKey: true});
+  key({target: probeField, code: 'KeyX'});
+  assert.equal(probeField.value, 'x');
+  assert.equal(messages.length, 2);
+  const id = messages.at(-1).id;
+  assert.deepEqual(messages.at(-1), {t: 'keyboard-check', id});
+  control({t: 'keyboard-check', id, enabled: false, focus: 'elsewhere'});
+  assert.match(probeResult.textContent, /PC replied.*disabled.*outside/);
+  probeField.blur();
+  assert.match(probeResult.textContent, /lost focus/);
+  probeField.focus();
+  assert.match(probeResult.textContent, /Press X/);
+  events.blur();
+  assert.equal(keyboardProbe.hidden, true);
+  assert.equal(probeField.value, '');
+  keyboardCheck.click();
+  control({t: 'keyboard-check', id, enabled: true, focus: 'window'});
+  assert.doesNotMatch(probeResult.textContent, /PC replied/);
+  keyboardCheck.click();
+  key({key: 'a'});
+  assert.equal(messages.at(-1).t, 'k');
 }
 
 const {ws, messages, events, elements, blocks, key, control, info} = await open('miracast');

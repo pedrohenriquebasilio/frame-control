@@ -36,7 +36,10 @@
   };
   const PAD_MODIFIERS = [["ctrlKey", [29, 97]], ["altKey", [56, 100]], ["shiftKey", [42, 54]], ["metaKey", [125, 126]]];
   const PAD_MODIFIER_CODES = new Set(PAD_MODIFIERS.flatMap(([, codes]) => codes));
-  const PAD_SHORTCUTS = { copy: [29, 46], paste: [29, 47], undo: [29, 44], switch: [56, 15], terminal: [29, 56, 20], super: [125] };
+  const PAD_SHORTCUTS = {
+    copy: [29, 46], paste: [29, 47], terminalCopy: [29, 42, 46], terminalPaste: [29, 42, 47],
+    undo: [29, 44], switch: [56, 15], terminal: [29, 56, 20], super: [125],
+  };
   const PAD_SPEED = 1.6, PAD_SCROLL_STEP = 18;
 
   const isMoveEvent = e => ("fx" in e || "dx" in e) && !("button" in e) && !("key" in e);
@@ -486,7 +489,83 @@
       pad.queue = [...events, ...pad.queue].filter(e => !isMove(e)).filter((e, i) => i < 200 || e.singlerelease || (e.keyCode && e.down === false));
     }
 
+    // One shot, separate from live Control and padFlush's retry queue.
+    const printable = /^[ -~]{1,500}$/;
+    let preview = null, focusRun = 0, expiry;
+    function resetFocus(message = "") {
+      focusRun++;
+      clearTimer(expiry);
+      preview = null;
+      if (!$("focusCheck")) return;
+      $("focusCheck").disabled = false;
+      $("focusSafe").checked = false;
+      $("focusActions").hidden = true;
+      $("focusStatus").textContent = message;
+    }
+
+    function focusButtons() {
+      const safe = preview && $("focusSafe").checked;
+      $("focusTest").disabled = !safe;
+      const text = $("clipText").value;
+      $("focusType").disabled = !safe || !printable.test(text);
+      if ($("focusLimit")) $("focusLimit").hidden = !text || printable.test(text);
+    }
+
+    async function focusAction(action) {
+      const check = action === "check";
+      const body = { action };
+      if ($("focusCheck").disabled) return;
+      if (!check) {
+        if (!preview || !$("focusSafe").checked) return;
+        if (preview.device !== win.connDevice) return resetFocus("Headset changed. Check focus again.");
+        if (pad.captured || pad.keys.size || padKeyboardBusy() || ctrl.on) {
+          return resetFocus("Stop capture and Live Control, wait for queued keys, then check focus again.");
+        }
+        body.preview = preview.token;
+        body.safeField = true;
+        if (action === "type") {
+          body.text = $("clipText").value;
+          if (!printable.test(body.text)) return;
+        }
+      }
+      resetFocus(check ? "Checking the headset…" : "Checking focus again and typing…");
+      $("focusCheck").disabled = true;
+      const seq = focusRun, device = win.connDevice;
+      try {
+        const r = await api("/api/input/focus", body, device);
+        if (seq !== focusRun) return;
+        if (device !== win.connDevice) return resetFocus("Headset changed. Check focus again.");
+        if (r.state === "sent") return resetFocus("Keys sent to gamescope. Check the field in the headset before continuing.");
+        if (r.state === "changed") return resetFocus("Focus changed. Nothing typed. Check focus again.");
+        if (r.state === "partial") return resetFocus("Focus changed during typing. Check for partial text before retrying.");
+        if (!check || !r.surface) throw new Error();
+        const labels = {
+          desktop: "Desktop · use Ctrl+V, or Ctrl+Shift+V in a terminal.",
+          steam: "Steam · Game Mode · type directly if paste fails.",
+          android: r.preview ? "Lepton · " + r.package + " · Android text field, no clipboard."
+            : "Lepton · no ordinary Android text field verified. Select a text field and check again.",
+          viewer: "Stream viewer · PC focus is separate. Use Keyboard check inside the Windows viewer.",
+          control: "Frame Control · select a field outside this panel first.",
+          other: "Another app · direct typing unavailable. Select Desktop, Steam or Lepton.",
+          unknown: "No unambiguous panel in focus. Point at a field in the headset and check again.",
+        };
+        const where = r.display ? " Panel " + r.window + " on " + r.display + "." : "";
+        resetFocus((labels[r.surface] || labels.unknown) + where);
+        if (r.preview) {
+          preview = { token: r.preview, device };
+          $("focusActions").hidden = false;
+          focusButtons();
+          expiry = setTimer(() => resetFocus("Preview expired. Check focus again."), 60000);
+        }
+      } catch {
+        if (seq === focusRun) resetFocus(check ? "Couldn’t check focus. Reconnect and try again."
+          : "Typing unconfirmed. Check for partial text and wait for earlier input before checking focus again.");
+      }
+    }
+
     function padReset() {
+      resetFocus();
+      if ($("clipText")) $("clipText").value = "";
       clearTimer(pad.poll); pad.poll = null;
       pad.queue = []; pad.sending = false; pad.held = false; pad.captured = false;
       pad.keys.clear();
@@ -582,11 +661,12 @@
     }
 
     function padText(text) {
-      text.replace(/\r\n?/g, "\n").split("\n").forEach((line, i) => {
-        if (i) padSend({ specialKey: 12 });
-        const chars = Array.from(line);
-        for (let at = 0; at < chars.length; at += 500) padSend({ key: chars.slice(at, at + 500).join("") });
-      });
+      if (/[\r\n\t]/.test(text)) {
+        toast("Use the Desktop clipboard for multiple lines or tabs. No keys sent.", true);
+        return;
+      }
+      const chars = Array.from(text);
+      for (let at = 0; at < chars.length; at += 500) padSend({ key: chars.slice(at, at + 500).join("") });
     }
 
     function padCaret() {
@@ -671,6 +751,14 @@
       }
 
       // Pad bindings
+      if ($("focusCheck")) {
+        $("focusCheck").onclick = () => focusAction("check");
+        $("focusTest").onclick = () => focusAction("test");
+        $("focusType").onclick = () => focusAction("type");
+        $("focusSafe").onchange = focusButtons;
+        $("clipText").oninput = focusButtons;
+        win.addEventListener?.("hashchange", () => resetFocus());
+      }
       if ($("padOn")) $("padOn").onclick = padStart;
       if ($("padSendShortcut")) $("padSendShortcut").onclick = () => padShortcut($("padShortcut").value);
       const padArea = $("padArea");
@@ -798,6 +886,7 @@
     }
 
     function destroy() {
+      resetFocus();
       clearTimer(ctrl.retry); ctrl.retry = null;
       caf(ctrl.raf); ctrl.raf = 0;
       if (ctrl.g?.timer) clearTimer(ctrl.g.timer);

@@ -19,6 +19,9 @@
   #hud { position: fixed; left: 8px; top: 8px; font: 12px/1.35 ui-monospace, monospace; color: #dfe;
          background: rgba(0,0,0,.72); padding: 6px 9px; border-radius: 6px; pointer-events: none; white-space: pre; }
   #switchWindow, #castTools { position: fixed; right: 12px; bottom: 12px; z-index: 2; }
+  #keyboardTools { position: fixed; bottom: 12px; left: 12px; z-index: 2; max-width: min(380px, 50vw); }
+  #keyboardProbe { padding: 14px; background: #132330; color: white; font: 16px/1.4 system-ui, sans-serif; border-radius: 7px; margin-bottom: 6px; }
+  #probeField { width: 4em; margin-right: 8px; padding: 6px; font: inherit; }
   button { min-height: 44px;
           padding: 8px 14px; border: 1px solid #a8c8d9; border-radius: 7px;
           background: rgba(19,35,48,.9); color: #fff; font: 15px system-ui, sans-serif; cursor: pointer; }
@@ -31,6 +34,13 @@
 <body>
 <canvas id="c" width="16" height="9"></canvas>
 <button id="switchWindow" type="button" hidden>Switch window</button>
+<div id="keyboardTools" hidden>
+  <div id="keyboardProbe" hidden>
+    <input id="probeField" aria-label="Keyboard test, press X" placeholder="X" readonly>
+    <span id="probeResult" role="status"></span>
+  </div>
+  <button id="keyboardCheck" type="button">Keyboard check</button>
+</div>
 <div id="castTools" hidden>
   <button id="castSound" type="button" hidden>Play audio</button>
   <button id="castControl" type="button" hidden>Enable control</button>
@@ -146,6 +156,71 @@ function show(text, ms) {
 }
 
 function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+
+// A test field in the viewer, isolated from host input. Only a fixed probe
+// crosses the socket, never the key event, field contents or a window title.
+const keyboardCheck = document.getElementById("keyboardCheck");
+const keyboardProbe = document.getElementById("keyboardProbe");
+const probeField = document.getElementById("probeField");
+const probeResult = document.getElementById("probeResult");
+let probeTimer, probeId = 0;
+keyboardProbe.hidden = true;
+function closeProbe() {
+  if (keyboardProbe.hidden) return;
+  clearTimeout(probeTimer);
+  probeId++;
+  keyboardProbe.hidden = true;
+  switchButton.disabled = false;
+  keyboardCheck.textContent = "Keyboard check";
+  probeField.value = "";
+  probeResult.textContent = "";
+}
+keyboardCheck.addEventListener("click", () => {
+  if (!keyboardProbe.hidden) {
+    closeProbe();
+    keyboardCheck.blur();
+    return;
+  }
+  if (switchButton.disabled) return;
+  pendingMove = null;
+  dropWheelCarry();
+  send({ t: "release" });
+  keyboardProbe.hidden = false;
+  switchButton.disabled = true;
+  keyboardCheck.textContent = "End check";
+  probeField.focus();
+});
+probeField.addEventListener("focus", () => {
+  probeResult.textContent = "Viewer focused. Press X here. No keys go to Windows during this check.";
+});
+probeField.addEventListener("blur", () => {
+  if (keyboardProbe.hidden) return;
+  clearTimeout(probeTimer);
+  probeId++;
+  probeField.value = "";
+  probeResult.textContent = "Test field lost focus. Select it and press X again.";
+});
+function checkKey(e, down) {
+  if (e.key === "Tab" || e.target === keyboardCheck) return;
+  e.preventDefault();
+  if (!down || e.repeat || !e.isTrusted || e.target !== probeField || e.code !== "KeyX" || mods(e).length) return;
+  probeField.value = "x";
+  probeResult.textContent = "Viewer received X. Waiting for the PC…";
+  clearTimeout(probeTimer);
+  const id = ++probeId;
+  send({ t: "keyboard-check", id });
+  probeTimer = setTimeout(() => {
+    probeResult.textContent = "Viewer received X. No PC reply. Check the connection and press X again.";
+  }, 3000);
+}
+function showProbe(m) {
+  if (keyboardProbe.hidden || m.id !== probeId) return;
+  clearTimeout(probeTimer);
+  const focus = { window: "Shared window in front.", display: "Active window on shared screen.",
+    elsewhere: "Focus outside the shared view.", unknown: "Window focus unknown." };
+  probeResult.textContent = "Viewer received X. PC replied. " + (m.enabled ? "Input enabled. " : "Input disabled. ") +
+    (focus[m.focus] || focus.unknown) + " Game input unverified.";
+}
 
 // Control belongs to one viewer connection. A new offer, lost focus or
 // reconnect always requires a fresh click inside this viewer.
@@ -370,6 +445,8 @@ async function connect() {
   ws.onclose = () => {
     dropWheelCarry();
     ws = null;
+    closeProbe();
+    document.getElementById("keyboardTools").hidden = true;
     if (casting) {
       stopControl();
       muteCast();
@@ -394,9 +471,10 @@ async function connect() {
 }
 
 function control(m) {
+  if (m.t === "keyboard-check") return showProbe(m);
   if (m.t === "pong") return onPong(m);
   if (m.t === "stats") return onStats(m);
-  if (m.t === "bench" && !casting) return bench(m);
+  if (m.t === "bench" && !casting && keyboardProbe.hidden) return bench(m);
   if (casting && m.t === "uibc") return castOffer(m);
   if (casting && m.t === "lpcm") {
     muteCast();
@@ -415,6 +493,7 @@ function control(m) {
     send({ t: "ack" });  // the ticket is spent only now
   } else if (m.t === "info") {
     stats.info = m;
+    document.getElementById("keyboardTools").hidden = host !== "windows" || !m.keyboardCheck;
     if (casting) {
       castTools.hidden = false;
       castSound.hidden = !m.lpcm;
@@ -477,7 +556,7 @@ function flushMove() {
   pendingMove = null;
 }
 function ignorePointer(e) {
-  if (!casting) return e.target === switchButton;
+  if (!casting) return e.target === switchButton || e.target === keyboardCheck || !keyboardProbe.hidden;
   return !controlling || !e.isTrusted || e.target !== c ||
     !(devices.includes("mouse") || devices.includes("singletouch"));
 }
@@ -535,7 +614,8 @@ function mods(e) {
   return ["shift", "ctrl", "alt", "meta"].filter(m => e[m + "Key"]);
 }
 function onKey(e, down) {
-  if (e.target === switchButton) return;  // let Enter/Space activate the button
+  if (!keyboardProbe.hidden) return checkKey(e, down);
+  if (e.target === switchButton || e.target === keyboardCheck) return;  // let Enter/Space activate the button
   if (casting) {
     if (!controlling || !e.isTrusted || e.target !== c || document.activeElement !== c) return;
     if (e.code === "Escape") return stopControl();
@@ -580,7 +660,7 @@ function bench(m) {
 }
 addEventListener("keydown", e => onKey(e, true));
 addEventListener("keyup", e => onKey(e, false));
-addEventListener("blur", () => { dropWheelCarry(); if (casting) stopControl(); else send({ t: "release" }); });
+addEventListener("blur", () => { dropWheelCarry(); closeProbe(); if (casting) stopControl(); else send({ t: "release" }); });
 if (casting) {
   document.addEventListener("visibilitychange", () => { if (document.hidden) stopControl(); });
   c.addEventListener("blur", () => { if (controlling) send({ t: "release" }); });
