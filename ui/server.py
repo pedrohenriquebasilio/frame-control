@@ -562,7 +562,7 @@ def run_helper(name, files, body, timeout=65):
     raise Failure(f"Couldn't copy Frame Control's {name} helper to the headset")
 
 
-COMFORT_FILES = ("frame_comfort.py", "frame_status.py", "frame_steam.py")
+COMFORT_FILES = ("frame_comfort.py", "frame_status.py", "frame_steam.py", "frame_drain.py")
 TRAVEL_FILES = ("frame_travel.py", "frame_steam.py")
 
 

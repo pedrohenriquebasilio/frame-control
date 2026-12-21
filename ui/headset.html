@@ -51,6 +51,10 @@ iframe{display:block;width:100%;height:560px;background:#0d1925;border:1px solid
 <div class="row"><button id="refresh">Refresh status</button><button id="statusScreenOpen" class="secondary">Large status screen</button><button id="gameMode" class="secondary">Return to Game Mode</button>
   <button id="screenshot" class="secondary">Save screenshot</button><button id="record" class="secondary">Start recording</button></div>
 <p id="actionStatus" role="status" aria-live="polite"></p>
+<section id="drainWarning" class="block" style="margin-top:14px;border-color:#ffd27a" hidden>
+  <p id="drainMessage" role="status"></p>
+  <button id="drainDismiss" class="secondary">Dismiss battery warning</button>
+</section>
 <section id="statusScreen" role="dialog" aria-modal="true" aria-labelledby="statusScreenTitle" hidden>
   <div class="row"><button id="statusScreenClose">Close status screen</button><button id="statusScreenRefresh" class="secondary">Refresh</button></div>
   <h2 id="statusScreenTitle">Frame status</h2>
@@ -161,14 +165,32 @@ async function api(path,body){const response=await fetch(path,{method:body?'POST
   headers:{'X-Frame-UI':key,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
   const data=await response.json();if(!response.ok){const error=Error(data.error||'Frame request failed');
     error.status=response.status;throw error;}return data;}
+let drainRevision=0;
+async function updateDrain(active, body={action:'status'}){
+  const panel=byId('drainWarning'), button=byId('drainDismiss'), revision=++drainRevision;
+  if(!active){panel.hidden=true;return;}
+  try{
+    const {drainWarning}=await api('/api/comfort',body);
+    if(revision!==drainRevision)return;
+    panel.hidden=!drainWarning;
+    if(!drainWarning)return;
+    const message=byId('drainMessage');
+    if(message.textContent!==drainWarning.message)message.textContent=drainWarning.message;
+    button.onclick=()=>updateDrain(true,{action:'dismiss',id:drainWarning.id});
+  }catch(error){
+    if(revision!==drainRevision)return;
+    panel.hidden=true;
+    if(body.action==='dismiss')byId('actionStatus').textContent=error.message;
+  }
+}
 async function refresh(){statusInFlight++;try{const status=latestStatus=await api('/api/status');
   byId('battery').textContent=status.battery?.percent==null?'Unavailable':`${status.battery.percent}%`;
   const free=status.disk?.home?.free;
   byId('storage').textContent=Number.isFinite(free)?`${(free/1e9).toFixed(1)} GB`:'Unavailable';
   byId('steamvr').textContent=status.services?.steamvr?'Running':'Unavailable';
   byId('message').textContent=`Frame OS ${status.os?.version||'unknown'} · Updated ${new Date().toLocaleTimeString()}`;
-  renderLargeStatus(status);
-  }catch(error){latestStatus=null;byId('message').textContent=error.message;renderLargeStatus(null,error.message);}
+  renderLargeStatus(status);updateDrain(status.comfortActive);
+  }catch(error){updateDrain(false);latestStatus=null;byId('message').textContent=error.message;renderLargeStatus(null,error.message);}
   finally{statusInFlight--;}}
 function renderLargeStatus(status,error=''){
   const battery=status?.battery?.percent;

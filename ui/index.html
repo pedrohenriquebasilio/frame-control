@@ -639,6 +639,14 @@
       <p class="hint">No session timer needed. Off when this page opens or you switch headsets. Uses normal status refreshes while the page is visible; no extra polling or headset changes. Two readings must confirm low charge and battery drain. One alert until charge recovers to 20%, with at least ten minutes between alerts.</p>
       <p id="desktopBatteryStatus" class="hint" role="status">Off.</p>
     </div>
+    <h3>Battery drain while plugged in</h3>
+    <p class="hint">Get one SteamVR notification after a minute of steady drain on USB power. Monitoring continues on the Frame until you stop it or restart the headset.</p>
+    <button class="small" id="drainStart" type="button">Monitor without a timer</button>
+    <div class="notice" id="drainNotice" style="margin-top:12px" hidden>
+      <span class="grow" id="drainMessage" style="min-width:min(240px,100%)" role="status"></span>
+      <button class="small" id="drainDismiss" type="button">Dismiss battery warning</button>
+    </div>
+    <h3>Timed session</h3>
     <form id="comfortForm">
       <div class="row" style="flex-wrap:wrap;gap:12px">
         <label>Session limit (minutes) <input id="sessionMinutes" type="number" min="1" max="240" value="30" required style="width:75px"></label>
@@ -646,7 +654,7 @@
         <label>Check in after <input id="stillMinutes" type="number" min="0" max="240" value="30" required style="width:75px"> active minutes</label>
       </div>
       <div class="row" style="flex-wrap:wrap;margin:14px 0;gap:14px">
-        <label><input id="batteryAlert" type="checkbox" checked> Alert on low battery</label>
+        <label><input id="batteryAlert" type="checkbox" checked> Alert on low battery and plugged-in drain</label>
         <label><input id="heatAlert" type="checkbox" checked> Alert on overheating</label>
         <button class="action small" id="sessionStart" type="submit">Start session</button>
         <button class="small" id="sessionCancel" type="button" disabled>Cancel session</button>
@@ -655,10 +663,10 @@
     </form>
     <p id="comfortStatus" role="status">Checking session…</p>
     <p id="comfortNotificationStatus" class="hint" role="status" hidden></p>
-    <p class="hint">A one-minute warning, then Steam Home. Games stay running: save and pause first. Keep this app open and connected for notifications.</p>
+    <p class="hint">Timed sessions give a one-minute warning, then open Steam Home. Games stay running: save and pause first. Keep this app open and connected for notifications.</p>
     <details class="hint"><summary>How sessions and alerts work</summary>
       <p>This is a reminder, not a parental lock. The timer continues on the Frame if you disconnect; a headset restart cancels it. Cancel before changing settings. Set break/check-in to 0 to turn them off.</p>
-      <p>Battery, heat and check-in alerts appear on connected companions during a session. Headset warnings and break reminders continue without a companion. iOS may suspend phone notifications in the background. Breaks and check-ins count SteamVR activity, not confirmed wear time.</p>
+      <p>Low battery, heat and check-in alerts appear on connected companions during a session. Plugged-in drain also shows a SteamVR notification without opening the dashboard. Headset warnings and break reminders continue without a companion. iOS may suspend phone notifications in the background. Breaks and check-ins count SteamVR activity, not confirmed wear time.</p>
     </details>
     <div id="comfortEvents" class="hint"></div>
     <span id="comfortAnnouncement" class="sr-only" aria-live="polite"></span>

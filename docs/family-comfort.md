@@ -45,6 +45,29 @@ recovery, missing readings, idle drain, timing and notification denial. See
 [recorded evidence](evidence/desktop-battery-comfort-2026-10-24.json). Native OS
 notification display, worn use and macOS/Windows packaging were not verified.
 
+## Battery drain while plugged in
+
+In **Tools → Family & comfort**, choose **Monitor without a timer**. This runs
+on the Frame until you choose **Stop monitoring** or restart the headset. It
+continues after disconnect and never opens Steam Home. For a timed session
+instead, leave **Alert on low battery and plugged-in drain** checked. Both
+modes use the same worker, so stop one before starting the other.
+
+One brief SteamVR notification appears after a minute of steady drain. The
+warning also appears in Family & comfort and in the optional Frame Control
+headset panel. **Dismiss battery warning** in either place silences that
+episode. The panel never opens automatically. SteamVR handles the transient
+notification and its presentation. If delivery fails, check Family & comfort.
+The existing 15% companion alerts are separate.
+
+The worker checks about every five seconds. It requires a USB supply reporting
+online, charge below 100%, battery status Discharging or Not charging, and
+signed battery power below −0.5 W. This uses the desktop alert's noise floor.
+Missing readings, gaps over 12 seconds, unplugging or recovery clear the
+warning and interrupt confirmation. Ten seconds of measured recovery or
+disconnection rearm it. A missing reading alone cannot rearm it. These
+readings show net drain under the current load and cannot identify its cause.
+
 ## Sessions
 
 Set a limit of 1–240 minutes, optional break and check-in intervals, then
@@ -114,7 +137,7 @@ available. The image includes private content visible to the wearer.
 
 ## What is installed
 
-The shared authenticated `/api/comfort` endpoint copies three bundled Python
+The shared authenticated `/api/comfort` endpoint copies four bundled Python
 files to `~/.cache/frame-control/comfort/<content-hash>/`. Session state and
 locks live in `~/.local/state/frame-control/comfort/`, with a private directory
 and 0600 state file. There is no network listener or system service. Cancel a
