@@ -110,6 +110,68 @@ class DrainTests(unittest.TestCase):
                     self.assertEqual(call.args[0][:2], [comfort.VRCMD, '--notify'])
                 self.assertEqual(drain.warning(s, now)['failed'], result != 'then_ok')
 
+    @unittest.skipUnless(os.name == 'posix', 'Frame notification executable')
+    def test_busy_result_survives_missing_reading_until_drain_reconfirms(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd = Path(tmp) / 'vrcmd'
+            calls = cmd.with_suffix('.calls')
+            cmd.write_text("""#!/bin/sh
+echo "$1" >> "$0.calls"
+if [ "$(wc -l < "$0.calls")" -eq 1 ]; then echo KeyInUse; else echo succeeded; fi
+""")
+            cmd.chmod(0o700)
+            s, display = monitor(), drain.Display(str(cmd))
+            for now in range(0, 181, 5):
+                step(s, now, None if now == 65 else LOSS)
+                display.update(s, now)
+                if display.proc:
+                    display.proc.wait(timeout=3)
+                if now == 125:
+                    self.assertEqual(calls.read_text().split(), ['--notify'])
+            self.assertEqual(calls.read_text().split(), ['--notify', '--notify'])
+            self.assertFalse(drain.warning(s, now)['failed'])
+
+    @unittest.skipUnless(os.name == 'posix', 'Frame worker uses flock')
+    def test_monitor_after_cancel_waits_for_previous_version_to_exit(self):
+        import fcntl
+        with tempfile.TemporaryDirectory() as tmp, patch.object(comfort, 'ROOT', Path(tmp)), \
+             patch.object(comfort, 'boot', return_value='boot'), patch.object(comfort, 'clock', return_value=0), \
+             patch.object(comfort.subprocess, 'Popen') as launch:
+            comfort.save(comfort.new_session(TIMED, 0, 'boot'))
+            with comfort.locked('worker.lock') as previous:
+                comfort.command({'action': 'cancel'})
+
+                def old_worker_wakes(_):
+                    # The previous release only knows timed sessions. It must still
+                    # see the cancellation when it wakes and takes state.lock.
+                    with comfort.locked(nonblocking=True):
+                        self.assertFalse(comfort.read_state()['active'])
+                        launch.assert_not_called()
+                        fcntl.flock(previous, fcntl.LOCK_UN)
+
+                # Simulate the inherited descriptor staying open in the child.
+                def spawn(*args, **kwargs):
+                    self.addCleanup(os.close, os.dup(kwargs['pass_fds'][0]))
+
+                launch.side_effect = spawn
+                with patch.object(comfort.time, 'sleep', side_effect=old_worker_wakes):
+                    started = comfort.command({'action': 'monitor'})
+                self.assertTrue(started['active'] and started['monitor'])
+                launch.assert_called_once()
+                with self.assertRaises(BlockingIOError), comfort.locked('worker.lock', nonblocking=True):
+                    self.fail('worker ownership lost during startup')
+
+    @unittest.skipUnless(os.name == 'posix', 'Frame worker uses flock')
+    def test_stuck_worker_leaves_cancelled_session_inactive(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(comfort, 'ROOT', Path(tmp)), \
+             comfort.locked('worker.lock'), patch.object(comfort.time, 'monotonic', side_effect=[0, 8]), \
+             patch.object(comfort.subprocess, 'Popen') as launch:
+            comfort.save({'active': False, 'id': 'cancelled'})
+            with self.assertRaisesRegex(ValueError, 'still stopping'):
+                comfort.command({'action': 'monitor'})
+            self.assertEqual(comfort.read_state(), {'active': False, 'id': 'cancelled'})
+            launch.assert_not_called()
+
     def test_usb_confirmation_excludes_unknown_and_peripheral_supplies(self):
         for kind, online, scope, result in [('Battery', '1', None, None), (None, '1', None, None),
                                             ('USB', '1', 'Device', None), ('USB', '0', None, False),

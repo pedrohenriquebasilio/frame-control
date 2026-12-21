@@ -76,14 +76,16 @@ class Display:
 
     def update(self, s, now):
         alert = warning(s, now)
-        if not alert or alert['id'] != self.episode:
+        d = s.get('drain', {})
+        if d.get('id') != self.episode:
             self.close()
-        if not alert:
-            return
-        d = s['drain']
+        # A transient gap hides the warning but keeps its episode. Reap any
+        # completed result before deciding whether we can send again.
         if self.proc is not None:
             if self.proc.poll() is None:
-                if now - self.started > 20:
+                if not alert:
+                    self.close()
+                elif now - self.started > 20:
                     self.close()
                     d['failed'] = True
                 return
@@ -95,7 +97,7 @@ class Display:
                 self.episode = None
             elif code or 'succeeded' not in output:
                 d['failed'] = True
-        if self.episode == alert['id']:
+        if not alert or self.episode == alert['id']:
             return
         self.episode = alert['id']
         self.started = now

@@ -224,10 +224,10 @@ def current(s, now):
     return out
 
 
-def watch():
+def watch(worker_fd=None):
     display = frame_drain.Display(VRCMD)
     try:
-        with locked('worker.lock', nonblocking=True) as worker:
+        with (os.fdopen(worker_fd, 'a') if worker_fd is not None else locked('worker.lock', nonblocking=True)):
             while True:
                 with locked():
                     s = read_state()
@@ -235,10 +235,6 @@ def watch():
                     current(s, now)
                     if not s.get('active'):
                         save(s)
-                        # Release ownership before state.lock: a concurrent start
-                        # cannot miss the gap between an old worker and its exit.
-                        import fcntl
-                        fcntl.flock(worker, fcntl.LOCK_UN)
                         return
                     try:
                         activity = None if s.get('monitor') else activity_level()
@@ -260,22 +256,41 @@ def watch():
                         s['error'] = error
                     save(s)
                 time.sleep(5)
-    except BlockingIOError:
-        pass  # another connection already started the single worker
     finally:
         display.close()
 
 
+@contextlib.contextmanager
+def reserve_worker():
+    # A cancelled worker (possibly from an older bundle) must see inactive state
+    # before we publish the next session. Leave state.lock free while it wakes.
+    with contextlib.ExitStack() as stack:
+        deadline = time.monotonic() + 7
+        while True:
+            try:
+                worker = stack.enter_context(locked('worker.lock', nonblocking=True))
+                break
+            except BlockingIOError:
+                with locked():
+                    if read_state().get('active'):
+                        raise ValueError('A session is already running. Cancel it before starting another.')
+                if time.monotonic() >= deadline:
+                    raise ValueError('Previous session worker is still stopping. Try again shortly.')
+                time.sleep(0.1)
+        yield worker
+
+
 def command(body):
     validate(body)
-    with locked():
+    starting = body['action'] in ('start', 'monitor')
+    with (reserve_worker() if starting else contextlib.nullcontext()) as worker, locked():
         s = read_state()
         now = clock()
         was_active = bool(s.get('active'))
         unreadable = bool(s.get('error')) and not (ROOT / 'session.json').exists()
         view = current(s, now)
         changed = (was_active and not s.get('active')) or unreadable
-        if body['action'] in ('start', 'monitor'):
+        if starting:
             if s.get('active'):
                 raise ValueError('A session is already running. Cancel it before starting another.')
             s = new_session(body, now, boot())
@@ -296,9 +311,12 @@ def command(body):
             changed = True
         if changed:
             save(s)
-        if body['action'] in ('start', 'monitor'):
+        if starting:
             try:
-                subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--watch'],
+                # Pass ownership across exec so no other worker can adopt the new state.
+                fd = worker.fileno()
+                subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--watch', str(fd)],
+                                 pass_fds=(fd,),
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                  start_new_session=True, close_fds=True)
             except OSError as e:
@@ -311,8 +329,8 @@ def command(body):
 
 
 if __name__ == '__main__':
-    if sys.argv[1:] == ['--watch']:
-        watch()
+    if len(sys.argv) == 3 and sys.argv[1] == '--watch':
+        watch(int(sys.argv[2]))
     else:
         try:
             if sys.argv[1:] == ['--home']:
