@@ -625,7 +625,7 @@ class LinkFailureProvenance(Base):
         # 10-minute window.
         self.serve()
         down = subprocess.CompletedProcess(["ssh"], 255, "", "ssh: connect to host 10.0.0.5 port 22: Connection timed out\r\n")
-        meta = {"label": "Test App", "game_id": 5, "shortcut": None}
+        meta = self.android._clean_meta({"package": "org.test", "label": "Test App", "instance": 123, "shortcut": 42})
         with mock.patch.object(frame_host, "run_ssh", return_value=down), \
                 mock.patch.object(self.android, "_meta_or_fail", return_value=meta), \
                 mock.patch.object(self.server.frame_titles, "ensure_utils"):
@@ -641,6 +641,15 @@ class LinkFailureProvenance(Base):
                 if e["event"] == "$exception"]
         # The comfort poll's own failure isn't one (see the next test).
         self.assertEqual(sent, [("POST /api/android launch", "frame_unreachable"), ("POST /api/android launch", "other")])
+
+    def test_android_launch_preserves_link_failure_during_metadata_lookup(self):
+        self.serve()
+        down = subprocess.CompletedProcess(["ssh"], 255, "", "ssh: connect to host frame port 22: Connection timed out\n")
+        with mock.patch.object(frame_host, "run_ssh", return_value=down):
+            status, _ = self.request("/api/android", {"action": "launch", "package": "org.test"})
+        self.assertEqual(status, 503)
+        self.assertEqual([e["properties"]["error_category"] for e in self.queued()
+                          if e["event"] == "$exception"], ["frame_unreachable"])
 
     def test_the_comfort_poll_meeting_an_unreachable_frame_is_not_sent(self):
         # 0.4.2: most reports were this poll (every 5 s) finding the headset asleep, away or

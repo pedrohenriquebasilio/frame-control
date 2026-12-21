@@ -1544,7 +1544,9 @@ def read_meta(pkg):
         return None
     try:
         return _parse_meta(ssh(f'cat {APPS_DIR}/{pkg}/meta.json 2>/dev/null || true'))
-    except FrameError:
+    except FrameError as e:
+        if getattr(e, 'frame_link_failed', False):
+            raise  # An unreachable headset cannot tell us whether the app is installed.
         return None
 
 
