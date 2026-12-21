@@ -73,8 +73,10 @@ the Frame, converted to `.mp4` there (without re-encoding) and copied to
   seconds later. SteamOS’s `ffmpeg` 7.0 can keep recording after SIGTERM or
   SIGINT. For interrupted copies, look for the timestamped `.mkv` or `.mp4`
   in the cache above, or `~/.cache/frame-control/headset-video/` for the
-  headset panel. The next start leaves these files in place. After recovery,
-  remove unneeded copies to reclaim space. If the name is already taken,
+  headset panel. Cache names include a random suffix so two recordings made
+  at the same clock time stay separate. The next start leaves these files
+  in place. After recovery, remove unneeded copies to reclaim space.
+  If the destination name is already taken,
   Frame Control adds a suffix to the new recording.
 
 Recording and **Live** can run together; both read the same device.

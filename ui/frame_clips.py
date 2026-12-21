@@ -66,7 +66,7 @@ VIDEO_RATE = 8  # Mbit/s at 1080p
 AUDIO_RATE = 160  # kbit/s AAC
 # Room for a full-length recording twice over (the .mkv, then the .mp4 made from it).
 NEED_KB = (VIDEO_RATE * 1000 + AUDIO_RATE) * MAX_SECONDS // 8 * 2 + 512 * 1024
-REC_NAME = re.compile(r"rec-\d{8}-\d{6}", re.ASCII)
+REC_NAME = re.compile(r"(?P<base>rec-\d{8}-\d{6})(?:-[0-9a-f]{16})?", re.ASCII)
 _WORK_PATH = re.compile(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*", re.ASCII)
 
 
@@ -143,9 +143,13 @@ def finish_command(name, work=WORK):
     work = _check_work(work)
     if not isinstance(name, str) or not REC_NAME.fullmatch(name):
         raise ValueError(f"bad recording name {name!r}")
+    # FFmpeg -n can exit zero when the output already exists. Only publish a
+    # nonempty private remux, and keep the MKV if the cache name is taken.
     return (f"cd \"$HOME/{work}\" || exit 1; "
             f"[ -s {name}.mkv ] || {{ echo 'The recording is empty' >&2; exit 1; }}; "
-            f"ffmpeg -hide_banner -loglevel error -nostdin -n -i {name}.mkv -map 0 -c copy -movflags +faststart {name}.mp4 "
+            "out=$(mktemp .remux-XXXXXXXXXX) || exit 1; trap 'rm -f \"$out\"' EXIT; "
+            f"ffmpeg -hide_banner -loglevel error -nostdin -y -i {name}.mkv -map 0 -c copy -movflags +faststart -f mp4 \"$out\" "
+            f"&& [ -s \"$out\" ] && [ ! -d {name}.mp4 ] && ln \"$out\" {name}.mp4 "
             f"&& rm -f {name}.mkv && wc -c < {name}.mp4")
 
 
@@ -210,9 +214,10 @@ class Recorder:
             out = self.run(probe_command() if self.work == WORK else probe_command(self.work), 30)
             audio = "audio=1" in out
             name = recording_name()
+            # Clocks can repeat and a failed copy leaves its source in the cache.
+            cache_name = f"{name}-{secrets.token_hex(8)}"
             errors = tempfile.TemporaryFile()
-            proc = self.open_channel(record_command(name, audio) if self.work == WORK else
-                                     record_command(name, audio, work=self.work), errors)
+            proc = self.open_channel(record_command(cache_name, audio, work=self.work), errors)
             lines = _line_reader(proc.stdout)
             if not _video_started(lines):
                 _end(proc)
@@ -237,7 +242,7 @@ class Recorder:
             self._state = {"state": "recording", "name": name, "audio": audio, "started": time.time(),
                            "limit": MAX_SECONDS}
         try:
-            self.start_thread(lambda: self._watch(proc, name, audio, lines, errors))
+            self.start_thread(lambda: self._watch(proc, cache_name, audio, lines, errors))
         except BaseException:
             _end(proc)
             _close(errors)
@@ -319,7 +324,8 @@ class Recorder:
         _make_room(self.folder, size)
         incoming = Path(tempfile.mkdtemp(prefix=".incoming-", dir=self.folder))
         try:
-            staged = incoming / f"{name}.mp4"
+            base = REC_NAME.fullmatch(name)["base"]
+            staged = incoming / f"{base}.mp4"
             self.fetch(f"{self.work}/{name}.mp4", staged)
             copied = staged.stat().st_size
             if not copied or (size and copied != size):
@@ -331,7 +337,7 @@ class Recorder:
                     destination.touch(exist_ok=False)
                     break
                 except FileExistsError:
-                    destination = self.folder / f"{name}-{secrets.token_hex(3)}.mp4"
+                    destination = self.folder / f"{base}-{secrets.token_hex(3)}.mp4"
             try:
                 os.replace(staged, destination)
             except OSError:
