@@ -128,6 +128,7 @@ class ServerGuards(unittest.TestCase):
             ('/what-next-card.js', 'text/javascript', b'FrameWhatNextCard'),
             ('/phone-ui.js', 'text/javascript', b'FramePhoneUI'),
             ('/travel-ui.js', 'text/javascript', b'FrameTravelUI'),
+            ('/vr-compare.js', 'text/javascript', b'FrameVrCompare'),
         ):
             with self.subTest(path=path):
                 status, headers, payload = self.request('GET', path)

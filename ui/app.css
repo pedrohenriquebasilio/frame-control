@@ -304,6 +304,23 @@
   .batt .state.low { color: var(--bad); } .batt .state.draining { color: var(--text); }
   .batt .detail { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
   button.chip { height: 32px; padding: 0 12px; font-size: 13px; }
+
+  #vrCompare { margin-top: 18px; border-block: 1px solid #ffffff16; padding: 16px 0; }
+  #vrCompare h3 { margin: 0 auto 0 0; }
+  #vrCompare label { display: grid; gap: 4px; flex: 1 1 200px; font-size: 13px; }
+  #vrCompare table { width: 100%; margin-top: 14px; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  #vrCompare :is(th, td) { padding: 7px 3px; text-align: center; }
+  #vrCompare th:first-child { text-align: left; font-weight: 400; color: var(--muted); }
+  #vrCompare th[scope=col]:not(:first-child) { width: 23%; white-space: nowrap; vertical-align: bottom; }
+  #vrCompare th button { display: block; min-width: min(100%, 104px); margin: 5px auto 0; padding: 0 6px; }
+  #vrCompare tbody tr:nth-child(odd) { background: #0003; }
+  #vrCompare tbody tr:last-child td { font-weight: 600; color: var(--bright); }
+  #vrCompare #vrResult { color: var(--link); }
+  @media (max-width: 520px) {
+    #vrCompare table, #vrCompare th button { font-size: 12px; }
+    #vrCompare :is(th, td) { padding-inline: 1px; overflow-wrap: anywhere; }
+  }
+
   .stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1px; margin-top: 14px; border-radius: 3px; overflow: hidden; }
   .stats > .stat:last-child:nth-child(odd) { grid-column: 1 / -1; }
   .stat { background: rgba(0,0,0,.18); padding: 10px 12px; min-width: 0; }

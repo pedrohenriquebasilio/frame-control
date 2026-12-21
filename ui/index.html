@@ -611,6 +611,34 @@
       <button class="small" id="hudStop">Close HUD</button>
     </div>
     <div class="hint">The HUD is ours and uses the Frame’s built-in tools. Place its panel with SteamVR’s Float in World or controller docking controls. It updates every two seconds until closed.</div>
+    <div id="vrCompare">
+      <div class="row"><h3>Compare VR views</h3><button class="small" id="vrReset" disabled>Reset samples</button></div>
+      <p class="sub">Keep the same game, host and route. Open each view in the headset and press Sample under its name. Keep it visible until the reading appears. Changing the setup clears the readings.</p>
+      <div class="row">
+        <label>Game route
+          <select id="vrRoute">
+            <option value="">Choose a route…</option>
+            <option value="local">Standalone on Frame</option>
+            <option>Steam Wireless Adapter</option>
+            <option>Wi-Fi</option>
+            <option>Other stream</option>
+          </select>
+        </label>
+        <label id="vrHostLabel" hidden>Streaming host
+          <input id="vrHost" type="text" maxlength="64" autocomplete="off" placeholder="PC name or nickname">
+        </label>
+      </div>
+      <table aria-label="Headset timing by view">
+        <thead><tr><th scope="col">Headset timing</th>
+          <th scope="col">Game<button class="small action" id="vrGame" aria-label="Sample game" disabled>Sample</button></th>
+          <th scope="col">Dashboard<button class="small action" id="vrDashboard" aria-label="Sample dashboard" disabled>Sample</button></th>
+          <th scope="col">Desktop<button class="small action" id="vrDesktop" aria-label="Sample desktop" disabled>Sample</button></th>
+        </tr></thead>
+        <tbody id="vrReadings"></tbody>
+      </table>
+      <div class="hint" role="status" id="vrResult"></div>
+      <div class="hint">Each sample measures SteamVR on the Frame for about 200 ms. A positive difference means longer frames than in the game. SteamVR can’t tell us a menu’s own FPS or the streaming route. If only menus stutter, leave game quality unchanged.</div>
+    </div>
     <h3>Playspace and seated comfort</h3>
     <p class="sub" id="comfortNote">Tracking-origin controls are not available yet: reversible changes still need an idle-headset test. Use SteamVR’s recenter and room setup for now. A seated origin only affects apps that use seated tracking; it cannot force a game into seated mode.</p>
     <div class="hint">For motion comfort, choose snap-turn, teleport movement and a movement vignette in each game’s settings. SteamVR has no verified universal snap-turn or locomotion-vignette switch.</div>
@@ -4399,6 +4427,8 @@ window.frameCustomArtwork = FrameCustomArtwork.mount({
 </script>
 <script src="/travel-ui.js"></script>
 <script>window.FrameTravelUI?.attach({$, api, act});</script>
+<script src="/vr-compare.js"></script>
+<script>window.frameVrComparison = FrameVrCompare({$, api, connection: () => HOST.mobile ? {local: true} : connUI.link.s});</script>
 <script src="/control-center.js"></script>
 <script>
 window.frameControlCenter = FrameControlCenter.mount({document, api, refresh, refreshAudio: refreshAfterAudio,

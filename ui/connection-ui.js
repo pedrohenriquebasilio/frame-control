@@ -1023,6 +1023,7 @@
     function onConnection(s) {
       const prev = link.s;
       link.s = s; link.live = !s.local; link.lastData = Date.now();
+      win.frameVrComparison?.connectionChanged();
       link.offset = Date.now() / 1000 - s.now;
       if (!link.live) return;
       const devId = s.device && s.device.id;

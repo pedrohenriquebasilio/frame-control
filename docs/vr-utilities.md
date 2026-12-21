@@ -11,7 +11,7 @@ checks below. The PR stays draft.
 
 ## Our performance HUD
 
-On **Home → VR performance** (folded until you open it), the app shows a timestamped sample
+On **Tools → VR tools**, the app shows a timestamped sample
 with each status refresh (30 seconds, or Refresh). **Open HUD in headset**
 starts our text HUD as a gamescope panel, refreshed every two seconds. In the
 SteamVR dashboard, select **Frame Control HUD**, then Float in World or dock
@@ -53,6 +53,31 @@ The optional HUD copies only `frame_status.py` and `frame_vr.py` into
 its own xterm, avoiding other threads' windows. Stop checks both PID and Linux
 process start time before sending SIGTERM. It does not stop Steam or SteamVR,
 edit their settings, install a service, or need sudo.
+
+## Compare VR views
+
+Under **Compare VR views**, choose standalone play or the game stream's route.
+For a stream, enter a nickname for the host PC. Keep that PC, route, game
+and quality settings fixed. Frame Control can check its own connection to the
+headset, but [the game stream can take a different route](connection-faq.md).
+
+1. With the game visible, press **Sample** under **Game** and wait for the reading.
+2. Open the SteamVR dashboard and sample **Dashboard**. Show the desktop and
+   sample **Desktop** the same way. You can repeat any column.
+3. Compare the compositor frame times. A positive difference means frames
+   took longer on average than in the game sample. If only the menus stutter, leave game
+   quality unchanged and repeat the affected view to check the result.
+
+Each press requests a fresh 200 ms OpenVR sample from the Frame. The column
+names describe what you were looking at. SteamVR reports headset output and
+client timing, which cannot isolate an overlay's own frame rate or measure
+stream latency. Equal frame times can still hide a sluggish menu. **N/A** means
+a metric was unavailable. A dash means there is no sample or no valid comparison.
+
+The samples and PC nickname stay in this page. Regular status refreshes leave
+them alone. **Reset samples**, changing the setup or switching the headset
+clears the comparison. On desktop, reconnecting also clears it. No HUD,
+settings changes or additional software are required.
 
 ## Playspace, seated height and recenter: paused
 
