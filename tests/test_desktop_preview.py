@@ -32,6 +32,11 @@ class Preview(unittest.TestCase):
         self.config.write_text('[Autologin]\nSession=plasma.desktop\n')
         self.targets = ('active', 'inactive')
         self.running = set()
+        self.env = dict(XDG_RUNTIME_DIR=self.folder.name, DBUS_SESSION_BUS_ADDRESS='bus')
+        if os.name == 'nt':
+            lock = patch.object(remote, '_preview_lock', contextlib.nullcontext)
+            lock.start()
+            self.addCleanup(lock.stop)
         for p in (patch.object(remote, 'SDDM_CONFS', (str(self.config),)),
                   patch.object(remote, '_session_target', side_effect=lambda u: self.targets[remote.SESSION_TARGETS.index(u)]),
                   patch.object(remote, '_running', side_effect=lambda name, **kw: name in self.running)):
@@ -49,7 +54,7 @@ class Preview(unittest.TestCase):
 
     def test_bounded_preview_recheck_and_manual_revert(self):
         with patch.object(remote, '_preview_command', side_effect=[IDLE, '', ACTIVE, ACTIVE, ACTIVE, ACTIVE, '', IDLE]) as run, \
-                patch.object(remote, '_user_env', return_value=dict(XDG_RUNTIME_DIR=self.folder.name, DBUS_SESSION_BUS_ADDRESS='bus')), \
+                patch.object(remote, '_user_env', return_value=self.env), \
                 patch.object(remote.os, 'access', return_value=True), patch.object(remote.shutil, 'which', return_value='ok'), \
                 patch.object(remote.time, 'monotonic', return_value=11):
             state = remote.desktop_preview()
@@ -74,7 +79,7 @@ class Preview(unittest.TestCase):
         with patch.object(remote, '_preview_command', return_value=IDLE) as run, \
                 patch.object(remote.os, 'access', return_value=True) as access, \
                 patch.object(remote.shutil, 'which', return_value='ok'), \
-                patch.object(remote, '_user_env', return_value=dict(XDG_RUNTIME_DIR=self.folder.name)):
+                patch.object(remote, '_user_env', return_value=self.env):
             for self.targets in (('inactive', 'active'), ('active', 'unknown'), ('active', 'active'),
                                  ('not-found', 'not-found')):
                 self.running = {'gamescope'}
@@ -98,21 +103,51 @@ class Preview(unittest.TestCase):
 
     def test_revert_refuses_an_unrelated_service_even_with_the_same_name(self):
         for data in (IDLE, ACTIVE.replace('Frame Control', 'Other'), ACTIVE.replace('3min', 'infinity')):
-            with patch.object(remote, '_preview_command', return_value=data) as run:
+            with patch.object(remote, '_user_env', return_value=self.env), \
+                    patch.object(remote, '_preview_command', return_value=data) as run:
                 with self.assertRaises(ValueError):
                     remote.desktop_revert(TOKEN)
                 self.assertEqual(run.call_count, 1)
                 self.assertEqual(run.call_args.args[0][2], 'show')
 
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Frame user runtime lock')
+    def test_expiry_between_check_and_stop_cannot_kill_a_replacement(self):
+        # A second SSH helper sees an idle unit after A expires, before A's stop reaches systemd.
+        replacement = ACTIVE.replace(TOKEN, 'b' * 32)
+        current = ACTIVE
+
+        def manager(args, timeout=5):
+            nonlocal current
+            if args[0] == 'systemd-run':
+                current = replacement
+            elif args[2] == 'show':
+                return current
+            elif args[2] == 'stop':
+                current = IDLE
+                with self.assertRaisesRegex(ValueError, 'in progress'):
+                    remote.desktop_preview()
+            return ''
+
+        with patch.object(remote, '_preview_command', side_effect=manager), \
+                patch.object(remote, '_user_env', return_value=self.env), \
+                patch.object(remote.os, 'access', return_value=True), patch.object(remote.shutil, 'which', return_value='ok'):
+            self.assertFalse(remote.desktop_revert(TOKEN)['preview'])
+            second = remote.desktop_preview()['preview']
+            self.assertEqual(second['id'], 'b' * 32)
+            with self.assertRaisesRegex(ValueError, 'changed or ended'):
+                remote.desktop_revert(TOKEN)
+            self.assertEqual(remote._preview()['id'], second['id'])
+
     def test_failed_launch_or_readback_never_retries_without_the_timer(self):
         with patch.object(remote, 'session', return_value={'can_preview': True}), \
-                patch.object(remote, '_user_env', return_value=dict(XDG_RUNTIME_DIR='/fake', DBUS_SESSION_BUS_ADDRESS='bus')):
+                patch.object(remote, '_user_env', return_value=self.env):
             for replies in ([None], ['', IDLE]):
                 with patch.object(remote, '_preview_command', side_effect=replies) as run:
                     with self.assertRaises(ValueError):
                         remote.desktop_preview()
                     self.assertEqual(run.call_count, len(replies))
-        with patch.object(remote, '_preview_command', side_effect=[ACTIVE, None]):
+        with patch.object(remote, '_user_env', return_value=self.env), \
+                patch.object(remote, '_preview_command', side_effect=[ACTIVE, None]):
             with self.assertRaisesRegex(ValueError, 'automatic close'):
                 remote.desktop_revert(TOKEN)
 
@@ -144,7 +179,7 @@ class Preview(unittest.TestCase):
 
             ssh.side_effect = run
             with patch.object(remote, 'session', side_effect=lambda: dict(mode='game', can_preview=True)), \
-                    patch.object(remote, '_user_env', return_value=dict(XDG_RUNTIME_DIR='/fake', DBUS_SESSION_BUS_ADDRESS='bus')), \
+                    patch.object(remote, '_user_env', return_value=self.env), \
                     patch.object(remote, '_preview_command', side_effect=['', ACTIVE, ACTIVE, '']):
                 start = server.backup_action(dict(action='desktop-preview', attempt='new', confirm=True))
                 self.assertEqual(start['preview']['id'], TOKEN)
@@ -156,6 +191,8 @@ class Preview(unittest.TestCase):
                          'Opt in on Linux with a user systemd manager')
     def test_user_manager_closes_a_standin_without_a_client(self):
         unit = 'fc-test-' + uuid.uuid4().hex + '.service'
+        lock = Path(remote._user_env()['XDG_RUNTIME_DIR']) / (unit + '.lock')
+        self.addCleanup(lock.unlink, missing_ok=True)
         dummy = Path(self.folder.name) / 'dummy'
         dummy.write_text('#!/bin/sh\nexec sleep 60\n')
         dummy.chmod(0o700)

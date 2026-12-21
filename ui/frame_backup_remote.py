@@ -15,6 +15,7 @@ Paths are relative to the home folder, with '/' separators, everywhere: in archi
 manifest and in `check`. Nothing here deletes a file. `restore` replaces only files named in
 its archive, and first copies each one it replaces under PREVIOUS/<stamp>/.
 """
+import contextlib
 import hashlib
 import json
 import os
@@ -668,7 +669,26 @@ def session():
             'session_targets': targets, 'mode_source': source}
 
 
+@contextlib.contextmanager
+def _preview_lock():
+    """Serialize SSH helpers on the Frame. The unit name can be reused as soon as its timer expires."""
+    import fcntl  # Only the Linux headset runs these commands.
+    path = Path(_user_env()['XDG_RUNTIME_DIR']) / (PREVIEW_UNIT + '.lock')
+    # Keep the same inode across calls. Closing the descriptor releases the lock, even on exit.
+    with path.open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError('A desktop preview change is in progress. Check again in a moment.')
+        yield
+
+
 def desktop_preview():
+    with _preview_lock():
+        return _start_preview()
+
+
+def _start_preview():
     state = session()
     if not state['can_preview']:
         raise ValueError('Preview unavailable. Check for an open desktop and check Game Mode again.')
@@ -690,11 +710,12 @@ def desktop_preview():
 
 
 def desktop_revert(token):
-    preview = _preview()
-    if not preview or preview['id'] != token:
-        raise ValueError('The preview changed or ended. Check again.')
-    if _preview_command(['systemctl', '--user', 'stop', PREVIEW_UNIT], timeout=20) is None:
-        raise ValueError('Could not confirm the preview stopped. Wait for automatic close and check again.')
+    with _preview_lock():
+        preview = _preview()
+        if not preview or preview['id'] != token:
+            raise ValueError('The preview changed or ended. Check again.')
+        if _preview_command(['systemctl', '--user', 'stop', PREVIEW_UNIT], timeout=20) is None:
+            raise ValueError('Could not confirm the preview stopped. Wait for automatic close and check again.')
     return session()
 
 
