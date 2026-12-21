@@ -57,6 +57,7 @@ import frame_catalog  # noqa: E402
 import frame_clips  # noqa: E402
 import frame_autosync  # noqa: E402
 import frame_devices  # noqa: E402
+import frame_dictation  # noqa: E402
 import frame_artwork  # noqa: E402
 import frame_steamgriddb
 import frame_comfort  # noqa: E402
@@ -1457,6 +1458,7 @@ def android(body):
 # ---- Universal reference import for externally sideloaded apps --------------
 
 server_ssh.register_route_hook(frame_existing.clear_scans)
+server_ssh.register_route_hook(frame_dictation.reset)
 
 
 def _active_device_id():
@@ -2949,6 +2951,7 @@ POST = {
         "/api/telemetry": frame_telemetry.update_settings, "/api/telemetry/event": frame_telemetry.page_event,
         "/api/contact": frame_contact.save, "/api/contact/prompt": frame_contact.prompt,
         "/api/voice": frame_voice.download,
+        "/api/dictation": lambda body: frame_dictation.action(body, _active_device_id(), ssh),
         "/api/report/preview": report_preview, "/api/report": report_send, "/api/macview": macview_action, "/api/panels": panels_action,
         "/api/devices": lambda body: devices_post(body),
         "/api/setup/discover": lambda body: setup_discover(body),
@@ -3041,7 +3044,7 @@ class Handler(BaseHTTPRequestHandler):
     timeout = 60  # per socket operation, so a stalled client can't hold a thread
 
     def log_message(self, fmt, *args):
-        if getattr(self, 'path', '').partition('?')[0] == '/api/headset/phone-screen':
+        if getattr(self, 'path', '').partition('?')[0] in ('/api/headset/phone-screen', '/api/dictation'):
             return
         sys.stderr.write("%s %s\n" % (self.command, fmt % args))
 
@@ -3202,7 +3205,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_bytes((HERE / 'setup-wizard.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/community-card.js":
                 self.send_bytes((HERE / 'community-card.js').read_bytes(), 'text/javascript; charset=utf-8')
-            elif path in ("/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/voice-worker.js", "/phone-ui.js", "/travel-ui.js", "/phone-calls.js"):
+            elif path in ("/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/dictation.js", "/voice-worker.js", "/phone-ui.js", "/travel-ui.js", "/phone-calls.js"):
                 self.send_bytes((HERE / path[1:]).read_bytes(), 'text/javascript; charset=utf-8')
             elif path in VOICE_VENDOR:
                 name, ctype = VOICE_VENDOR[path]

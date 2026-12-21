@@ -14,9 +14,10 @@
   // The microphone at 16 kHz mono, collected until stop() hands back the samples.
   async function record(getUserMedia, AudioContextClass) {
     const stream = await getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
-    const ctx = new AudioContextClass({ sampleRate: RATE });
+    let ctx;
     const chunks = [];
     try {
+      ctx = new AudioContextClass({ sampleRate: RATE });
       const code = 'registerProcessor("frame-capture", class extends AudioWorkletProcessor {'
         + ' process(i) { if (i[0] && i[0][0]) this.port.postMessage(i[0][0].slice()); return true; } })';
       const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
@@ -26,7 +27,7 @@
       ctx.createMediaStreamSource(stream).connect(node);
     } catch (e) {
       stream.getTracks().forEach(t => t.stop());
-      ctx.close();
+      ctx?.close();
       throw e;
     }
     return {
@@ -53,6 +54,7 @@
     setTimer = (fn, ms) => setTimeout(fn, ms),
     clearTimer = id => clearTimeout(id),
     maxSeconds = MAX_SECONDS,
+    onPhase = () => {},
   }) {
     // gen changes when the card closes: anything still on its way (the model, the microphone,
     // a transcription) is then dropped instead of carrying on behind the closed card.
@@ -65,6 +67,7 @@
       button.setAttribute('aria-pressed', phase === 'recording' ? 'true' : 'false');
       // Not disabled while busy: a disabled button loses focus, and the same key must stop it.
       button.setAttribute('aria-disabled', phase === 'preparing' || phase === 'transcribing' ? 'true' : 'false');
+      onPhase(phase);
     }
 
     async function ensureModel(gen) {

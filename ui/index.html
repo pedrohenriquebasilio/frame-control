@@ -677,6 +677,25 @@
       <button class="small" id="padOn">Turn on</button>
     </div>
     <p class="sub" id="padIntro">Use this computer's keyboard and mouse in the panel you're using in the headset.</p>
+    <details id="dictation" hidden>
+      <summary>Dictate into a headset app</summary>
+      <p class="sub">Focus a regular text field on the Frame. Speak into this computer’s microphone, then review your words and the destination. Audio stays on this computer.</p>
+      <div class="row">
+        <button id="dictDownload" hidden>Download Whisper (44 MB)</button>
+        <button id="dictTalk" hidden style="touch-action:none">Hold to talk</button>
+        <span id="dictStatus" class="sub" role="status"></span>
+      </div>
+      <div id="dictReview" hidden>
+        <p>Destination · <strong id="dictTarget"></strong></p>
+        <div class="row">
+          <textarea id="dictDraft" rows="3" aria-label="Review dictated text" maxlength="1000" spellcheck="false" autocomplete="off"></textarea>
+          <button id="dictCheck">Check field</button>
+          <button id="dictInsert" class="action" disabled>Insert text</button>
+          <button id="dictDiscard">Discard</button>
+        </div>
+      </div>
+      <p class="hint">Only named, editable fields that the app exposes to accessibility tools are supported. Passwords are skipped. Frame Control never presses Enter.</p>
+    </details>
     <div id="padBody" hidden>
     <div class="pad-area" id="padArea" tabindex="0" role="application" aria-label="Trackpad for the Frame">
       <div class="pad-hint" id="padHint"></div>
@@ -4277,7 +4296,7 @@ connUI = FrameConnectionUI.mount({
     clearViewerState: () => captureUI?.clearViewerState(),
     resetShots: () => captureUI?.resetShots(),
     resetClips: () => captureUI?.resetClips(),
-    padReset: () => inputPad?.padReset(),
+    padReset: () => { window.frameDictation?.reset(); inputPad?.padReset(); },
     ctrlReset: () => inputPad?.ctrlReset(),
     padStart: () => inputPad?.padStart(),
     getPadState: () => inputPad?.pad?.state || "off",
@@ -4447,6 +4466,17 @@ const setupFirstRun = window.frameSetupWizard.checkFirstRun();
 </script>
 <script src="/community-card.js"></script>
 <script src="/voice-input.js"></script>
+<script src="/dictation.js"></script>
+<script>
+if (window.frameApp?.voice && typeof AudioWorkletNode !== "undefined" && typeof WebAssembly !== "undefined") {
+  window.frameDictation = FrameDictation.mount({
+    $, api, window, document, voice: FrameVoiceInput,
+    micAccess: () => window.frameApp.voice.micAccess(),
+    startRecording: () => FrameVoiceInput.record(c => navigator.mediaDevices.getUserMedia(c), AudioContext),
+    transcribe: FrameVoiceInput.workerTranscriber(Worker),
+  });
+}
+</script>
 <script src="/thanks-card.js"></script>
 <script src="/what-next-card.js"></script>
 <script>

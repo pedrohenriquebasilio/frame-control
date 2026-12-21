@@ -95,6 +95,8 @@ const REQUIRED = [
   "ui/thanks-card.js",
   "ui/what-next-card.js",
   "ui/voice-input.js",
+  "ui/dictation.js",
+  "ui/frame_dictation.py",
   "ui/voice-worker.js",
   "ui/frame_voice.py",
   "ui/vendor/transformers-4.3.2/transformers.min.js",

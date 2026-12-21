@@ -39,6 +39,28 @@ Ctrl+Alt+T needs a desktop terminal shortcut, for example. Browser/OS intercepti
 focus and app bindings still apply. The separate Capture viewer retains its
 existing Command-to-Ctrl mapping; this page describes **Keyboard and trackpad**.
 
+## Dictate into a headset app
+
+In the desktop app, open **Keyboard and trackpad → Dictate into a headset app**.
+Leave keyboard capture off. If needed, choose **Download Whisper (44 MB)** once.
+Focus a text field on the Frame without selecting any text. Hold **Hold to talk**
+with the pointer or Space and speak into the computer's microphone when
+**Listening** appears. Release to review, or press Esc to discard. Recording
+stops after 30 seconds.
+
+Check the destination and edit the draft to a single line. **Insert text**
+inserts at the caret without pressing Enter. **Discard** clears the draft.
+The field check expires after one minute. If focus changes, use **Check field**
+and review the destination again. If insertion is unconfirmed, check the app
+before trying again because some text may have arrived.
+
+This requires one foreground gamescope window whose process exposes a named,
+focused, editable text field through AT-SPI and the Frame's system Python D-Bus
+bindings. Password fields, ambiguous focus and incomplete checks block insertion.
+Browser pages, Discord, games and nested desktops may not expose a matching
+field. Frame Control relies on the app's accessibility information. Only use
+this with trusted apps and ordinary text. There is no global typing fallback.
+
 ## Windows: video works but input fails
 
 If **Keyboard and trackpad** reports `[WinError 206] The filename or extension

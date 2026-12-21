@@ -268,6 +268,15 @@ kept in Frame Control's data folder under `voice-model`. On macOS the system
 asks once whether Frame Control may use the microphone. On Windows it follows
 **Settings → Privacy & security → Microphone**.
 
+**Dictate into a headset app** uses the same local model and offers a separate
+download button if needed. Audio stays on this computer. On release or after
+30 seconds, Frame Control checks the focused field on the headset over SSH.
+It shows the app and field names without reading the field's text. The draft
+stays on this computer until you choose **Insert text**. Then the headset
+rechecks the destination and inserts only if it matches. Frame Control does
+not save or log the audio or draft. The receiving app can process text as you
+type, including sending search suggestions or saving drafts.
+
 ## Contact email (optional)
 
 Frame Control never needs an email address. If you'd like to leave one, there
