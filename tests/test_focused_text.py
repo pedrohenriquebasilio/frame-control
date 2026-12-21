@@ -146,6 +146,36 @@ DUMP
         self.assertFalse(self.device.keys)
         self.assertIsNone(self.device.device)
 
+    def test_pad_and_live_input_cannot_interrupt_a_confirmed_line(self):
+        def between_characters():
+            if len(self.keys) == 2:
+                for send, event in ((server.remote_input, {'specialKey': 2}),
+                                    (server.remote_input, {'singleclick': True}),
+                                    (server.remote_input, {'key': 'é'}),
+                                    (server.remote_touch, {'key': 15, 'down': True}),
+                                    (server.remote_touch, {'button': 'left'})):
+                    self.assertFalse(send({'events': [event]})['sent'])
+                touch.assert_not_called()
+                self.assertFalse(server._kde_queue)
+                # A held key from a different client can still be released.
+                self.assertTrue(server.remote_input({'events': [{'keyCode': 29, 'down': False}]})['sent'])
+                touch.assert_called_once_with([{'key': 29, 'down': False}])
+            return True
+
+        self.device.pump.side_effect = between_characters
+        with patch.object(server._touch, 'send', return_value={'state': 'ready', 'sent': True}) as touch:
+            self.assertEqual(self.send(self.preview(), 'ab'), {'state': 'sent'})
+            self.assertEqual(self.keys, [(30, True), (30, False), (48, True), (48, False)])
+            self.assertTrue(server.remote_input({'events': [{'specialKey': 2}]})['sent'])
+            touch.assert_called_with([{'key': 15, 'down': True}, {'key': 15, 'down': False}])
+
+    def test_input_resumes_after_failed_send(self):
+        preview = self.preview()
+        with patch.object(server, 'ssh', side_effect=server.Failure('lost')), self.assertRaises(server.Failure):
+            self.send(preview)
+        with patch.object(server._touch, 'send', return_value={'state': 'ready', 'sent': True}):
+            self.assertTrue(server.remote_touch({'events': [{'text': 'ok'}]})['sent'])
+
     def test_expiry_route_change_busy_and_no_secret_in_error(self):
         for mock in (patch.object(server, '_kde_route', object()), patch.object(server, '_kde_queue', [{}]),
                      patch.object(server_input.time, 'monotonic', return_value=1e12),

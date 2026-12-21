@@ -164,6 +164,8 @@ const keyboardProbe = document.getElementById("keyboardProbe");
 const probeField = document.getElementById("probeField");
 const probeResult = document.getElementById("probeResult");
 let probeTimer, probeId = 0;
+// Keep only physical codes still held locally, even across End check or blur.
+const probeKeys = new Set();
 keyboardProbe.hidden = true;
 function closeProbe() {
   if (keyboardProbe.hidden) return;
@@ -614,7 +616,16 @@ function mods(e) {
   return ["shift", "ctrl", "alt", "meta"].filter(m => e[m + "Key"]);
 }
 function onKey(e, down) {
-  if (!keyboardProbe.hidden) return checkKey(e, down);
+  if (!keyboardProbe.hidden) {
+    if (down) probeKeys.add(e.code);
+    else probeKeys.delete(e.code);
+    return checkKey(e, down);
+  }
+  if (probeKeys.has(e.code)) {
+    if (!down || !e.repeat) probeKeys.delete(e.code);
+    // A fresh down after blur also recovers from a lost keyup.
+    if (!down || e.repeat) return e.preventDefault();
+  }
   if (e.target === switchButton || e.target === keyboardCheck) return;  // let Enter/Space activate the button
   if (casting) {
     if (!controlling || !e.isTrusted || e.target !== c || document.activeElement !== c) return;

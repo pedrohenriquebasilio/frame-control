@@ -174,7 +174,19 @@ except Exception:
     print('{"state":"interrupted"}')
 """)
 _focus_lock = threading.Lock()
+_focused_typing = threading.Event()
 _preview = None
+
+
+def _typing_conflict(touch, slow=()):
+    # Called under _pad_send_lock. Only pure releases may pass, so a key
+    # or button held by a different client can still be let go.
+    if _focused_typing.is_set() and (slow or any(
+            event.get("down") is not False or set(event) not in ({"key", "down"}, {"button", "down"})
+            for event in touch)):
+        return {"state": "error", "sent": False, "focusBusy": True,
+                "message": "Focused typing in progress. Input discarded."}
+    return None
 
 
 def focused_text(body):
@@ -200,8 +212,12 @@ def focused_text(body):
             if (not preview or preview[0] is not route or preview[1] < time.monotonic()
                     or preview[2] != body.get("preview")):
                 raise Failure("Check focus again before typing", 409)
-            if _get("typed_in_kde")([]) or time.time() < _get("_typed_until"):
-                raise Failure("Wait for earlier typing to finish, then check focus again", 409)
+            # Admit atomically with pad and Live Control batches. Never hold
+            # the shared input locks over the SSH round trip.
+            with _get("_pad_send_lock"):
+                if _get("typed_in_kde")([]) or time.time() < _get("_typed_until"):
+                    raise Failure("Wait for earlier typing to finish, then check focus again", 409)
+                _focused_typing.set()
             request["target"] = preview[3]
         here = _get("HERE")
         payload = [(here / name).read_text(encoding="utf-8") for name in ("frame_touch.py", "frame_text.py")]
@@ -218,6 +234,7 @@ def focused_text(body):
             result["preview"] = token
         return result
     finally:
+        _focused_typing.clear()
         _focus_lock.release()
 
 
@@ -701,6 +718,9 @@ def remote_input(body):
     # order: either agent may synchronously capture its route during send().
     with _get("_route_lock"), _get("_pad_send_lock"):
         touch, slow = _get("pad_events")(events, _get("typed_in_kde")(events))
+        conflict = _typing_conflict(touch, slow)
+        if conflict:
+            return conflict
         with _get("_kde_lock"):
             blocked = slow and (_get("_kde_error") or len(_get("_kde_queue")) + len(slow) > _get("KDE_QUEUE_LIMIT"))
         if blocked:
@@ -999,7 +1019,15 @@ def remote_touch(body):
     if not isinstance(events, list) or len(events) > batch_limit:
         raise Failure(f"events must be a list of at most {batch_limit}", 400)
     validate = _get("touch_event")
-    return _get("_touch").send([validate(e) for e in events])
+    touch = [validate(e) for e in events]
+    with _get("_route_lock"), _get("_pad_send_lock"):
+        conflict = _typing_conflict(touch)
+        if conflict:
+            return conflict
+        status = _get("_touch").send(touch)
+        if status.get("sent"):
+            _get("_note_typed")(touch)
+        return status
 
 
 def _on_route_change():

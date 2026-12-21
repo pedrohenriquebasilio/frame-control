@@ -44,6 +44,7 @@
 
   const isMoveEvent = e => ("fx" in e || "dx" in e) && !("button" in e) && !("key" in e);
   const isRelease = e => ("button" in e || "key" in e) && e.down === false;
+  const padRelease = e => e.singlerelease || (e.keyCode && e.down === false);
   const isMove = e => Object.keys(e).every(k => k === "dx" || k === "dy");
 
   function ctrlKeepable(events) {
@@ -466,6 +467,7 @@
     }
 
     async function padStart() {
+      if (typing) return;
       clientPreferences.set("padUsed", "1");
       const gen = shared.devGen;
       padShow({ state: "starting" });
@@ -474,7 +476,8 @@
     }
 
     function padSend(event) {
-      const releasing = event.singlerelease || (event.keyCode && event.down === false);
+      const releasing = padRelease(event);
+      if (typing && !releasing) return;
       const room = pad.queue.length < 200 || releasing;
       const reconnecting = ["starting", "pairing", "installing", "waiting"].includes(pad.state) && room;
       const release = releasing && pad.state !== "off";
@@ -486,12 +489,18 @@
     }
 
     function padKeep(events) {
-      pad.queue = [...events, ...pad.queue].filter(e => !isMove(e)).filter((e, i) => i < 200 || e.singlerelease || (e.keyCode && e.down === false));
+      pad.queue = [...events, ...pad.queue].filter(e => !isMove(e)).filter((e, i) => i < 200 || padRelease(e));
     }
 
     // One shot, separate from live Control and padFlush's retry queue.
     const printable = /^[ -~]{1,500}$/;
-    let preview = null, focusRun = 0, expiry;
+    let preview = null, focusRun = 0, expiry, typing = false;
+    function setTyping(active) {
+      typing = active;
+      $("padBody").inert = active;
+      $("padOn").disabled = active;
+    }
+
     function resetFocus(message = "") {
       focusRun++;
       clearTimer(expiry);
@@ -514,11 +523,11 @@
     async function focusAction(action) {
       const check = action === "check";
       const body = { action };
-      if ($("focusCheck").disabled) return;
+      if (typing || $("focusCheck").disabled) return;
       if (!check) {
         if (!preview || !$("focusSafe").checked) return;
         if (preview.device !== win.connDevice) return resetFocus("Headset changed. Check focus again.");
-        if (pad.captured || pad.keys.size || padKeyboardBusy() || ctrl.on) {
+        if (pad.captured || pad.held || touches.size || pad.keys.size || padKeyboardBusy() || ctrl.on || ctrl.sending || ctrl.queue.length) {
           return resetFocus("Stop capture and Live Control, wait for queued keys, then check focus again.");
         }
         body.preview = preview.token;
@@ -531,6 +540,7 @@
       resetFocus(check ? "Checking the headset…" : "Checking focus again and typing…");
       $("focusCheck").disabled = true;
       const seq = focusRun, device = win.connDevice;
+      if (!check) setTyping(true);
       try {
         const r = await api("/api/input/focus", body, device);
         if (seq !== focusRun) return;
@@ -560,6 +570,8 @@
       } catch {
         if (seq === focusRun) resetFocus(check ? "Couldn’t check focus. Reconnect and try again."
           : "Typing unconfirmed. Check for partial text and wait for earlier input before checking focus again.");
+      } finally {
+        if (!check) setTyping(false);
       }
     }
 
@@ -586,6 +598,12 @@
       try {
         const status = await api("/api/input", { events });
         if (gen !== shared.devGen) return;
+        if (status.focusBusy) {
+          // Another client is typing. Don't replay a stale Tab or click.
+          pad.queue = [...events, ...pad.queue].filter(padRelease);
+          toast(status.message, true);
+          return;
+        }
         if (!status.sent) padKeep(events);
         if (status.state !== "ready" || status.queued) padShow(status);
       } catch (e) {
@@ -641,6 +659,7 @@
     }
 
     function padKeyboardBusy() {
+      if (typing) return true;
       if (!pad.queued && !pad.sending && !pad.queue.length) return false;
       if ($("padHint")) $("padHint").textContent = "Wait for queued input to finish before capturing keys or sending a shortcut.";
       return true;

@@ -208,6 +208,50 @@ else {
     assert.equal(f.el('clipText').value,'');
     assert.equal(f.el('focusActions').hidden,true);
   });
+  test('pad controls stay idle until the confirmed request settles, including on failure',async()=>{
+    for (const action of ['focusType','focusTest']) {
+      const calls=[];
+      let finish;
+      const f=fixture(async(path,body)=>{
+        calls.push(path);
+        if (body.action==='check') return {surface:'desktop',preview:'one'};
+        if (path==='/api/input') return {state:'ready',sent:true};
+        return new Promise((resolve,reject)=>{finish=()=>action==='focusType'?resolve({state:'sent'}):reject(new Error());});
+      });
+      f.context.pad.captured=false;
+      await f.el('focusCheck').onclick();
+      f.el('clipText').value='ab';
+      f.el('focusSafe').checked=true;
+      f.el('focusSafe').onchange();
+      const pending=f.el(action).onclick();
+      const tab=()=>f.fire('#pad .pad-keys','click',{target:{closest:()=>({dataset:{padKey:'2'}})}});
+      tab();
+      f.shortcut('paste');
+      f.fire('padType','beforeinput',{inputType:'insertText',data:'x'});
+      assert.deepEqual(calls,['/api/input/focus','/api/input/focus']);
+      assert.deepEqual(f.ui.pad.queue,[]);
+      assert.equal(f.el('padBody').inert,true);
+      finish();
+      await pending;
+      assert.equal(f.el('padBody').inert,false);
+      tab();
+      assert.equal(calls.at(-1),'/api/input');
+    }
+  });
+  test('a competing client drops rejected presses and only retries releases',async()=>{
+    const sent=[];
+    const f=fixture(async(path,body)=>{
+      sent.push(body.events);
+      return sent.length===1 ? {state:'error',sent:false,focusBusy:true} : {state:'ready',sent:true};
+    });
+    f.ui.padSend({specialKey:2});
+    f.ui.padSend({singleclick:true});
+    f.ui.padSend({keyCode:29,down:false});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(sent,[[{specialKey:2}],[{keyCode:29,down:false}]]);
+    assert.deepEqual(f.ui.pad.queue,[]);
+    assert.equal(f.ui.pad.state,'ready');
+  });
   test('host-reserved shortcut note and controls live inside the typing tool',()=>{
     const section=between('id="pad"','</section>');
     for(const text of ['padShortcut','padSendShortcut','Esc stops mouse/keyboard capture','Alt+Tab','Command sends Linux Super']) assert.ok(section.includes(text),text);

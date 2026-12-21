@@ -100,6 +100,24 @@ for (const host of ['mac', 'windows']) {
   assert.equal(messages.at(-1).t, 'k');
 }
 
+for (const exit of ['end', 'blur']) {
+  const {elements, key, messages, control, info, events} = await open('windows');
+  control({...info, keyboardCheck: true});
+  elements.keyboardCheck.click();
+  for (const code of ['KeyX', 'KeyB']) key({target: elements.probeField, code});
+  if (exit === 'end') elements.keyboardCheck.click();
+  else events.blur();
+  const up = code => events.keyup({target: elements.c, code, isTrusted: true, preventDefault() {}});
+  for (const code of ['KeyX', 'KeyB']) {
+    key({code, repeat: true});
+    up(code);
+  }
+  assert.equal(messages.some(m => m.t === 'k'), false, 'probe repeats and releases stay local');
+  key({code: 'KeyX', key: 'x'});
+  up('KeyX');
+  assert.deepEqual(messages.filter(m => m.t === 'k').map(m => m.e), ['down', 'up']);
+}
+
 const {ws, messages, events, elements, blocks, key, control, info} = await open('miracast');
 const {castControl, castSound, c} = elements;
 assert.equal(elements.switchWindow.hidden, true);
