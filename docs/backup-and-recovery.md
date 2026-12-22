@@ -192,10 +192,39 @@ already identical are left alone. Android app data goes through the existing
 
 ## Stuck in Desktop Mode
 
-On the Frame, Game Mode is gamescope running Steam, and the Linux desktop
-normally runs *inside* it as one panel (`steamos-nested-desktop`, see
-[how-the-frame-works.md](how-the-frame-works.md#the-layer-cake)). If that panel
-is what you see, you're already in Game Mode: close it from the Steam dashboard.
+On your computer, connect to the Frame and open **Tools → Backup & recovery →
+Desktop & return to VR → Check**. You can do this even if you can't see the
+desktop in the headset.
+
+- **Preview running** — choose **Close preview now**, or wait three minutes
+  from launch. If you lose the connection, the headset still closes the
+  preview. Reconnect and choose **Check** to find it again or verify it ended.
+- **Game Mode (VR)** — you're already in VR. Close an ordinary desktop panel
+  from the Steam dashboard. Frame Control only stops previews it launched.
+- **Full Desktop Mode** — save your work, choose **Return to Game Mode** and
+  confirm. Wait for the session to restart, reconnect and choose **Check**
+  again. Look for **Game Mode (VR)** on both lines.
+
+**Next restart** shows the SteamOS login preference separately. If it still
+says Desktop Mode, the desktop can come back on restart. Use the same Return
+button once Desktop Mode is running. A one-login selection requests the
+desktop once. If the preference is unknown, don't count on a restart to
+restore VR. A backup restore or app rollback doesn't reset the login choice.
+
+### Try the desktop once
+
+In Game Mode, choose **Preview desktop once · 3 min**. This opens SteamOS's
+[nested desktop](how-the-frame-works.md#the-layer-cake) with its stock display
+settings. It leaves the login preference and display defaults alone. If the
+panel is blank, wait for it to close. Save work before the countdown ends.
+Shutdown can take another 15 seconds. The timer covers the preview service
+and its processes. It cannot undo settings you change inside the desktop.
+
+Preview requires an unambiguous Game Mode session, no existing desktop panel,
+the SteamOS `steamos-nested-desktop` launcher and a user service manager that
+can enforce a runtime limit. There is no untimed fallback.
+
+### How Check works
 
 Full Desktop Mode is a different session. **Check** reads the main user's
 systemd session targets over SSH: `gamescope-session.target` and
@@ -224,10 +253,10 @@ the new session has started.
 
 If the button can't help, or the headset isn't reachable:
 
-1. **Restart it:** hold Power about 10 seconds until the light goes off, then
-   power on. On the Steam Deck, **Switch to Desktop** starts a one-shot
-   Desktop Mode session, so a restart brings Game Mode back. That the Frame
-   behaves the same is **inferred**, not tested.
+1. **If the headset is unresponsive**, wait for any preview to end first.
+   If it remains stuck, hold Power about 10 seconds until the light goes off,
+   then power on. Unsaved work can be lost. Restarting does not clear a
+   persistent Desktop Mode preference.
 2. **Over SSH** (Developer Mode on), run Valve's switch yourself:
    `ssh frame steamosctl switch-to-game-mode` (verified on SteamOS 0.5.6).
    Older images may instead provide `steamos-session-select gamescope` or
@@ -241,6 +270,12 @@ If the button can't help, or the headset isn't reachable:
    `Erase User Data` is a factory reset.
 
 ## Verification
+
+Run `python3 -m unittest discover -s tests -p 'test_desktop_preview*.py'` for
+the preview guards, commands and isolated Chrome recovery flow. On Linux with
+a user systemd manager, set `FRAME_TEST_USER_SYSTEMD=1` to also run a timed
+stand-in process in a disposable service. These tests don't verify panel
+visibility, a headset reboot or a change of startup preference.
 
 `tests/test_backup.py` runs the headset-side script (`ui/frame_backup_remote.py`)
 for real against a folder laid out like the Frame's home, with only SSH faked:

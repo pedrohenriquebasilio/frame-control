@@ -8,11 +8,14 @@ so stdin is free for the archive or file list. Commands:
   check                stdin JSON {"parts": [{"id", "files": [paths], "sha256": [hashes]}]}
   restore PART STAMP   stdin tar.gz: write that part's restorable files, keeping replaced ones
   session              JSON: Game Mode or Desktop Mode, and the switch command on this image
+  desktop-preview      Start a bounded nested desktop in Game Mode
+  desktop-revert ID    Stop only the preview seen by the caller
 
 Paths are relative to the home folder, with '/' separators, everywhere: in archives, in the
 manifest and in `check`. Nothing here deletes a file. `restore` replaces only files named in
 its archive, and first copies each one it replaces under PREVIOUS/<stamp>/.
 """
+import contextlib
 import hashlib
 import json
 import os
@@ -24,6 +27,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import zlib
 
 # FRAME_BACKUP_HOME: the tests point this at a folder laid out like the Frame's home.
@@ -534,18 +538,25 @@ def restore(part, stamp, source, snapshot=None, archive_hash=None):
 
 SDDM_CONFS = ('/etc/sddm.conf.d/zz-steamos-autologin.conf', '/etc/sddm.conf.d/steamos.conf')
 SESSION_TARGETS = ('gamescope-session.target', 'plasma-workspace-wayland.target')
+PREVIEW_UNIT = 'frame-control-desktop-preview.service'
+PREVIEW_DESCRIPTION = 'Frame Control desktop preview'
+PREVIEW_SECONDS = 180
+NESTED_DESKTOP = '/usr/bin/steamos-nested-desktop'
+
+
+def _user_env():
+    runtime = '/run/user/%d' % os.getuid()
+    return dict(os.environ, XDG_RUNTIME_DIR=runtime,
+                DBUS_SESSION_BUS_ADDRESS='unix:path=%s/bus' % runtime)
 
 
 def _session_target(unit):
     """Read the main user's manager, not a nested Plasma session bus over SSH."""
-    runtime = '/run/user/%d' % os.getuid()
-    env = dict(os.environ, XDG_RUNTIME_DIR=runtime,
-               DBUS_SESSION_BUS_ADDRESS='unix:path=%s/bus' % runtime)
     try:
         result = subprocess.run(['systemctl', '--user', 'show', unit,
                                  '--property=LoadState', '--property=ActiveState'],
                                 capture_output=True, text=True, encoding='utf-8', errors='replace',
-                                timeout=5, env=env)
+                                timeout=5, env=_user_env())
     except (OSError, subprocess.TimeoutExpired):
         return 'unknown'
     if result.returncode:
@@ -564,10 +575,38 @@ def _running(name, full=False):
     pattern = (r'^([^ ]*/)?((ba|da|z)?sh +([^ ]*/)?)?%s( |$)' % re.escape(name)
                if full else name)
     try:
-        return subprocess.call(['pgrep', '-f' if full else '-x', pattern], stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=5) == 0
+        code = subprocess.call(['pgrep', '-f' if full else '-x', pattern], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=5)
+        return code == 0 if code in (0, 1) else None
     except (OSError, subprocess.TimeoutExpired):
-        return False
+        return None
+
+
+def _preview_command(args, timeout=5):
+    try:
+        result = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=_user_env())
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def _preview():
+    """A missing unit is idle. Never adopt a different service or assume a failed probe is idle."""
+    raw = _preview_command(['systemctl', '--user', 'show', PREVIEW_UNIT,
+                            '-p', 'LoadState,ActiveState,Transient,InvocationID,ActiveEnterTimestampMonotonic',
+                            '-p', 'Description,RuntimeMaxUSec'])
+    props = dict(line.split('=', 1) for line in (raw or '').splitlines() if '=' in line)
+    if props.get('LoadState') == 'not-found':
+        return {}
+    token = props.get('InvocationID', '')
+    started = props.get('ActiveEnterTimestampMonotonic', '')
+    if (props.get('Transient') == 'yes' and props.get('ActiveState') == 'active'
+            and props.get('Description') == PREVIEW_DESCRIPTION
+            and props.get('RuntimeMaxUSec') not in (None, '', 'infinity')
+            and re.fullmatch('[0-9a-f]{32}', token) and started.isdecimal()):
+        remaining = PREVIEW_SECONDS - (time.monotonic() - int(started) / 1_000_000)
+        return {'id': token, 'seconds': max(0, int(remaining))}
+    return None
 
 
 def session():
@@ -575,13 +614,23 @@ def session():
     for path in SDDM_CONFS:
         try:
             text = Path(path).read_text(encoding='utf-8', errors='replace')
-        except OSError:
+        except FileNotFoundError:
             continue
+        except OSError:
+            # An unreadable override could supersede the base preference.
+            break
         if conf is None:
             conf = path
-        m = re.search(r'^[ \t]*Session[ \t]*=[ \t]*(\S*)', text, re.M)
-        if m:
-            conf, configured = path, (m.group(1) or None)
+        entries = []
+        section = None
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith('['):
+                section = line
+            elif section == '[Autologin]' and line.partition('=')[0].strip() == 'Session':
+                entries.append(line.partition('=')[2].strip())
+        if entries:
+            conf, configured = path, (entries[0] or None) if len(entries) == 1 else None
             break
     selector = next((s for s in ('steamosctl', 'holo-session-select', 'steamos-session-select') if shutil.which(s)), None)
     # On the Frame gamescope's process is named gamescope-wl (seen on build 20261015.6141207),
@@ -589,8 +638,9 @@ def session():
     gamescope = (_running('gamescope') or _running('gamescope-wl') or
                  _running('start-gamescope-session', full=True))
     plasma = _running('plasmashell')
-    nested = (_running('holo-nested-desktop', full=True) or
-              _running('steamos-nested-desktop', full=True))  # scripts: process name is the shell's
+    # Scripts have the shell's process name. A failed probe cannot establish that the panel is closed.
+    scripts = (_running('holo-nested-desktop', full=True), _running('steamos-nested-desktop', full=True))
+    nested = any(scripts)
     targets = {unit: _session_target(unit) for unit in SESSION_TARGETS}
     game, desktop = (targets[unit] for unit in SESSION_TARGETS)
     mode = 'unknown'
@@ -603,13 +653,70 @@ def session():
         # Older images have neither target. A compositor plus Plasma is ambiguous:
         # Desktop Mode's steamvr-plasma.service also runs gamescope and nested scripts.
         source = 'legacy-processes'
-        if gamescope and not plasma and not nested:
+        if gamescope and plasma is False and not nested and None not in scripts:
             mode = 'game'
-        elif plasma and not gamescope and not nested:
+        elif plasma and gamescope is False and not nested and None not in scripts:
             mode = 'desktop'
+    preview, available = None, False
+    if mode == 'game' and source == 'session-targets' and os.access(NESTED_DESKTOP, os.X_OK):
+        preview = _preview()
+        available = (preview == {} and plasma is False and not nested and None not in scripts
+                     and bool(shutil.which('systemd-run'))
+                     and not (Path(_user_env()['XDG_RUNTIME_DIR']) / 'nested_plasma').exists())
     return {'mode': mode, 'gamescope': gamescope, 'plasma': plasma, 'nested_desktop': nested,
+            'preview': preview, 'can_preview': available,
             'configured': configured, 'config_file': conf, 'selector': selector,
             'session_targets': targets, 'mode_source': source}
+
+
+@contextlib.contextmanager
+def _preview_lock():
+    """Serialize SSH helpers on the Frame. The unit name can be reused as soon as its timer expires."""
+    import fcntl  # Only the Linux headset runs these commands.
+    path = Path(_user_env()['XDG_RUNTIME_DIR']) / (PREVIEW_UNIT + '.lock')
+    # Keep the same inode across calls. Closing the descriptor releases the lock, even on exit.
+    with path.open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError('A desktop preview change is in progress. Check again in a moment.')
+        yield
+
+
+def desktop_preview():
+    with _preview_lock():
+        return _start_preview()
+
+
+def _start_preview():
+    state = session()
+    if not state['can_preview']:
+        raise ValueError('Preview unavailable. Check for an open desktop and check Game Mode again.')
+    env = _user_env()
+    # One atomic transient service. The headset enforces the deadline even if SSH disappears.
+    args = ['systemd-run', '--user', '--unit=' + PREVIEW_UNIT, '--collect', '--service-type=exec',
+            '--description=' + PREVIEW_DESCRIPTION,
+            '--property=RuntimeMaxSec=%ds' % PREVIEW_SECONDS, '--property=TimeoutStopSec=15s',
+            '--property=KillMode=control-group', '--property=PartOf=gamescope-session.target',
+            '--setenv=DISPLAY=:0', '--setenv=XDG_SESSION_TYPE=x11', '--setenv=XDG_CURRENT_DESKTOP=gamescope',
+            '--setenv=XDG_RUNTIME_DIR=' + env['XDG_RUNTIME_DIR'],
+            '--setenv=DBUS_SESSION_BUS_ADDRESS=' + env['DBUS_SESSION_BUS_ADDRESS'], NESTED_DESKTOP]
+    if _preview_command(args, timeout=15) is None:
+        raise ValueError('Could not confirm preview launch. Check again before retrying.')
+    state.update(preview=_preview(), can_preview=False)
+    if not state['preview']:
+        raise ValueError('Could not verify the preview. Check again before retrying.')
+    return state
+
+
+def desktop_revert(token):
+    with _preview_lock():
+        preview = _preview()
+        if not preview or preview['id'] != token:
+            raise ValueError('The preview changed or ended. Check again.')
+        if _preview_command(['systemctl', '--user', 'stop', PREVIEW_UNIT], timeout=20) is None:
+            raise ValueError('Could not confirm the preview stopped. Wait for automatic close and check again.')
+    return session()
 
 
 def main(argv):
@@ -627,8 +734,13 @@ def main(argv):
             print(json.dumps(restore(args[0], args[1], sys.stdin.buffer, *args[2:])))
         elif cmd == 'session':
             print(json.dumps(session()))
+        elif cmd == 'desktop-preview' and not args:
+            print(json.dumps(desktop_preview()))
+        elif cmd == 'desktop-revert' and len(args) == 1:
+            print(json.dumps(desktop_revert(args[0])))
         else:
-            sys.stderr.write('usage: plan | pack PART | check | restore PART STAMP | session\n')
+            sys.stderr.write('usage: plan | pack PART | check | restore PART STAMP | session | '
+                             'desktop-preview | desktop-revert ID\n')
             return 2
     except (OSError, ValueError, EOFError, tarfile.TarError, zlib.error) as error:
         sys.stderr.write(str(error) + '\n')
