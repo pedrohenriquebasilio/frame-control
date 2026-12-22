@@ -3002,6 +3002,7 @@ def setup_discover(body):
             port=body.get("port", 22),
             devkit_port=frame_setup.DEVKIT_PORT,
             link=LINK,
+            default_alias=FRAME,
         )
     except frame_setup.SetupError as e:
         raise Failure(str(e), 400) from None

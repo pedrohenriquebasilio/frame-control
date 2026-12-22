@@ -183,8 +183,9 @@ final class FrameDiscovery {
     }
 
     /// Addresses on this device's own /24 that serve Valve's devkit properties.
-    /// At most once a minute, 32 at a time.
-    func scan() async -> [String] {
+    /// At most once a minute, 32 at a time. A scan whose attempt was replaced meanwhile
+    /// doesn't count, so the attempt that replaced it can still run its own.
+    func scan(isCurrent: () -> Bool = { true }) async -> [String] {
         guard Date() >= nextScan else { return [] }
         let hosts = FrameNetwork.scanHosts(Self.interfaces())
         var found: [String] = []
@@ -200,7 +201,7 @@ final class FrameDiscovery {
                 next()
             }
         }
-        guard !Task.isCancelled else { return [] }
+        guard !Task.isCancelled, isCurrent() else { return [] }
         scanned = FrameNetwork.label(hosts)
         nextScan = Date().addingTimeInterval(60)
         return found.sorted { (FrameNetwork.ipv4($0) ?? 0) < (FrameNetwork.ipv4($1) ?? 0) }

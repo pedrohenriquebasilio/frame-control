@@ -121,6 +121,31 @@ test("with several headsets answering, the user chooses which one to pair", asyn
   assert.match(document.getElementById("setupDiscoverMsg").textContent, /Select yours/);
 });
 
+test("a scanned device is only filled in when the server says no Frame is paired yet", async () => {
+  const scanned = { host: "192.168.1.60", ip: "192.168.1.60", port: 22, devkit_reachable: true, ssh_reachable: true, source: "scan" };
+  const discovered = async (res, row = scanned) => {
+    const { document } = makeDom();
+    const ctrl = wizard.mount({ document, api: async () => ({ candidates: [row], ...res }), storage: makeStorage() });
+    await ctrl.open({ reason: "menu", autoDiscover: false });
+    await ctrl.discover();
+    return id => document.getElementById(id);
+  };
+  // No flag at all is an answer the wizard can't rely on either.
+  for (const res of [{ prefill_scan: false }, {}]) {
+    const get = await discovered(res);
+    assert.equal(get("setupHost").value, "");
+    assert.match(get("setupDiscoverMsg").textContent, /might not be your Frame\. Select it below/);
+    assert.match(get("setupCandidates").innerHTML, /192\.168\.1\.60/);
+    get("setupCandidates").onclick({ target: { closest: () => ({ dataset: { swHost: "192.168.1.60", swPort: "22" } }) } });
+    assert.equal(get("setupHost").value, "192.168.1.60");
+  }
+  assert.equal((await discovered({ prefill_scan: true }))("setupHost").value, "192.168.1.60");
+  // A Frame that announced itself or answered at a saved address is filled in as before.
+  for (const source of ["mdns", "saved", "config"]) {
+    assert.equal((await discovered({ prefill_scan: false }, { ...scanned, source }))("setupHost").value, "192.168.1.60");
+  }
+});
+
 test("2-step wizard discovers headset, polls waiting_for_pairing_mode, and completes pairing", async () => {
   const { document } = makeDom();
   const calls = [];

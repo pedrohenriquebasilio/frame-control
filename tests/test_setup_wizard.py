@@ -1147,6 +1147,57 @@ class SetupServerEndpointsTests(unittest.TestCase):
             self.assertEqual(res["status"], "unreachable")
             self.assertEqual(res["devkit_port"], closed_port)
 
+    def test_scan_result_is_filled_in_only_when_nothing_is_paired(self):
+        devices, config, pins = self.reg.path, self.ssh_dir / "config", self.ssh_dir / fd.PIN_DIR
+
+        def paired():
+            self.reg.add_device("frame", hosts=["192.168.1.50"])
+
+        def other_paired():
+            self.reg.add_device("frame-2", hosts=["192.168.1.51"])
+
+        def unreadable(path):
+            path.mkdir()  # reading it fails for root too, unlike chmod
+
+        block = "# >>> steam-frame (frame-2) >>>\nHost frame-2\n  HostName 192.168.1.51\n# <<< steam-frame (frame-2) <<<\n"
+        cases = {
+            "nothing saved": (lambda: None, True),
+            "no devices left": (lambda: devices.write_text('{"devices": []}'), True),
+            "someone else's SSH entry": (lambda: config.write_text("Host nas\n  HostName 192.168.1.9\n"), True),
+            "a paired Frame, asleep": (paired, False),
+            "another paired Frame, asleep": (other_paired, False),
+            "a managed SSH entry": (lambda: config.write_text(block), False),
+            "a hand-written SSH entry": (lambda: config.write_text("Host frame\n  HostName 192.168.1.50\n"), False),
+            "a saved key": (lambda: (pins.mkdir(), (pins / "d1").write_text("")), False),
+            "a list that can't be read": (lambda: unreadable(devices), False),
+            "a damaged list": (lambda: devices.write_text('{"devices": ['), False),
+            "a list of the wrong shape": (lambda: devices.write_text('{"devices": {}}'), False),
+            "an entry that can't be used": (lambda: devices.write_text('{"devices": [{"id": "d1"}]}'), False),
+            "SSH settings that can't be read": (lambda: unreadable(config), False),
+            "SSH settings ssh rejects": (lambda: config.write_text("Host frame\n  NotAnOption x\n"), False),
+            "saved keys that can't be read": (lambda: pins.write_text(""), False),
+        }
+        for name, (prepare, prefill) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                self.ssh_dir = Path(d) / "ssh"
+                self.ssh_dir.mkdir()
+                devices, config, pins = Path(d) / "devices.json", self.ssh_dir / "config", self.ssh_dir / fd.PIN_DIR
+                self.reg = fd.Registry(path=devices, config=config)
+                with mock.patch.dict(os.environ, {"FRAME_CONTROL_SSH_DIR": str(self.ssh_dir)}):
+                    prepare()
+                    self.reg = fd.Registry(path=devices, config=config)
+                    with mock.patch.object(self.srv, "LINK", FakeLink(self.reg)), \
+                            mock.patch.object(fc, "scan_devkits", return_value=["192.168.1.60"]), \
+                            mock.patch.object(fs, "_resolve_ip", side_effect=lambda host, port: None if host[0].isalpha() else host), \
+                            mock.patch.object(fs, "_tcp_probe", side_effect=lambda ip, port, timeout: (ip == "192.168.1.60", 1)), \
+                            mock.patch.object(fc, "fetch_login", return_value="steamos"):
+                        code, _, raw = self.request("POST", "/api/setup/discover", {}, headers={
+                            "X-Frame-UI": "1", "Content-Type": "application/json"})
+                self.assertEqual(code, 200)
+                found = json.loads(raw)
+                self.assertEqual([(c["host"], c["source"]) for c in found["candidates"]], [("192.168.1.60", "scan")])
+                self.assertIs(found["prefill_scan"], prefill)
+
     def test_wizard_activates_only_the_approved_target_once(self):
         def post(body):
             code, _, raw = self.request('POST', '/api/setup/pair-devkit', body,

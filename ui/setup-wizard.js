@@ -434,11 +434,15 @@
           const best = state.candidates[0];
           // With several headsets answering, which one to pair is the user's choice.
           const several = state.candidates.filter(c => c.devkit_reachable).length > 1;
-          if (!several && !get('setupHost').value.trim() && (best.host || best.ip)) {
+          // So is a scanned device, unless the server says no Frame is paired here yet.
+          const unsure = best.source === 'scan' && res.prefill_scan !== true;
+          if (!several && !unsure && !get('setupHost').value.trim() && (best.host || best.ip)) {
             get('setupHost').value = best.host || best.ip;
             get('setupPort').value = String(best.port || 22);
           }
-          get('setupDiscoverMsg').textContent = state.candidates.length === 1
+          get('setupDiscoverMsg').textContent = unsure && !several
+            ? 'Found a device that might not be your Frame. Select it below if it’s yours, or wake your Frame and rescan.'
+            : state.candidates.length === 1
             ? 'Found a Steam Frame on your network. Select it below or edit the IP.'
             : `Found ${state.candidates.length} candidates on your network.${several ? ' Select yours below.' : ''}`;
         } else {
