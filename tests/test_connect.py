@@ -480,7 +480,7 @@ class MacOSParityAndRecovery(unittest.TestCase):
             self.assertIn("isn't a host name or IP address", res.stderr)
             self.assertNotIn("scripts/connect.sh 192.168.x.y", res.stderr)
 
-    def run_connect_sh(self, stubs, config=None):
+    def run_connect_sh(self, stubs, config=None, pins=()):
         """connect.sh with every tool that finds or reaches a headset replaced, and config as the
         SSH config. -> (the address it chose or None, stderr). self.logins has the ssh and
         ssh-copy-id calls that would log in, self.config the SSH config afterwards."""
@@ -504,6 +504,9 @@ class MacOSParityAndRecovery(unittest.TestCase):
             if config:
                 ssh_config.parent.mkdir()
                 ssh_config.write_text(config, encoding="utf-8")
+            for name in pins:  # keys the app has saved
+                (ssh_config.parent / "frame-control-hosts").mkdir(exist_ok=True)
+                (ssh_config.parent / "frame-control-hosts" / name).touch()
             env = {**os.environ, "HOME": tmp, "FRAME_ALIAS": "frame",
                    "PATH": f"{bindir}:{os.environ.get('PATH', '')}"}
             res = subprocess.run([zsh, str(ROOT / "scripts" / "connect.sh")], input="\n", capture_output=True,
@@ -547,6 +550,26 @@ class MacOSParityAndRecovery(unittest.TestCase):
         self.assertTrue(self.logins)
         self.assertTrue(all("StrictHostKeyChecking=yes" in line for line in self.logins), self.logins)
         self.assertIn("HostName 192.168.1.50", self.config)
+
+    def test_connect_sh_holds_the_configured_address_to_the_apps_key(self):
+        config = "Host frame\n  HostName 192.168.1.50\n"
+        base = {**self.SHELL_FRAME, "ssh": '[ "$1" = -G ] && echo "hostname 192.168.1.50"; exit 1'}
+        # With Python, the finder saves the key first.
+        python = ('case "$*" in *"--expect 192.168.1.50"*) touch "$HOME/expected";; esac; exit 0')
+        known = '[ "$1" = -F ] && [ -e "$HOME/expected" ] && echo "192.168.1.50 ssh-ed25519 AAAA"; exit 0'
+        found, err = self.run_connect_sh({**base, "python3": python, "ssh-keygen": known}, config)
+        self.assertEqual(found, "192.168.1.50", err)
+        self.assertTrue(self.logins)
+        self.assertTrue(all("StrictHostKeyChecking=yes" in line for line in self.logins), self.logins)
+        # It couldn't, or there's no Python to do it: nothing logs in, wherever the Frame answers.
+        broken = {"python3": 'case "$*" in *--expect*) exit 1;; esac'}
+        elsewhere = {"ssh": '[ "$1" = -G ] && echo "hostname 10.0.0.5"; exit 1'}
+        for extra, pins in ((broken, ()), ({}, ("d1",)), (elsewhere, ("d1",))):
+            with self.subTest(extra=extra):
+                found, err = self.run_connect_sh({**base, **extra}, config, pins)
+                self.assertIsNone(found)
+                self.assertEqual((self.logins, self.config), ([], config))
+        self.assertIn("needs Python", err)
 
     def test_connect_sh_changes_nothing_when_the_python_finder_refuses(self):
         config = "Host frame\n  HostName 10.0.0.5\n"
@@ -778,11 +801,6 @@ class FindingTheFrame(unittest.TestCase):
                 with mock.patch.object(fc, "known_keys", return_value=keys):
                     self.assertEqual(fc.main([]), 1)
             self.assertIn("StrictHostKeyChecking=yes", run.call_args.args[0])
-            # The address that was already set up keeps ssh's own rule, so a reinstalled Frame can
-            # be set up again once its old key is removed.
-            known.unlink()
-            self.assertTrue(fc.expect_paired("10.0.0.5", 22, "10.0.0.5"))
-            self.assertFalse(known.exists())
             with mock.patch.object(fc, "expect_keys", side_effect=OSError("disk full")):
                 self.assertFalse(fc.expect_paired("192.168.1.50", 22, None))
 
@@ -800,9 +818,12 @@ class FindingTheFrame(unittest.TestCase):
         self.assertEqual(self.find(**args, key_at=["192.168.1.50"]), "192.168.1.50")
         self.assertEqual(self.find(**args, last_ips=["192.168.1.70"], key_at=["192.168.1.70"]), "192.168.1.70")
 
-    def setup_paired(self, shown_key, **patches):
+    def setup_paired(self, shown_key, argv=(), moved_by_app=False, damage=None, **patches):
         """main() for a headset paired at 10.0.0.5, when another address shows shown_key.
+        moved_by_app: the app has since connected at that address, and moved the alias there.
+        damage(home) then breaks something saved.
         -> (exit code, SSH config before, after, the ssh commands run)."""
+        import os
         import tempfile
         import frame_devices
         import frame_link
@@ -826,11 +847,21 @@ class FindingTheFrame(unittest.TestCase):
                         "pair_with_devkit": mock.Mock(return_value=("steamos", "refused")), **patches}
             for name, value in replaced.items():
                 stack.enter_context(mock.patch.object(fc, name, value))
-            stack.enter_context(mock.patch.object(frame_devices.Registry, "by_alias", return_value=None))
             stack.enter_context(mock.patch.object(
                 frame_link, "matches_pinned_key", side_effect=lambda ip, port, pins: any(k in shows for k in pins)))
             stack.enter_context(mock.patch("builtins.input", return_value=""))
+            stack.enter_context(mock.patch.dict(
+                os.environ, {"FRAME_CONTROL_SSH_DIR": d, "FRAME_CONTROL_DATA_DIR": str(home / "data")}))
             fc.write_config("10.0.0.5", 22, "steamos")
+            if moved_by_app:
+                registry = frame_devices.Registry()
+                registry.sync_from_config()
+                self.assertTrue(frame_devices.pinned(registry.by_alias(fc.FRAME_ALIAS)["id"]))
+                # What frame_link does once a paired headset connects somewhere else.
+                self.assertTrue(frame_devices.rewrite_block(fc.FRAME_ALIAS, hostname="192.168.1.50"))
+                self.assertEqual(fc.host_key_check("192.168.1.50"), "accept-new")
+            if damage:
+                damage(home)
             before = fc.CONFIG.read_text(encoding="utf-8")
             real = fc.frame_host.run_ssh
             stack.enter_context(mock.patch.object(
@@ -839,7 +870,9 @@ class FindingTheFrame(unittest.TestCase):
             real_run = fc.subprocess.run
             stack.enter_context(mock.patch.object(
                 fc.subprocess, "run", side_effect=lambda a, **k: (run if a[0] == "ssh" else real_run)(a, **k)))
-            code = fc.main([])
+            code = fc.main(list(argv))
+            (home / "known_hosts").chmod(0o600)
+            self.known = (home / "known_hosts").read_text(encoding="utf-8")
             return code, before, fc.CONFIG.read_text(encoding="utf-8"), logins
 
     def test_setup_leaves_the_alias_alone_for_another_headsets_key(self):
@@ -853,6 +886,43 @@ class FindingTheFrame(unittest.TestCase):
         self.assertEqual(len(logins), 2)
         for args in logins:
             self.assertIn("StrictHostKeyChecking=yes", args)
+
+    def test_setup_holds_an_address_the_app_moved_to_to_the_paired_key(self):
+        for argv in ([], ["192.168.1.50"]):
+            with self.subTest(argv=argv):
+                _, _, _, logins = self.setup_paired(None, argv, moved_by_app=True)
+                self.assertEqual(len(logins), 2)  # the key check, then the password
+                for args in logins:
+                    self.assertIn("StrictHostKeyChecking=yes", args)
+                self.assertIn("192.168.1.50 ssh-ed25519 AAAAC3", self.known)
+
+    def test_a_paired_headset_whose_key_is_lost_is_not_new(self):
+        import os
+
+        def pin(home):
+            return next((home / "frame-control-hosts").iterdir())
+
+        def locked(path):
+            path.chmod(0)
+            if os.access(path, os.R_OK):
+                self.skipTest("this user can read any file")
+        cases = {"pin deleted": lambda home: pin(home).unlink(),
+                 "pin damaged": lambda home: pin(home).write_bytes(b"\xff\xfe"),
+                 "device list damaged": lambda home: (home / "data" / "devices.json").write_text("{")}
+        if os.name != "nt":
+            cases["pin unreadable"] = lambda home: locked(pin(home))
+            cases["known_hosts unreadable"] = lambda home: (pin(home).unlink(), locked(home / "known_hosts"))
+        for name, damage in cases.items():
+            # Still answering where the app moved it, or found there with the alias elsewhere.
+            for away in (False, True):
+                def broken(home, damage=damage, away=away):
+                    if away:
+                        fc.write_config("10.0.0.9", 22, "steamos")
+                    damage(home)
+                with self.subTest(name, away=away):
+                    code, before, after, logins = self.setup_paired(None, moved_by_app=True, damage=broken)
+                    self.assertEqual((code, after, logins), (1, before, []))
+                    self.assertTrue(any("SSH key saved for" in line for line in self.said), self.said)
 
     def test_setup_stops_when_the_saved_key_cannot_be_read(self):
         read = fc.known_keys

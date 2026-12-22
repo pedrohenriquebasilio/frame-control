@@ -249,6 +249,7 @@ final class AppModel: ObservableObject {
         func step(_ s: String) { if current() && !quiet { phase = .connecting(s) } }
         step("Looking for your Frame")
         var retryAfter = 10.0
+        var scanNext = false
         var link: FrameLink?
         var forwarder: PortForwarder?
         do {
@@ -278,7 +279,9 @@ final class AppModel: ObservableObject {
                 return .accepted
             }
             guard let l = link, let target = outcome.frames.first?.target else {
-                if outcome.refused.isEmpty, outcome.problem == nil { retryAfter = 3 }
+                // Something else may have the Frame's old address now: scan before giving up on it.
+                scanNext = !quiet && outcome.refused.contains { $0.source == .saved }
+                if scanNext || (outcome.refused.isEmpty && outcome.problem == nil) { retryAfter = 3 }
                 throw notFound(outcome, settings: settings)
             }
             discovery.stop()
@@ -320,7 +323,7 @@ final class AppModel: ObservableObject {
             if let link { await link.close() }  // ends its server too
             guard current(), !(error is CancellationError) else { return }
             let failure = error as? FrameFailure
-            fail(failure?.message ?? FrameLink.describe(error, host: settings.host), retry: !(failure?.needsPairing ?? false),
+            fail(failure?.message ?? FrameLink.describe(error, host: settings.host), retry: scanNext || !(failure?.needsPairing ?? false),
                  needsPairing: failure?.needsPairing ?? false, after: retryAfter)
         }
     }

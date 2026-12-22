@@ -90,6 +90,20 @@ is_devkit() {
   curl -fsS --noproxy '*' -m 5 "http://$1:$DEVKIT_PORT/properties.json" 2>/dev/null | grep -q '"login"'
 }
 
+# Whether the app has a paired Frame's key that only Python can match to an alias. The app keeps
+# keys in files of its own, so known_hosts may have none for an address the app moved it to.
+needs_python() {
+  [[ -z "$(ssh-keygen -F "$1" 2>/dev/null)" && -n "$(ls "$HOME/.ssh/frame-control-hosts" 2>/dev/null)" ]] || return 1
+  print -u2 "  - no SSH key in known_hosts for $1, and reading the one Frame Control saved needs Python 3.9 or later."
+  print -u2 "    Use Set Up Connection in the app, or install Python and run this again"
+}
+
+# Hold logins to the address already set up to the paired Frame's key.
+expect_paired() {
+  if python_ready; then python3 "$finder" --alias "$FRAME_ALIAS" --expect "$1" >&2
+  else ! needs_python "$1"; fi
+}
+
 # Whether $1 shows an SSH key known_hosts already has for the saved address $2. Showing it
 # isn't proof, so the keys are saved for $1 too: host_key_check then holds every login to them.
 same_key() {
@@ -139,14 +153,12 @@ pick_host() {
     print -u2 "  - $host_arg: isn't a host name or IP address"
     return 1
   fi
-  local known="$host_arg" saved=""
-  if [[ -z "$host_arg" ]]; then
-    saved=$(ssh -G "$FRAME_ALIAS" 2>/dev/null | awk '$1 == "hostname" {print $2; exit}')
-    [[ "$saved" != "$FRAME_ALIAS" && "$saved" =~ $HOST_RE ]] || saved=""
-    known=$saved
-  fi
+  local saved=$(ssh -G "$FRAME_ALIAS" 2>/dev/null | awk '$1 == "hostname" {print $2; exit}')
+  [[ "$saved" != "$FRAME_ALIAS" && "$saved" =~ $HOST_RE ]] || saved=""
+  local known="${host_arg:-$saved}"
   if [[ -n "$known" ]]; then
     if reachable "$known"; then
+      [[ "${known:l}" != "${saved:l}" ]] || expect_paired "$known" || return 1
       print -r -- "$known"; return 0
     fi
     print -u2 "  - $known: not resolvable, or ports 22 and $DEVKIT_PORT closed"
@@ -155,6 +167,7 @@ pick_host() {
   if python_ready; then
     python3 "$finder" --alias "$FRAME_ALIAS" --find
   else
+    [[ -z "$saved" ]] || ! needs_python "$saved" || return 1
     find_frame "$saved"
   fi
 }

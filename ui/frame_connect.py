@@ -9,6 +9,8 @@ can re-run over the other). Idempotent.
 Usage: python3 ui/frame_connect.py [--alias NAME] [HOST_OR_IP[:PORT]]
        python3 ui/frame_connect.py [--alias NAME] --find
            only look for the Frame: prints its address and changes nothing
+       python3 ui/frame_connect.py [--alias NAME] --expect HOST
+           only save the paired Frame's SSH key for HOST, for scripts/connect.sh
 Env:   FRAME_USER (default steamos), FRAME_ALIAS (default frame; --alias wins, for
        terminals that don't pass the environment on, like Windows' `start`)
 """
@@ -460,11 +462,19 @@ def known_name(host, port=22):
 
 
 def known_keys(host, port=22):
-    """[(type, blob)] that ssh's known_hosts has for an address."""
-    out = frame_host.run_ssh(["ssh-keygen", "-F", known_name(host, port), "-f", str(SSH_DIR / "known_hosts")],
-                             capture_output=True, stdin=subprocess.DEVNULL, text=True, encoding="utf-8",
-                             errors="replace", timeout=5).stdout
-    fields = [line.split() for line in (out or "").splitlines() if line and line[0] not in "#@"]
+    """[(type, blob)] that ssh's known_hosts has for an address. Raises OSError if it can't be
+    read, which isn't the same as having none."""
+    path = SSH_DIR / "known_hosts"
+    try:
+        path.open("rb").close()
+    except FileNotFoundError:
+        return []
+    r = frame_host.run_ssh(["ssh-keygen", "-F", known_name(host, port), "-f", str(path)],
+                           capture_output=True, stdin=subprocess.DEVNULL, text=True, encoding="utf-8",
+                           errors="replace", timeout=5)
+    if r.returncode not in (0, 1):  # 1: nothing saved for it
+        raise OSError(f"ssh-keygen couldn't search {path}: {(r.stderr or '').strip()}")
+    fields = [line.split() for line in (r.stdout or "").splitlines() if line and line[0] not in "#@"]
     return [(f[1], f[2]) for f in fields if len(f) >= 3]
 
 
@@ -496,15 +506,20 @@ def host_key_check(host, port=22):
 
 def paired_headset(configured):
     """(keys, last IPs) already saved for this alias's headset. The keys, [(type, blob)],
-    are Frame Control's pin, else what ssh's known_hosts has for the configured address."""
+    are Frame Control's pin, else what ssh's known_hosts has for the configured address.
+    Raises OSError or ValueError if the headset had a key that can't be found or read."""
     import frame_devices
-    device = frame_devices.Registry().by_alias(FRAME_ALIAS)
+    registry = frame_devices.Registry()
+    with contextlib.suppress(FileNotFoundError):  # Registry takes a damaged list for an empty one
+        json.loads(registry.path.read_text(encoding="utf-8"))
+    device = registry.by_alias(FRAME_ALIAS)
     pins = [(kind, blob) for kind, blob, _ in frame_devices.pinned_entries(device["id"])] if device else []
     if pins:
         return pins, usable_ips(a["last_ip"] for a in device.get("addresses") or [] if a.get("last_ip"))
-    if not configured:
-        return [], []
-    return known_keys(*split_port(configured)), []
+    keys = known_keys(*split_port(configured)) if configured else []
+    if not keys and device and frame_devices.identity_established(device):
+        raise ValueError("it's missing or damaged. In Frame Control, open Devices and use Check its key")
+    return keys, []
 
 
 def has_key(host, keys):
@@ -522,7 +537,7 @@ def find_address(configured=None):
         keys, last_ips = paired_headset(configured)
     except (OSError, ValueError, subprocess.TimeoutExpired) as e:
         # Not the same as having no saved key, which would allow a first pairing.
-        say(f"  - couldn't read the SSH key saved for '{FRAME_ALIAS}': {e}. Type the Frame's address")
+        say(f"  - couldn't read the SSH key saved for '{FRAME_ALIAS}': {e}")
         return None
 
     def last_addresses(paired):
@@ -544,14 +559,19 @@ def find_address(configured=None):
     return None
 
 
+def is_configured(host, port, configured):
+    return bool(configured) and known_name(host, port) == known_name(*split_port(configured))
+
+
 def expect_paired(host, port, configured):
-    """Hold a headset that was looked up, not typed, to its saved keys. -> whether that worked."""
+    """Hold a headset that was looked up, or is already set up, to its saved keys. The app moves
+    the alias to whichever address last worked and keeps the key in a file of its own, so ssh's
+    known_hosts may have nothing for the configured address either. -> whether that worked."""
     try:
-        if not configured or (host, port) != split_port(configured):
-            expect_keys(host, port, paired_headset(configured)[0])
+        expect_keys(host, port, paired_headset(configured)[0])
         return True
     except (OSError, ValueError, subprocess.TimeoutExpired) as e:
-        say(f"Couldn't save the paired headset's SSH key for {host}: {e}")
+        say(f"Couldn't hold {host} to the SSH key saved for '{FRAME_ALIAS}': {e}")
         return False
 
 
@@ -792,6 +812,9 @@ def main(argv):
         if host:
             print(host)
         return 0 if host else 1
+    if len(argv) == 2 and argv[0] == "--expect":
+        with contextlib.redirect_stdout(sys.stderr):
+            return 0 if expect_paired(argv[1], 22, configured_host()) else 1
     say("==> Looking for the Steam Frame")
     arg, configured = (argv[0] if argv else None), configured_host()
     found = pick_host(arg)
@@ -809,7 +832,7 @@ def main(argv):
         arg = typed
         found = pick_host(typed)
     host, port = found
-    if not arg and not expect_paired(host, port, configured):
+    if (not arg or is_configured(host, port, configured)) and not expect_paired(host, port, configured):
         return 1
     say(f"    found: {host}" + (f" port {port}" if port != 22 else ""))
 
