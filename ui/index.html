@@ -1385,7 +1385,10 @@ $('extensionClose').onclick = () => {
   $('extensionPanel').hidden = true;
 };
 function deckyCompatibilityText(plugin) {const c=plugin.compatibility;return c ? `${c.status === 'na' ? 'N/A' : c.status}: ${c.reason}${c.verification?.length ? ' Verified: '+c.verification.join(', ')+'.' : ''}` : 'Unverified on Frame';}
-let deckyInfo = null;
+// Decky and the VR panel act on what they last read, so a question names the headset that came from. If another window
+// has switched by the time it's answered, the change still names that headset and the server refuses it.
+const onHeadset = () => globalThis.window?.connName ? ` on ${window.connName}` : '';
+let deckyInfo = null, deckyReading = false;
 let deckyCatalog = [];
 let deckyStorePage = 0;
 let deckyStatusRequest = 0, deckyStoreRequest = 0;
@@ -1431,7 +1434,7 @@ function desktopDeckyJobControls() {
 }
 async function loadDecky(reviewUnknown = false) {
   const request = ++deckyStatusRequest;
-  deckyInfo = null;
+  deckyInfo = null; deckyReading = true;
   const managedList=$('deckyManagedList');managedList.replaceChildren();
   $('deckyPlugins').textContent = 'Checking installed plugins…';
   $('deckyState').textContent = 'Checking Decky status…';
@@ -1439,6 +1442,7 @@ async function loadDecky(reviewUnknown = false) {
   try {
     const d = await api('/api/decky');
     if (request !== deckyStatusRequest) return;
+    deckyReading = false;
     if (!Array.isArray(d.plugins) || !Array.isArray(d.upstreamPlugins) ||
         typeof d.managed !== 'boolean' || typeof d.running !== 'boolean')
       throw Error('Installed plugin status is incomplete');
@@ -1463,7 +1467,7 @@ async function loadDecky(reviewUnknown = false) {
     showDeckyStore();
   } catch (error) {
     if (request !== deckyStatusRequest) return;
-    deckyInfo = null;
+    deckyInfo = null; deckyReading = false;
     $('deckyState').textContent = error.message;
     $('deckyPlugins').textContent = 'Installed plugins unavailable.';
     managedList.replaceChildren();managedList.textContent = 'Refresh plugins to check installed status.';
@@ -1532,12 +1536,13 @@ async function changeDeckyPlugin(action, plugin) {
     $('deckyStoreState').textContent = 'Refresh plugins to check Decky status before changing plugins.';
     return;
   }
-  if (!confirm(`${action} ${plugin.name}? This official store plugin runs code as your Frame user.`)) return;
+  const device = desktopDeckyDevice();
+  if (!confirm(`${action} ${plugin.name}${onHeadset()}? This official store plugin runs code as your Frame user.`)) return;
   // Lock before the first await: another click or retained row callback can
   // arrive before disabled buttons redraw. Keep the lock through status refresh.
   const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
     byte=>byte.toString(16).padStart(2,'0')).join('');
-  const saved = {job:requestId, action, name:plugin.name, device:desktopDeckyDevice()};
+  const saved = {job:requestId, action, name:plugin.name, device};
   rememberDesktopDeckyJob(saved);
   await runDesktopDeckyJob(saved, () => api('/api/decky/plugin',
     {action,id:plugin.id,sha256:action==='remove'?undefined:plugin.sha256,
@@ -1578,7 +1583,7 @@ async function runDesktopDeckyJob(saved, start) {
       $('deckyPluginJobState').textContent += deckyPluginRequest.unknown
         ? ' The server has no recoverable result. Use Refresh to review installed plugins before another change.'
         : ' Result unconfirmed. Use Check result before another change.';
-    await loadDecky();
+    if (desktopDeckyDevice() === saved.device) await loadDecky();  // another headset isn't this job's to read
     deckyPluginBusy = false; deckyButtons(); showDeckyStore();
   }
 }
@@ -1614,33 +1619,35 @@ for (const action of ['Install', 'Update', 'Remove']) {
     if ((verb === 'install' && (!ready || deckyInfo.managed)) ||
         (verb === 'update' && (!ready || !deckyInfo.managed)) ||
         (verb === 'remove' && !deckyInfo.managed)) return;
-    if (verb === 'remove' && !confirm('Remove the Frame Control managed Decky service and binary? Plugin files will stay.')) return;
+    const device = globalThis.window?.connDevice;
+    if (verb === 'remove' && !confirm(`Remove the Frame Control managed Decky service and binary${onHeadset()}? Plugin files will stay.`)) return;
     deckyPluginBusy = true; deckyButtons(); showDeckyStore();
     try {
-      await runJob(`${action} Decky Loader`, 'decky', () => api('/api/decky', {action:verb, acknowledged:true}));
+      await runJob(`${action} Decky Loader`, 'decky', () => api('/api/decky', {action:verb, acknowledged:true}, device));
     } finally {
-      await loadDecky();
+      if (device === globalThis.window?.connDevice) await loadDecky();
       deckyPluginBusy = false; deckyButtons(); showDeckyStore();
     }
   };
 }
 let headsetInfo = null;
-let headsetBusy = false, headsetStatusRequest = 0;
+let headsetBusy = false, headsetReading = false, headsetStatusRequest = 0;
 async function loadHeadsetPanel() {
   const request = ++headsetStatusRequest;
-  headsetInfo = null;
+  headsetInfo = null; headsetReading = true;
   $('headsetState').textContent = 'Checking…';
   headsetButtons();
   try {
     const d = await api('/api/headset');
     if (request !== headsetStatusRequest) return;
+    headsetReading = false;
     if (!d || typeof d.managed !== 'boolean' || typeof d.running !== 'boolean')
       throw Error('Headset panel status is incomplete');
     headsetInfo = d;
     $('headsetState').textContent = `${d.os || 'Unknown Frame OS'} · ${d.arch} · ${d.managed ? `installed ${d.version || ''}` : 'not installed'} · ${d.running ? d.overlayRegistered ? 'SteamVR panel registered' : 'service starting' : 'stopped'}`;
   } catch (error) {
     if (request !== headsetStatusRequest) return;
-    headsetInfo = null;
+    headsetInfo = null; headsetReading = false;
     $('headsetState').textContent = error.message;
   }
   headsetButtons();
@@ -1653,6 +1660,24 @@ function headsetButtons() {
   $('headsetOpen').disabled = locked || !ready || !d.managed;
   $('headsetClose').disabled = locked || !d?.managed || !d?.running;
   $('headsetRemove').disabled = locked || !d?.managed || !ack;
+}
+// After a switch, the tools forget the other headset, and what was ticked for it.
+function forgetHeadsetTools() {
+  ++deckyStatusRequest; ++headsetStatusRequest;  // an answer still on its way is about the other headset
+  deckyInfo = headsetInfo = null;
+  deckyReading = headsetReading = false;
+  $('deckyAck').checked = $('headsetAck').checked = false;
+  $('deckyState').textContent = $('headsetState').textContent = `Waiting for ${window.connName || 'the headset'}`;
+  $('deckyPlugins').textContent = '';
+  $('deckyManagedList').replaceChildren();
+  deckyButtons(); showDeckyStore(); headsetButtons();
+  $('vrUtilities').innerHTML = '<div class="sub">Load this optional list to check the Frame account.</div>';
+}
+// Once after a switch, when the new headset is connected: the open tool reads it, unless it already has or is asking.
+// If that fails, it says why, and Refresh is there.
+function readHeadsetTool(tool) {
+  if (tool === 'decky' && !deckyInfo && !deckyReading) loadDecky();
+  if (tool === 'headsetPanel' && !headsetInfo && !headsetReading) loadHeadsetPanel();
 }
 $('headsetAck').onchange = headsetButtons;
 $('headsetRefresh').onclick = loadHeadsetPanel;
@@ -1667,13 +1692,14 @@ for (const action of ['Install', 'Update', 'Open', 'Close', 'Remove']) {
         (verb === 'open' && (!ready || !headsetInfo.managed)) ||
         (verb === 'close' && (!headsetInfo.managed || !headsetInfo.running)) ||
         (verb === 'remove' && (!headsetInfo.managed || !ack))) return;
-    if (verb === 'remove' && !confirm('Remove the Frame Control headset user service and app bundle? Your extensions and browser profile will stay.')) return;
+    const device = globalThis.window?.connDevice;
+    if (verb === 'remove' && !confirm(`Remove the Frame Control headset user service and app bundle${onHeadset()}? Your extensions and browser profile will stay.`)) return;
     headsetBusy = true; headsetButtons();
     try {
       await runJob(`${action} Frame Control in VR`, 'headset-panel',
-        () => api('/api/headset', {action:verb, acknowledged:ack}));
+        () => api('/api/headset', {action:verb, acknowledged:ack}, device));
     } finally {
-      await loadHeadsetPanel();
+      if (device === globalThis.window?.connDevice) await loadHeadsetPanel();
       headsetBusy = false; headsetButtons();
     }
   };
@@ -1801,10 +1827,11 @@ let devGen = 0;
 const HEADSET_FREE = /^\/api\/(power|devices|connection|host|setup|job|titles\/job|webinstall\/job|apk-versions|android\/(catalog|reports)|steam\/(search|browse|details))\b/;
 async function api(path, body, device = window.connDevice, statusId) {
   const gen = devGen;
-  const checkGeneration = () => {
+  const checkGeneration = status => {
     if (gen !== devGen && !HEADSET_FREE.test(path)) {
       const err = new Error("Switched headsets");
       err.offline = err.stale = true;  // leave the panel for the new headset's answer
+      err.status = status;
       throw err;
     }
   };
@@ -1822,7 +1849,7 @@ async function api(path, body, device = window.connDevice, statusId) {
                                                          : "Frame Control's local server isn't running. Restart the app (Frame → Restart Server).");
   }
   const data = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
-  checkGeneration();
+  checkGeneration(r.status);
   if (!r.ok) {
     const err = new Error(data.error || `HTTP ${r.status}`);
     err.status = r.status;
@@ -4370,7 +4397,7 @@ connUI = FrameConnectionUI.mount({
     loadShots: q => captureUI?.loadShots(q),
     loadClips: () => captureUI?.loadClips(),
     loadSteamPipewire, loadMacView, loadPanelSwitcher, loadExtensions,
-    loadDecky, loadHeadsetPanel, loadBackups, loadStorage, loadPower,
+    loadDecky, loadHeadsetPanel, forgetHeadsetTools, readHeadsetTool, loadBackups, loadStorage, loadPower,
     renderFirstDay: s => storeUI?.renderFirstDay(s),
     wiConnectionUpdated,
     clearStoreOnSwitch: () => storeUI?.clearOnSwitch(),
