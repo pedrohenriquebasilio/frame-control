@@ -343,7 +343,8 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
                 mock.patch.object(fc, "discover_devkit", return_value=list(services)), \
                 mock.patch.object(fc, "scan_devkits", self.scan), \
                 mock.patch.object(fs, "_resolve_ip", side_effect=resolve), \
-                mock.patch.object(fs, "_tcp_probe", side_effect=probe):
+                mock.patch.object(fs, "_tcp_probe", side_effect=probe), \
+                mock.patch.object(fc, "fetch_login", return_value="steamos"):
             return fs.discover_headsets(extra_hosts=extra_hosts, timeout=1.0, ssh_dir=Path(d) / "ssh",
                                         link=link)["candidates"]
 
@@ -423,6 +424,7 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
         with mock.patch.object(fs, "_tcp_probe", side_effect=lambda ip, port, timeout: ((ip, port) in up, None)), \
                 mock.patch.object(fc, "discover_devkit", return_value=[frame]), \
                 mock.patch.object(fc, "scan_devkits", side_effect=wake), \
+                mock.patch.object(fc, "fetch_login", return_value="steamos"), \
                 mock.patch.object(fs, "_resolve_ip", side_effect=lambda h, p: None if h[0].isalpha() else h), \
                 tempfile.TemporaryDirectory() as d:
             rows = fs.discover_headsets(timeout=1.0, ssh_dir=Path(d) / "ssh", link=link)["candidates"]
