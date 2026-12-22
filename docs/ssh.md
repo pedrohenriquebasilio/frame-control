@@ -33,6 +33,10 @@ unless your router's DNS registers DHCP client names.
 
 - **Verified on device (2026-09-25):** `avahi-daemon` is running on the Frame
   and `frame.local` resolves from the Mac over mDNS.
+- **Verified 2026-12-21** on SteamOS 0.5.7 (build 20261103.6153824): the Frame
+  advertises `_steamos-devkit._tcp` with `frame.local`, its IPv4 address and port
+  32000. A checked 0.5.6 beta build did not publish its addresses
+  ([open questions](open-questions.md)).
 - `scripts/connect.sh` tries `frame.local`, then `frame`, then an mDNS browse for
   the devkit service (below). If none works, it tells you to re-run it with the IP.
   Once you have a working address, the `Host frame` alias means you just type
@@ -62,9 +66,9 @@ Host frame
 ```
 
 The script only asks for the password if the pairing below doesn't work.
-Replace the example IP with the one in the Frame's Quick Settings. SteamOS
-0.5.6 stopped publishing `.local` names; an existing SSH alias or the headset's
-current IP is more reliable. Frame Control remembers authenticated IPs per
+Replace the example IP with the one in the Frame's Quick Settings. If
+`frame.local` doesn't resolve on your computer, use an existing SSH alias or the
+headset's current IP. Frame Control remembers authenticated IPs per
 network and checks the saved SSH identity on reconnect.
 
 ## Password-free pairing (SteamOS devkit service)

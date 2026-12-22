@@ -7,7 +7,6 @@ import org.junit.Test;
 
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
-import java.net.UnknownHostException;
 
 public final class ConnectionMessagesTest {
     @Test public void classifiesHostKeyChangeAndAuthFailuresAsNeedsPairing() {
@@ -23,11 +22,17 @@ public final class ConnectionMessagesTest {
     }
 
     @Test public void givesAndroidSpecificGuidanceForNetworkDnsAndRefusedErrors() {
-        ConnectionMessages.FailureInfo mdns = ConnectionMessages.describeFailure(
-                new UnknownHostException("frame.local"), "frame.local");
-        assertFalse(mdns.needsPairing);
-        assertTrue(mdns.detail.contains("Android mDNS"));
-        assertTrue(mdns.detail.contains("Tailscale"));
+        ConnectionMessages.FailureInfo missing = ConnectionMessages.describeFailure(
+                new FrameFinder.NotFound(null), "frame.local");
+        assertFalse(missing.needsPairing);
+        assertTrue(missing.detail.contains("frame.local"));
+        assertTrue(missing.detail.contains("same Wi-Fi"));
+
+        ConnectionMessages.FailureInfo other = ConnectionMessages.describeFailure(
+                new FrameFinder.NotFound("192.168.1.9"), "frame.local");
+        assertFalse(other.needsPairing);
+        assertTrue(other.detail.contains("192.168.1.9"));
+        assertTrue(other.detail.contains("Forget this Frame"));
 
         ConnectionMessages.FailureInfo timeout = ConnectionMessages.describeFailure(
                 new SocketTimeoutException("connect timed out"), "100.64.0.10");

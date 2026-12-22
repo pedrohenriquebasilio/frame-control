@@ -44,12 +44,27 @@ files stay in `~/.cache/frame-control` (delete it any time).
 ## Pairing
 
 On the Frame, turn on Developer Mode and set a user password (Steam Settings →
-System, then Developer → Set User Password). In the app, enter the headset's
-address (`frame.local`, its IP, or its Tailscale name) and that password once.
+System, then Developer → Set User Password). The app looks for the Frame on your
+network; enter that password once, then confirm the Frame's SSH fingerprint. The
+password is sent only after you confirm. To use a particular address, open **Other ways
+to connect** and type `frame.local`, an IP or a Tailscale name.
 The app adds its own key to `~/.ssh/authorized_keys` and remembers the Frame's
 host key; the password isn't saved. If you already reach the Frame over SSH,
 **Or add the key yourself** shows the phone's key to paste into
 `authorized_keys`, and connects without a password.
+
+### Finding the Frame
+
+The app follows [How the apps find the Frame](finding-the-frame.md). The address
+you typed or last used is tried first and wins if it answers. If it doesn't, the
+app looks for the Frame's Bonjour advertisement, then tries the last IP that
+worked, `frame.local`, and finally a scan of the phone's own Wi-Fi network. If
+several Frames answer during setup, you choose.
+
+After pairing, the app looks the same way when the saved address stops working,
+for example because the Frame got a new IP. It reconnects only to a device with
+the host key it saved, so you don't pair again. Pairing with a device that has a
+different key asks first, and the password isn't sent unless you agree.
 
 Valve's tap-to-approve devkit pairing isn't used: it only takes RSA keys, and
 the Frame's OpenSSH 9.7 rejects the SHA-1 RSA signatures the Swift SSH library
@@ -149,6 +164,15 @@ Paste, or set Settings → Apps → Frame Control → Paste from Other Apps → 
 Sending text to the Frame's clipboard, or copying the Frame's to the phone
 (**Type on the headset → Copy the headset's clipboard**), needs the desktop
 panel open in the headset, as on the desktop app.
+
+Finding the Frame, 2026-12-21, in the Simulator (iOS 26.5) with a real Frame on
+the network: starting from an address that doesn't resolve, setup found the Frame
+over Bonjour, with another device's dead addresses advertised beside it. With Bonjour and `frame.local` turned off in a test, the network
+scan found it in 14 s. An app paired with a different key refused the Frame at
+its new address, and asked before pairing with a different key. Checked only by
+automated tests: choosing between several Frames, and accepting the saved key at
+a new address. Not checked: a full reconnect to a real Frame whose address
+changed, and the Local Network prompt on a physical iPhone.
 
 Not yet exercised: Android display changes through podman (no Android app was
 running), a real sleep/restart/shut down on the Frame, and a physical iPhone.

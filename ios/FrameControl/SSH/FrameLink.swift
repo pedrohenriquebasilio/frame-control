@@ -26,10 +26,18 @@ final class PinnedHostKey: NIOSSHClientServerAuthenticationDelegate, @unchecked 
 
     init(expected: String?) { self.expected = expected }
 
+    /// The key as `ssh` and the Android app show it, such as "SHA256:abc...".
+    static func fingerprint(_ openSSHKey: String) -> String {
+        let parts = openSSHKey.split(separator: " ")
+        guard parts.count >= 2, let raw = Data(base64Encoded: String(parts[1])) else { return openSSHKey }
+        let digest = Data(SHA256.hash(data: raw)).base64EncodedString()
+        return "SHA256:" + digest.replacingOccurrences(of: "=", with: "")
+    }
+
     func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
         let key = String(openSSHPublicKey: hostKey)
         lock.withLock { _seen = key }
-        if expected == nil || expected == key {
+        if HostKeyVerdict.of(expected: expected, presented: key) == .accepted {
             validationCompletePromise.succeed(())
         } else {
             validationCompletePromise.fail(Changed())
@@ -54,6 +62,14 @@ final class FrameLink: @unchecked Sendable {
             throw FrameFailure(describe(error, host: settings.host),
                                needsPairing: error is PinnedHostKey.Changed || text.contains("allAuthenticationOptionsFailed"))
         }
+    }
+
+    /// The host key a server shows. Accepts none, so no login is ever sent.
+    static func presentedKey(_ settings: FrameSettings) async -> String? {
+        let pin = PinnedHostKey(expected: "")
+        let auth = SSHAuthenticationMethod.passwordBased(username: settings.user, password: "")
+        if let link = try? await connect(settings, auth: auth, hostKey: pin) { await link.close() }
+        return pin.seen
     }
 
     /// The plain-language reason a connection failed, like the desktop server's messages.

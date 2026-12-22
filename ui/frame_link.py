@@ -2130,18 +2130,20 @@ def mdns_find(link, device_id=None):
     """Find nearby SSH endpoints using mDNS, a remembered IP and a bounded /24 scan.
 
     Finding an SSH port does not identify a headset. Adding an address still uses
-    the normal pinned SSH identity check before any command is run on it.
+    the normal pinned SSH identity check before any command is run on it. The scan
+    is skipped once an IPv4 address shows this headset's saved key.
     """
     device = link.reg.get(device_id) if device_id else link.active_device()
     known = {a["host"].rstrip(".").lower() for a in device.get("addresses") or []}
+    import frame_discovery
     try:
-        import frame_connect
-        found = frame_connect.discover_devkit()
-    except (ImportError, SystemExit, OSError):
-        found = []
+        services = frame_discovery.discover_devkit()
+    except (SystemExit, OSError):
+        services = []
+    found = [h for s in services for h in [s["host"], *s["ips"]] if h]
     cached = [a["last_ip"] for a in device.get("addresses", []) if a.get("kind") == "mdns" and a.get("last_ip") and
               a.get("last_ip_network") == (link.state.get("network") or {}).get("id")]
-    names = list(dict.fromkeys([h.rstrip(".") for h in found] + cached +
+    names = list(dict.fromkeys(found + cached +
                                [f"{device['alias']}.local", "frame.local"]))
     rows = [None] * len(names)
     port = device.get("port") or 22
@@ -2149,7 +2151,7 @@ def mdns_find(link, device_id=None):
     def check(i, host):
         res = probe(host, port, timeout=3)
         rows[i] = {"host": host, "state": res["state"], "ip": res.get("ip"), "rtt_ms": res.get("rtt_ms"),
-                   "detail": res["detail"], "advertised": host in [h.rstrip(".") for h in found],
+                   "detail": res["detail"], "advertised": host in found,
                    "added": host.lower() in known or (res.get("ip") or "").lower() in known}
     threads = [threading.Thread(target=check, args=(i, h), daemon=True) for i, h in enumerate(names)
                if frame_devices.HOST_RE.fullmatch(h)]
@@ -2158,14 +2160,22 @@ def mdns_find(link, device_id=None):
     for t in threads:
         t.join(8)
     hosts = [r for r in rows if r and (r["advertised"] or r["state"] in ("answered", "refused"))]
+    ipv4 = [r for r in hosts if r["state"] == "answered" and r["ip"] and ":" not in r["ip"]]
+    for r in ipv4:  # the IP a name leads to is an address of its own, and isn't scanned again
+        if r["ip"] not in [row["host"] for row in hosts]:
+            hosts.append({**r, "host": r["ip"], "advertised": False, "added": r["ip"].lower() in known})
     network = link.state.get("network") or {}
     local = network.get("local_ip") or frame_network.local_ip()
     candidates = frame_network.local_scan_candidates(local, network.get("gateway"), frame_network.neighbour_cache())
-    candidates = [ip for ip in candidates if ip not in names]
+    # One that didn't answer is scanned again: it may have only just woken.
+    answered = {r["ip"] for r in rows if r and r["state"] == "answered"}
+    candidates = [ip for ip in candidates if ip not in answered]
     saved = frame_devices.pinned_keys(device["id"]) if device.get("id") else []
     # A random SSH service on the subnet is not a Frame. With no existing pin,
     # use explicit IP entry; do not offer unverified scan results for pairing.
-    if not saved:
+    # The scan finds IPv4 addresses, so a headset that only answered over IPv6 is still scanned for.
+    here = any(matches_pinned_key(r["ip"], port, saved) for r in ipv4)
+    if here or not saved:
         candidates = []
     if candidates:
         def scan(ip):
@@ -2181,8 +2191,9 @@ def mdns_find(link, device_id=None):
                 except OSError:
                     continue
                 if res:
+                    hosts = [r for r in hosts if r["host"] != ip]  # it has woken since
                     hosts.append({"host": ip, "state": "answered", "ip": ip,
                                   "rtt_ms": res.get("rtt_ms"), "detail": "Matches this headset's saved SSH identity",
-                                  "advertised": False, "added": ip.lower() in known})
+                                  "advertised": ip in found, "added": ip.lower() in known})
     return {"hosts": hosts, "tool": bool(frame_host.which("dns-sd") or frame_host.which("avahi-browse")),
-            "scanned": len(candidates), "scan_requires_pin": not bool(saved)}
+            "scanned": len(candidates), "scan_requires_pin": not bool(saved), "answered": here}

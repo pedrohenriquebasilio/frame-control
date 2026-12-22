@@ -135,6 +135,29 @@ class ServerGuards(unittest.TestCase):
                 self.assertIn(mime, headers['Content-Type'])
                 self.assertIn(marker, payload)
 
+    def test_a_refused_request_with_a_body_still_gets_its_answer(self):
+        # Closing with the body unread resets the connection, and Windows can then lose the 403.
+        body = b"x" * 50000
+        for name, headers in (("no key", b"Host: 127.0.0.1"), ("another host", b"Host: example.com")):
+            with self.subTest(name), socket.create_connection(("127.0.0.1", self.port), timeout=10) as s:
+                s.sendall(b"POST /api/voice HTTP/1.0\r\n%s\r\nContent-Length: %d\r\n\r\n" % (headers, len(body)))
+                time.sleep(0.2)  # so that the server can't happen to read it with the headers
+                s.sendall(body)
+                got = b""
+                while chunk := s.recv(65536):
+                    got += chunk
+                self.assertIn(b" 403 ", got.split(b"\r\n", 1)[0])
+                time.sleep(0.2)
+                self.assertEqual(s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR), 0, "the connection was reset")
+
+    def test_a_refused_request_cannot_hold_the_server(self):
+        for length in (b"100", b"99999999999", b"-1", b"junk"):  # and the body never comes
+            with self.subTest(length), socket.create_connection(("127.0.0.1", self.port), timeout=10) as s:
+                started = time.monotonic()
+                s.sendall(b"POST /api/voice HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Length: %s\r\n\r\n" % length)
+                self.assertIn(b" 403 ", s.recv(65536).split(b"\r\n", 1)[0])
+                self.assertLess(time.monotonic() - started, 5)
+
     def test_store_page_served_with_anti_framing_headers(self):
         status, headers, payload = self.request("GET", "/store")
         self.assertEqual(status, 200)

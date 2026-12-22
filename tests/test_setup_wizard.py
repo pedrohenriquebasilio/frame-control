@@ -4,6 +4,7 @@ Run: python3 -m unittest discover -s tests -p "test_setup_wizard.py"
 """
 import sandbox  # noqa: F401  (first: keeps tests off real data and services)
 import http.client
+import itertools
 import json
 import os
 import shutil
@@ -23,6 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "ui"))
 
 import frame_connect as fc  # noqa: E402
+import frame_discovery as discovery  # noqa: E402
 import frame_devices as fd  # noqa: E402
 import frame_link
 import frame_setup as fs  # noqa: E402
@@ -312,7 +314,7 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
     def test_discover_headsets_reports_mdns_and_port_reachability(self):
         with tempfile.TemporaryDirectory() as d:
             ssh_dir = Path(d) / "ssh"
-            with mock.patch.object(fc, "discover_devkit", return_value=["127.0.0.1"]):
+            with mock.patch.object(discovery, "discover_devkit", return_value=[{"host": None, "ips": ["127.0.0.1"], "prefill": []}]):
                 res = fs.discover_headsets(
                     port=self.ssh_port,
                     devkit_port=self.devkit_port,
@@ -329,6 +331,86 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
             self.assertTrue(top["advertised"])
             self.assertIsNotNone(top["rtt_ms"])
 
+    def discover(self, services=(), up=(), names=None, extra_hosts=(), link=None):
+        """discover_headsets on a pretend network: `up` are the IPs, or (IP, port), that answer."""
+        names = names or {}
+
+        def probe(ip, port, timeout):
+            self.asked.add(ip)
+            return (True, 1) if ip in up or (ip, port) in up else (False, None)
+
+        def resolve(host, port):
+            return names.get(host) if host[0].isalpha() else host
+        self.asked = set()
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(discovery, "discover_devkit", return_value=list(services)), \
+                mock.patch.object(fs, "_resolve_ip", side_effect=resolve), \
+                mock.patch.object(fs, "_tcp_probe", side_effect=probe), \
+                mock.patch.object(fc, "fetch_login", return_value="steamos"):
+            return fs.discover_headsets(extra_hosts=extra_hosts, timeout=30, ssh_dir=Path(d) / "ssh",
+                                        link=link)["candidates"]
+
+    def test_every_address_is_a_candidate_of_its_own(self):
+        frame = {"host": "frame.local", "ips": ["192.168.1.50"], "prefill": []}
+        found = self.discover([frame], up=["192.168.1.50"], names={"frame.local": "192.168.1.50"})
+        self.assertEqual({(c["host"], c["ip"], c["advertised"]) for c in found},
+                         {("frame.local", "192.168.1.50", True), ("192.168.1.50", "192.168.1.50", True)})
+        # A name this computer can't look up is shown as not responding, after the IP.
+        found = self.discover([frame], up=["192.168.1.50"])
+        self.assertEqual([(c["host"], c["ssh_reachable"]) for c in found], [("192.168.1.50", True), ("frame.local", False)])
+
+    def test_only_addresses_it_was_given_are_contacted(self):
+        """The wizard starts looking by itself, so it doesn't try the rest of the network, also when nothing answers."""
+        link = mock.Mock(state={"network": {"id": "n-home"}})
+        link.reg.devices.return_value = [{"alias": "frame", "port": 2222, "addresses": [
+            {"host": "192.168.1.51", "last_ip": "192.168.1.52", "last_ip_network": "n-home"}]}]
+        frame = {"host": "frame.local", "ips": ["192.168.1.53"], "prefill": []}
+        for up in ((), ("192.168.1.53",)):
+            with mock.patch.object(socket, "create_connection", side_effect=OSError) as other:  # past the stand-ins
+                self.discover([frame], up=up, names={"frame.local": "192.168.1.54"}, extra_hosts=["192.168.1.55"], link=link)
+            self.assertEqual(self.asked, {f"192.168.1.{n}" for n in (51, 52, 53, 54, 55)})
+            other.assert_not_called()
+
+    def test_devkit_service_ranks_above_an_open_ssh_port(self):
+        def probe(ip, port, timeout):
+            return (ip, port) in {("192.168.1.50", 22), ("192.168.1.60", fs.DEVKIT_PORT)}, 1
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(discovery, "discover_devkit", return_value=[{"host": None, "ips": ["192.168.1.60"], "prefill": []}]), \
+                mock.patch.object(fs, "_resolve_ip", side_effect=lambda host, port: None if host[0].isalpha() else host), \
+                mock.patch.object(fs, "_tcp_probe", side_effect=probe), \
+                mock.patch.object(fc, "fetch_login", return_value="steamos"):
+            found = fs.discover_headsets(extra_hosts=["192.168.1.50"], ssh_dir=Path(d) / "ssh")["candidates"]
+        self.assertEqual([c["host"] for c in found], ["192.168.1.60", "192.168.1.50"])
+
+    def test_last_ip_is_tried_on_the_network_it_worked_on(self):
+        device = {"alias": "frame", "port": 22, "addresses": [
+            {"host": "frame.local", "last_ip": "192.168.1.70", "last_ip_network": "n-home"}]}
+        link = mock.Mock(state={"network": {"id": "n-home"}})
+        link.reg.devices.return_value = [device]
+        self.assertEqual([c["host"] for c in self.discover(up=["192.168.1.70"], link=link)], ["192.168.1.70"])
+        link.state = {"network": {"id": "n-cafe"}}
+        self.assertEqual(self.discover(up=["192.168.1.70"], link=link), [])
+
+    def test_a_custom_ssh_port_survives_an_address_change(self):
+        old, new, devkit = "192.168.1.50", "192.168.1.60", fs.DEVKIT_PORT
+        link = mock.Mock(state={"network": {"id": "n-home"}})
+        link.reg.devices.return_value = [{"alias": "frame", "port": 2222, "addresses": [{"host": old}]}]
+        frame = {"host": "frame.local", "ips": [new], "prefill": []}
+
+        def found(**kw):
+            return [(c["host"], c["port"], c["ssh_reachable"], c["advertised"]) for c in self.discover(link=link, **kw)]
+        custom = {(new, 2222), (new, devkit)}
+        for names in ({}, {"frame.local": new}):
+            with self.subTest(names=names):
+                host = "frame.local" if names else new
+                self.assertIn(found(services=[frame], up=custom, names=names)[0], [(host, 2222, True, True), (new, 2222, True, True)])
+        self.assertEqual(found(names={"frame.local": new}, up=custom)[0], ("frame.local", 2222, True, False))
+        # A port that was only guessed is listed where SSH answers there, and nowhere else.
+        self.assertEqual({row[:3] for row in found(services=[frame], up={(new, 22), *custom})},
+                         {(new, 22, True), (new, 2222, True), ("frame.local", 22, False)})
+        self.assertEqual({row[:3] for row in found(services=[frame], up={(new, devkit)})},
+                         {(new, 22, False), ("frame.local", 22, False)})
+
     def test_discover_headsets_does_not_block_on_stalled_frame_local(self):
         real_getaddrinfo = socket.getaddrinfo
         unblock = threading.Event()
@@ -343,7 +425,7 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d:
                 ssh_dir = Path(d) / "ssh"
                 started = time.monotonic()
-                with mock.patch.object(fc, "discover_devkit", return_value=[]), \
+                with mock.patch.object(discovery, "discover_devkit", return_value=[]), \
                      mock.patch.object(fs.socket, "getaddrinfo", side_effect=stalling_getaddrinfo):
                     res = fs.discover_headsets(
                         extra_hosts=["127.0.0.1"],
@@ -369,7 +451,7 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             ssh_dir = Path(d) / "ssh"
             started = time.monotonic()
-            with mock.patch.object(fc, "discover_devkit", return_value=[]), \
+            with mock.patch.object(discovery, "discover_devkit", return_value=[]), \
                  mock.patch.object(fs, "_resolve_ip", side_effect=lambda host, port: host if host == "192.0.2.55" else None), \
                  mock.patch.object(fs, "_tcp_probe", side_effect=dropping_tcp_probe):
                 res = fs.discover_headsets(
@@ -940,7 +1022,7 @@ class SetupServerEndpointsTests(unittest.TestCase):
             mock.patch.object(self.srv, "FRAME", "frame"),
             mock.patch.object(fs, "DEVKIT_PORT", self.devkit_port),
             mock.patch.object(fs, "verify_key_login", return_value=True),
-            mock.patch.object(fc, "discover_devkit", return_value=[]),
+            mock.patch.object(discovery, "discover_devkit", return_value=[]),
         ]
         for p in self.patches:
             p.start()
@@ -1092,6 +1174,74 @@ class SetupServerEndpointsTests(unittest.TestCase):
             self.assertFalse(res["ok"])
             self.assertEqual(res["status"], "unreachable")
             self.assertEqual(res["devkit_port"], closed_port)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_the_terminal_connects_to_what_its_question_shows(self):
+        """The wizard shows an address and port before it opens a terminal. Whatever happens after that, setup
+        there sends the password to them, going by what ssh itself makes of the command."""
+        fields = [("192.168.1.60", 22), ("192.168.1.60", 2222), ("frame.local", 22), ("frame.local", 2200), ("fd00::60", 22), ("fd00::60", 2222), ("fe80::1%en0", 22)]
+        node = subprocess.run(["node", "-e", "const w = require(process.argv[1]); console.log(JSON.stringify(JSON.parse(process.argv[2]).map(f => w.terminalTarget(...f))))",
+                               str(ROOT / "ui" / "setup-wizard.js"), json.dumps(fields)], capture_output=True, text=True, check=True)
+
+        def block(user="deck", host="10.0.0.1", port=2022, indent="  "):
+            return "".join(["# >>> steam-frame (frame-7) >>>\nHost frame-7\n", *(f"{indent}{line}\n" for line in (
+                f"HostName {host}", f"Port {port}", f"User {user}")), "Host *\n# <<< steam-frame (frame-7) <<<\n"])
+
+        def another_window():
+            (fc.SSH_DIR / "config").write_text(block("other", "192.168.1.99", 2299), encoding="utf-8")
+        cases = {"nothing set up": ("", None), "set up before": (block(), None), "a reindented entry": (block(indent="\t    "), None),
+                 "another window saved the alias before": (block("other", "192.168.1.99", 2299), None),
+                 "another window saves it meanwhile": (block(), another_window)}
+        for target, (what, (config, meanwhile)), login in itertools.product(json.loads(node.stdout), cases.items(), (None, "steamos", "slow")):
+            def fetch_login(host, port=0, timeout=5, login=login, meanwhile=meanwhile):
+                if meanwhile:
+                    meanwhile()
+                if not login:
+                    raise OSError("off")
+                return "gamer" if login == "slow" else login  # the terminal waits for a slow reply, and takes its name
+            with self.subTest(target=target, config=what, login=login), tempfile.TemporaryDirectory() as d, \
+                    mock.patch.multiple(fc, FRAME_ALIAS=fc.FRAME_ALIAS, BEGIN=fc.BEGIN, END=fc.END, SSH_DIR=Path(d), CONFIG=Path(d) / "config",
+                                        KEY=Path(d) / "key", DEVKIT_KEY=Path(d) / "rsa", make_key=mock.Mock(), say=mock.Mock(), fetch_login=fetch_login,
+                                        reachable=mock.Mock(return_value=True), key_login_works=mock.Mock(return_value=False),
+                                        register=mock.Mock(return_value=(False, "denied"))), \
+                    mock.patch.object(fc.frame_host, "make_private", return_value=True):
+                (Path(d) / "config").write_text(config, encoding="utf-8")
+                for key in ("key.pub", "rsa.pub"):
+                    (Path(d) / key).write_text("ssh-rsa AAAA me", encoding="utf-8")
+                with mock.patch.object(fc.subprocess, "run") as run:
+                    run.return_value.returncode = 255
+                    self.assertEqual(fc.main(["--alias", "frame-7", target["arg"]]), 1)
+                args = run.call_args.args[0]
+                self.assertEqual((args[args.index("-p") + 1], args[args.index("-p") + 2].partition("@")[2]), (str(target["port"]), target["host"]))
+                if shutil.which("ssh"):
+                    says = subprocess.run(["ssh", "-F", str(Path(d) / "config"), "-G", *args[1:-1]], capture_output=True, text=True, check=True).stdout
+                    self.assertTrue({f"hostname {target['host'].lower()}", f"port {target['port']}"} <= set(says.splitlines()), says[:300])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_the_question_reads_an_address_as_the_terminal_does(self):
+        """Everything the address and port fields accept: the question shows what frame_connect makes of the text
+        it's given, and an address in brackets has to be an IPv6 one."""
+        names = ["192.168.1.60", "frame.local", "frame", "den.local", "fd00::60", "fe80::1%en0", "::1", "2001:db8::1:2222", "::ffff:192.168.1.60", "a1:b2", "fd00:60", "10.0.0.1%x"]
+        forms = ["{}", "[{}]", "{}:2222", "[{}]:2222", "[{}:2222]", "[{}:2222]:2200", " {} ", "{}:", "[{}", "{}]", "{}:22", "{}:0", "{}:99999", "[{}]:", "[[{}]]", "{}:02222"]
+        typed = [[form.format(name), port] for form in forms for name in names for port in ("22", "2222", "", "x")]
+        node = subprocess.run(["node", "-e", """
+            const w = require(process.argv[1]);
+            console.log(JSON.stringify(JSON.parse(process.argv[2]).map(([host, port]) => {
+              const h = w.validateHost(host), p = w.validatePort(port);
+              return h.ok ? w.terminalTarget(h.host, h.embeddedPort ?? (p.ok ? p.port : 22)) : null;
+            })))""", str(ROOT / "ui" / "setup-wizard.js"), json.dumps(typed)], capture_output=True, text=True, check=True)
+        accepted = 0
+        for (host, port), target in zip(typed, json.loads(node.stdout)):
+            with self.subTest(host=host, port=port):
+                if target is None:
+                    continue
+                accepted += 1
+                self.assertEqual(fc.split_port(target["arg"]), (target["host"], target["port"]))
+                if host.strip().startswith("["):
+                    self.assertGreater(target["host"].count(":"), 1)
+        self.assertGreater(accepted, 200)
+        for host in ("[192.168.1.60:2222]", "[den.local:2222]", "[192.168.1.60]", "[den.local]:2222", "[fd00:60]"):
+            self.assertIsNone(json.loads(node.stdout)[typed.index([host, "22"])], host)
 
     def test_wizard_activates_only_the_approved_target_once(self):
         def post(body):

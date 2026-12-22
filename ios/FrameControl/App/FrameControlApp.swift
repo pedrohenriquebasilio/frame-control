@@ -25,7 +25,10 @@ struct FrameControlApp: App {
                         if f.count == 3 { await model.pair(host: f[0], user: f[1], password: f[2]); return }
                     }
                     if model.settings == nil, let host = ProcessInfo.processInfo.environment["FRAME_TEST_HOST"] {
-                        await model.useKey(host: host, user: "steamos")
+                        // The test names its own host, so the key it shows is accepted unasked.
+                        let target = AppModel.parse(host: host, user: "steamos")
+                        await model.useKey(host: host, user: "steamos",
+                                           accepting: target == nil ? nil : await FrameLink.presentedKey(target!))
                         return
                     }
                     #endif

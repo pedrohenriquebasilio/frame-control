@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 
 import frame_connect
+import frame_discovery
 import frame_devices
 import frame_host
 
@@ -346,7 +347,8 @@ def probe_candidate(host, port=22, devkit_port=DEVKIT_PORT, timeout=DISCOVER_TIM
 
 def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=DISCOVER_TIMEOUT,
                       ssh_dir=None, link=None):
-    """Run fast local mDNS + configured-host discovery and return reachable candidates."""
+    """Try every address the headset could be at (docs/finding-the-frame.md). Each is a candidate
+    of its own: which of them is the user's headset isn't known yet."""
     default_port = validate_port(port, default=22)
     devkit_port = validate_port(devkit_port, default=DEVKIT_PORT)
     timeout = _validate_duration(timeout, "timeout", allow_zero=False, maximum=30.0)
@@ -359,10 +361,12 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
     if len(extra_hosts) > MAX_EXTRA_HOSTS:
         raise SetupError(f"At most {MAX_EXTRA_HOSTS} addresses can be probed at once")
 
-    # Map (host, port) -> {"source": ..., "advertised": ...}
+    # Map (host, port) -> {"source": ..., "advertised": ..., "guess": ..., "prefill": ...}.
+    # prefill: whether the wizard may fill the address in, and if so, whether it's an announced one:
+    # None, "known" or "announced".
     targets = {}
 
-    def add_target(host_val, port_val, source, advertised=False):
+    def add_target(host_val, port_val, source, advertised=False, guess=False, prefill=None):
         norm = host_val.rstrip(".")
         if not norm:
             return
@@ -373,8 +377,10 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
         key = (norm, port_val)
         prev = targets.get(key)
         if prev is None:
-            targets[key] = {"source": source, "advertised": bool(advertised)}
+            targets[key] = {"source": source, "advertised": bool(advertised), "guess": guess, "prefill": prefill}
         else:
+            prev["guess"] = prev["guess"] and guess
+            prev["prefill"] = "announced" if "announced" in (prefill, prev["prefill"]) else prev["prefill"] or prefill
             prev["advertised"] = prev["advertised"] or bool(advertised)
             if source == "manual":
                 prev["source"] = "manual"
@@ -383,32 +389,50 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
         if raw is None or (isinstance(raw, str) and not raw.strip()):
             continue
         h, p = validate_host_port(raw, port=None, default_port=default_port)
-        add_target(h, p, source="manual", advertised=False)
-
-    try:
-        mdns_hosts = frame_connect.discover_devkit() or []
-    except (OSError, SystemExit):
-        mdns_hosts = []
-    for h in mdns_hosts:
-        if isinstance(h, str):
-            add_target(h, default_port, source="mdns", advertised=True)
+        add_target(h, p, source="manual", advertised=False, prefill="known")
 
     config_path = _ssh_dir(ssh_dir) / "config"
     for block in frame_devices.parse_blocks(frame_devices.read_config(config_path)):
         if block.get("hostname"):
-            add_target(block["hostname"], block.get("port") or default_port, source="config", advertised=False)
+            add_target(block["hostname"], block.get("port") or default_port, source="config", advertised=False, prefill="known")
 
     if link is not None:
         for dev in link.reg.devices():
             dev_port = dev.get("port") or default_port
             for addr in dev.get("addresses") or ():
                 if addr.get("host"):
-                    add_target(addr["host"], dev_port, source="saved", advertised=False)
+                    add_target(addr["host"], dev_port, source="saved", advertised=False, prefill="known")
 
-    add_target("frame.local", default_port, source="mdns", advertised=False)
+    # A headset set up on another SSH port keeps it when its address changes, so whatever is
+    # found is tried there too, and on the usual port.
+    saved = [dev.get("port") for dev in (link.reg.devices() if link is not None else ())]
+    other_ports = [p for p in dict.fromkeys([*saved, 22]) if p and p != default_port]
 
-    results = []
-    items = list(targets.items())
+    def add_found(host_val, source, advertised=False, prefill=None):
+        add_target(host_val, default_port, source, advertised, prefill=prefill)
+        for p in other_ports:
+            add_target(host_val, p, source, advertised, guess=True)
+
+    try:
+        services = frame_discovery.discover_devkit()
+    except (OSError, SystemExit):
+        services = []
+    for service in services:
+        for h in [service["host"], *service["ips"]]:
+            if h:
+                add_found(h, source="mdns", advertised=True, prefill="announced" if h in service["prefill"] else None)
+
+    if link is not None and getattr(link, "reg", None):
+        network = ((getattr(link, "state", None) or {}).get("network") or {}).get("id")
+        for dev in link.reg.devices():
+            for addr in dev.get("addresses", []):
+                # An address from another network is somebody else's here.
+                if addr.get("last_ip") and network and addr.get("last_ip_network") == network:
+                    add_target(addr["last_ip"], dev.get("port") or default_port, source="saved", advertised=False)
+
+    add_found("frame.local", source="mdns", prefill="known")
+
+    rows, items = [], list(targets.items())
     if items:
         rows = [None] * len(items)
         deadline = time.monotonic() + timeout + 1.5
@@ -444,23 +468,36 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
             remaining = deadline - time.monotonic()
             if remaining > 0:
                 thread.join(remaining)
-        for row in rows:
-            if row and (row["advertised"] or row["source"] == "manual" or row["ssh_reachable"] or row["devkit_reachable"]):
-                results.append(row)
+    probed = [row for row in rows if row]  # a late thread can still write to rows
 
-    results.sort(key=lambda r: (
-        not r["devkit_reachable"],
-        not r["ssh_reachable"],
-        not r["advertised"],
-        r["source"] != "manual",
-        r["rtt_ms"] if r["rtt_ms"] is not None else 999999,
-        r["host"],
-    ))
+    def answers(row):
+        return row["ssh_reachable"] or row["devkit_reachable"]
+
+    def rank(row):
+        return (
+            not row["devkit_reachable"],  # anything can have SSH open
+            not row["ssh_reachable"],
+            not row["advertised"],
+            row["source"] != "manual",
+            row["rtt_ms"] if row["rtt_ms"] is not None else 999999,
+            row["host"],
+        )
+
+    # The one address the wizard fills in by itself: a saved, configured or announced one, or
+    # frame.local. Any other is only listed: a last IP may be another computer by now.
+    known = [{**row, "advertised": how == "announced"} for row in probed if (how := targets[row["host"], row["port"]]["prefill"])]
+    fill = min((row for row in known if row["advertised"] or row["source"] == "manual" or answers(row)), key=rank, default=None)
+    # A guessed port is only listed if SSH answers there.
+    results = [row for row in probed if row["ssh_reachable"] or not targets[row["host"], row["port"]]["guess"] and
+               (row["advertised"] or row["source"] == "manual" or row["devkit_reachable"])]
+    results.sort(key=rank)
+    for row in results:
+        row["prefill"] = fill is not None and (row["host"], row["port"]) == (fill["host"], fill["port"])
 
     return {
         "candidates": results,
         "mdns_tool": bool(frame_host.which("dns-sd") or frame_host.which("avahi-browse")),
-        "hint": ("SteamOS 0.5.6 stopped publishing .local names. If your headset does not appear, "
+        "hint": ("No headset answered. Wake it and check that it's on the same network, then rescan, or "
                  "enter its IP address from Steam Frame Quick Settings (Settings -> Internet)."),
     }
 

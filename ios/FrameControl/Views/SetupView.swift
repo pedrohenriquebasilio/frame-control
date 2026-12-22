@@ -13,9 +13,13 @@ struct SetupView: View {
     @State private var showHelp = false
     @FocusState private var passwordFocused: Bool
 
-    /// An explicit target always wins over discovery.
-    private var host: String {
-        FrameSearchState.address(manual: manualHost, discovered: finder.found?.host)
+    private var host: String { FrameSearchState.address(found: finder.found?.host, typed: manualHost) }
+    /// Several Frames answered and none is chosen yet.
+    private var mustChoose: Bool { finder.found == nil && !finder.choices.isEmpty }
+
+    /// Looks for the Frame, trying `address` first.
+    private func find(_ address: String?, typed: Bool, after delay: Double = 0) {
+        finder.start(fallback: address, manual: typed, lastIP: model.lastIP, after: delay) { await model.identify($0) }
     }
 
     var body: some View {
@@ -39,11 +43,12 @@ struct SetupView: View {
             #if DEBUG
             fallback = ProcessInfo.processInfo.environment["FRAME_TEST_FALLBACK"] ?? fallback  // Simulator test hook
             #endif
-            finder.start(fallback: fallback, manual: !manualHost.isEmpty)
+            find(fallback, typed: !manualHost.isEmpty)
         }
         .onDisappear { finder.stop() }
         // After a few seconds of not finding it, say exactly what to check.
         .task(id: finder.since) {
+            showHelp = false
             try? await Task.sleep(nanoseconds: 8_000_000_000)
             if !Task.isCancelled { showHelp = true }
         }
@@ -71,6 +76,13 @@ struct SetupView: View {
             } icon: {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
             }
+            if let typed = finder.unanswered {
+                Text("\(typed) didn't answer, so this one will be used.").font(.footnote).foregroundStyle(Color.frameMuted)
+            }
+            if !finder.choices.isEmpty { frameChoices }
+        } else if mustChoose {
+            Text("More than one Frame answered. Choose yours:")
+            frameChoices
         } else {
             HStack(spacing: 10) {
                 ProgressView()
@@ -79,12 +91,22 @@ struct SetupView: View {
             Text("Put the headset on, or press its power button, so it's awake.")
             if showHelp {
                 VStack(alignment: .leading, spacing: 10) {
+                    if let tried = finder.tried { Text(tried).font(.footnote).foregroundStyle(Color.frameMuted) }
                     Text("Still can't see it? Check:").font(.subheadline.weight(.semibold))
                     Tip(icon: "wifi", text: "The Frame and this \(model.deviceName) are on the same Wi-Fi.")
                     Tip(icon: "hammer", text: "Developer Mode is on: on the Frame, Steam Settings → System → Enable Developer Mode.")
                     Tip(icon: "network", text: "Local Network is allowed for Frame Control: \(model.deviceName) Settings → Apps → Frame Control.")
                 }
                 .padding(.top, 4)
+            }
+        }
+    }
+
+    private var frameChoices: some View {
+        ForEach(finder.choices, id: \.host) { frame in
+            Button { finder.choose(frame) } label: {
+                Label(frame.name == frame.host ? frame.host : "\(frame.name) · \(frame.host)",
+                      systemImage: finder.found == frame ? "largecircle.fill.circle" : "circle")
             }
         }
     }
@@ -102,12 +124,12 @@ struct SetupView: View {
         Text("Haven't set one? On the Frame: Steam Settings → Developer → Set User Password. It's only used now, to let this \(model.deviceName) in; it isn't saved.")
             .font(.footnote).foregroundStyle(Color.frameMuted)
         Button(action: connect) {
-            Text(finder.found == nil ? "Connect to \(host)" : "Connect")
+            Text(mustChoose ? "Choose your Frame first" : finder.found == nil ? "Connect to \(host)" : "Connect")
                 .fontWeight(.semibold).frame(maxWidth: .infinity).padding(.vertical, 4)
         }
         .buttonStyle(.borderedProminent)
         .controlSize(.large)
-        .disabled(password.isEmpty)
+        .disabled(password.isEmpty || mustChoose)
     }
 
     // MARK: everything else, out of the way
@@ -119,12 +141,12 @@ struct SetupView: View {
                     Text("Address").font(.footnote).foregroundStyle(Color.frameMuted)
                     TextField("frame.local, an IP, or a Tailscale name", text: $manualHost)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .onSubmit { finder.start(fallback: manualHost, manual: true) }
+                        .onSubmit { find(manualHost, typed: true) }
                         .padding(10).background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 8))
                     TextField("User", text: $user)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .padding(10).background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 8))
-                    Text("Typing an address here uses it instead of searching.").font(.caption).foregroundStyle(Color.frameMuted)
+                    Text("This address is tried first. If it doesn't answer, the app looks for your Frame on this network.").font(.caption).foregroundStyle(Color.frameMuted)
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Already reach the Frame over SSH? Add this \(model.deviceName)'s key to ~/.ssh/authorized_keys there, then connect without a password.")
@@ -136,6 +158,7 @@ struct SetupView: View {
                             let (h, u) = (host, user)
                             Task { await model.useKey(host: h, user: u) }
                         }
+                        .disabled(mustChoose)
                     }
                 }
                 if let saved = model.settings {
@@ -147,15 +170,14 @@ struct SetupView: View {
             Text("Other ways to connect").foregroundStyle(Color.frameMuted)
         }
         .onChange(of: manualHost) { _, value in
-            // A typed address replaces the search.
-            showHelp = false
-            let typed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            finder.start(fallback: typed, manual: !typed.isEmpty)
+            // Wait for a pause in the typing before trying the address.
+            find(value, typed: true, after: 0.6)
         }
     }
 
     private func connect() {
         guard !password.isEmpty else { passwordFocused = true; return }
+        guard !mustChoose else { return }
         let (h, u, p) = (host, user, password)
         password = ""
         finder.stop()

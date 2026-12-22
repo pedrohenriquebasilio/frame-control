@@ -122,7 +122,7 @@ actor Probes {
     }
     @MainActor static func main() async {
         let probes = Probes()
-        let finder = FrameFinder(probe: { await probes.probe($0) }, discoveryEnabled: false)
+        let finder = FrameFinder(probe: { host, _ in await probes.probe(host) }, discoveryEnabled: false)
         finder.start(fallback: "old.local")
         await wait { await probes.has("old.local") }
         finder.start(fallback: "100.100.100.2:2222", manual: true)
@@ -155,6 +155,25 @@ actor Probes {
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(shutil.which("swiftc"), "Swift runs the unmodified AppModel through every connection state")
+    def test_every_connection_state(self):
+        app, here = ROOT / "ios/FrameControl/App", ROOT / "tests/ios"
+        # macOS has its own SwiftUI and CryptoKit.
+        modules = ["Citadel", "UIKit"] + ([] if sys.platform == "darwin" else ["SwiftUI", "CryptoKit"])
+        with tempfile.TemporaryDirectory() as tmp:
+            def swiftc(*args):
+                result = subprocess.run(["swiftc", *args], cwd=tmp, capture_output=True, text=True, timeout=180)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for name in modules:
+                swiftc("-parse-as-library", "-emit-library", "-static", "-emit-module", "-module-name", name,
+                       str(here / f"stand-ins/{name}.swift"), "-o", f"lib{name}.a")
+            swiftc("-swift-version", "5", "-parse-as-library", "-I", ".", "-L", ".", *(f"-l{name}" for name in modules),
+                   *(str(app / f"{name}.swift") for name in ("AppModel", "NativeSessionState", "InstallLink")),
+                   str(here / "ConnectionStates.swift"), "-o", "frame-connection-states")
+            result = subprocess.run([str(Path(tmp) / "frame-connection-states")], capture_output=True, text=True, timeout=180)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("Connection states: 106 combinations of 21 states and 11 events, 0 failed", result.stdout)
 
     @unittest.skipUnless(shutil.which("node"), "Node executes the unmodified production bridge script")
     def test_bridge_preferences_and_document_acknowledgement(self):

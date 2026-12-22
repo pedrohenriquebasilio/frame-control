@@ -18,7 +18,9 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.DocumentsContract;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.View;
 import android.webkit.JsResult;
 import android.webkit.RenderProcessGoneDetail;
@@ -56,6 +58,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Android companion shell for the same Frame-hosted page used by the iOS and desktop apps. */
 public final class MainActivity extends Activity {
@@ -72,6 +75,7 @@ public final class MainActivity extends Activity {
     private static final int CREATE_DOWNLOAD_DOC = 74;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService setupSearch = Executors.newSingleThreadExecutor();
     private final ExecutorService saveWorker = Executors.newSingleThreadExecutor();
     private final ExecutorService downloadWorker = Executors.newSingleThreadExecutor();
     private final AtomicBoolean checkingResume = new AtomicBoolean(false);
@@ -121,7 +125,7 @@ public final class MainActivity extends Activity {
             if (!host.isEmpty()) {
                 String user = getPreferences(MODE_PRIVATE).getString("user", "steamos");
                 showConnecting("Connecting to " + host + "…");
-                connect(host, user, null, true);
+                connect(host, true, user, null, true);
             } else {
                 showSetup(null);
             }
@@ -151,7 +155,7 @@ public final class MainActivity extends Activity {
                     runOnUiThread(() -> {
                         if (mine != generation || host.isEmpty()) return;
                         showConnecting("Reconnecting to " + host + "…");
-                        connect(host, user, null, true);
+                        connect(host, true, user, null, true);
                     });
                 }
             } finally {
@@ -241,7 +245,7 @@ public final class MainActivity extends Activity {
         add(root, label(ConnectionMessages.WAITING_GUIDANCE, 14, MUTED), 16);
         add(root, button("Try again", () -> {
             showConnecting("Connecting to " + host + "…");
-            connect(host, user, null, true);
+            connect(host, true, user, null, true);
         }), 24);
         add(root, button("Connection setup", SUBTLE_BTN, () -> showSetup(null)), 12);
         showScrollable(root);
@@ -254,9 +258,18 @@ public final class MainActivity extends Activity {
         add(root, label(ConnectionMessages.SETUP_TITLE, 25, TEXT), 0);
         add(root, label(ConnectionMessages.SETUP_SUBTITLE, 15, MUTED), 12);
         if (error != null) add(root, label(error, 15, ERROR), 18);
-        String savedHost = getPreferences(MODE_PRIVATE).getString("host", "frame.local");
+        String savedHost = getPreferences(MODE_PRIVATE).getString("host", FrameFinder.DEFAULT_HOST);
         String savedUser = getPreferences(MODE_PRIVATE).getString("user", "steamos");
+        TextView searchStatus = label(ConnectionMessages.SETUP_SEARCHING, 15, MUTED);
+        add(root, searchStatus, 18);
         hostField = field(ConnectionMessages.SETUP_HOST_HINT, savedHost, false);
+        // The default filled in on a new install isn't the user's choice until they edit it.
+        AtomicBoolean asked = new AtomicBoolean(getPreferences(MODE_PRIVATE).contains("host"));
+        hostField.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) { asked.set(true); }
+        });
         userField = field("Frame user", savedUser, false);
         passwordField = field("Developer Mode password", "", true);
         add(root, hostField, 24);
@@ -273,11 +286,13 @@ public final class MainActivity extends Activity {
                 showSetup("Enter a valid Frame address (for example frame.local, an IP, or a Tailscale name) and user.");
                 return;
             }
-            showConnecting("Connecting to " + parsed.displayAddress() + "…");
-            connect(parsed.displayAddress(), parsed.user, password.isEmpty() ? null : password, false);
+            showConnecting(asked.get() ? "Connecting to " + parsed.displayAddress() + "…"
+                    : ConnectionMessages.SEARCHING);
+            connect(parsed.displayAddress(), asked.get(), parsed.user, password.isEmpty() ? null : password, false);
         }), 24);
         add(root, button("Or add this device's key yourself", SUBTLE_BTN, this::showPublicKey), 12);
-        if (getPreferences(MODE_PRIVATE).contains("host")) {
+        // A key can be saved without an address, when the login after it failed.
+        if (getPreferences(MODE_PRIVATE).contains("host") || SshFrame.hasPins(this)) {
             add(root, button("Forget this Frame", SUBTLE_BTN, () -> {
                 getPreferences(MODE_PRIVATE).edit().clear().apply();
                 getSharedPreferences("frame-hosts", MODE_PRIVATE).edit().clear().apply();
@@ -285,6 +300,27 @@ public final class MainActivity extends Activity {
             }), 12);
         }
         showScrollable(root);
+        lookForFrame(searchStatus);
+    }
+
+    /** Tells the setup screen whether Connect will find the Frame. */
+    private void lookForFrame(TextView status) {
+        final int mine = generation;
+        setupSearch.execute(() -> {
+            if (mine != generation) return;
+            String savedHost = getPreferences(MODE_PRIVATE).getString("host", null);
+            FrameAddress saved = savedHost == null ? null : FrameAddress.parse(savedHost, "steamos");
+            boolean paired = SshFrame.isPinned(this, saved == null ? FrameFinder.DEFAULT_HOST : saved.hostKeyId());
+            List<FrameFinder.Found> frames;
+            try (PhoneNetwork network = new PhoneNetwork(this, () -> mine != generation)) {
+                frames = FrameFinder.locate(network, saved == null ? FrameFinder.SSH_PORT : saved.port);
+            }
+            runOnUiThread(() -> {
+                if (mine != generation) return;
+                status.setText(ConnectionMessages.searchResult(frames, saved != null, paired));
+                if (!frames.isEmpty()) status.setTextColor(TEXT);
+            });
+        });
     }
 
     private void showPublicKey() {
@@ -316,18 +352,39 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void connect(String rawHost, String rawUser, String password, boolean autoReconnect) {
+    /** asked: the user typed or saved this address, rather than leaving the setup screen's default. */
+    private void connect(String rawHost, boolean asked, String rawUser, String password, boolean autoReconnect) {
         FrameAddress address = FrameAddress.parse(rawHost, rawUser);
         if (address == null) {
             showSetup("Enter a valid Frame address and user.");
             return;
         }
         final int mine = ++generation;
+        final String lastIp = getPreferences(MODE_PRIVATE).getString("lastIp", null);
         worker.execute(() -> {
-            SshFrame next = new SshFrame(this, address, this::approveHostKey);
+            final SshFrame[] opened = new SshFrame[1];
             try {
-                if (password == null) next.connect(null);
-                else next.pair(password);
+                final String[] openedHost = new String[1];
+                try (PhoneNetwork network = new PhoneNetwork(this, () -> mine != generation)) {
+                    boolean paired = SshFrame.isPinned(this, address.hostKeyId());
+                    FrameFinder.connect(address, asked || paired, lastIp, paired, network,
+                            new FrameFinder.Session() {
+                                @Override public void open(String host, int port, boolean requested) throws Exception {
+                                    opened[0] = openAt(new FrameAddress(host, port, address.user),
+                                            address, requested, asked, password);
+                                    openedHost[0] = host;
+                                }
+                                @Override public FrameFinder.Found choose(List<FrameFinder.Found> frames) {
+                                    return chooseFrame(frames, mine);
+                                }
+                                @Override public void searching() {
+                                    runOnUiThread(() -> {
+                                        if (mine == generation) showConnecting(ConnectionMessages.SEARCHING);
+                                    });
+                                }
+                            });
+                }
+                final SshFrame next = opened[0];
                 int port = next.start();
                 runOnUiThread(() -> {
                     if (mine != generation) {
@@ -342,11 +399,16 @@ public final class MainActivity extends Activity {
                     getPreferences(MODE_PRIVATE).edit()
                             .putString("host", address.displayAddress())
                             .putString("user", address.user)
+                            .putString("lastIp", openedHost[0])
                             .apply();
                     showWeb(next.pageUrl(), mine);
                 });
             } catch (Exception error) {
-                next.close();
+                if (opened[0] != null) opened[0].close();
+                if (error instanceof FrameFinder.Cancelled) {
+                    runOnUiThread(() -> { if (mine == generation) showSetup(null); });
+                    return;
+                }
                 ConnectionMessages.FailureInfo info = ConnectionMessages.describeFailure(error, address.displayAddress());
                 runOnUiThread(() -> {
                     if (mine != generation) return;
@@ -360,12 +422,49 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private boolean approveHostKey(String host, String fingerprint) {
+    private SshFrame openAt(FrameAddress at, FrameAddress wanted, boolean requested, boolean asked, String password)
+            throws Exception {
+        // Only an address the user gave can be said not to have answered.
+        SshFrame next = new SshFrame(this, at, wanted.hostKeyId(), requested, (host, fingerprint, otherAddress) ->
+                approveHostKey(ConnectionMessages.approval(host, fingerprint,
+                        otherAddress && asked ? wanted.displayAddress() : null)));
+        try {
+            if (password == null) next.connect(null);
+            else next.pair(password);
+            return next;
+        } catch (Exception error) {
+            next.close();
+            if (next.hostChanged()) throw new FrameFinder.WrongFrame(error);
+            if (!next.hostChecked()) throw new FrameFinder.Unreachable(error);
+            throw error;
+        }
+    }
+
+    private FrameFinder.Found chooseFrame(List<FrameFinder.Found> frames, int mine) {
+        CountDownLatch decision = new CountDownLatch(1);
+        AtomicInteger chosen = new AtomicInteger(-1);
+        String[] names = new String[frames.size()];
+        for (int i = 0; i < names.length; i++) names[i] = ConnectionMessages.frameLabel(frames.get(i));
+        runOnUiThread(() -> {
+            if (mine != generation) { decision.countDown(); return; }
+            new AlertDialog.Builder(this).setTitle("Which Frame is yours?")
+                    .setItems(names, (dialog, which) -> { chosen.set(which); decision.countDown(); })
+                    .setNegativeButton("Cancel", (dialog, which) -> decision.countDown())
+                    .setOnCancelListener(dialog -> decision.countDown()).show();
+        });
+        try {
+            return decision.await(120, TimeUnit.SECONDS) && chosen.get() >= 0 ? frames.get(chosen.get()) : null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+    }
+
+    private boolean approveHostKey(String message) {
         CountDownLatch decision = new CountDownLatch(1);
         AtomicBoolean accepted = new AtomicBoolean(false);
         runOnUiThread(() -> new AlertDialog.Builder(this).setTitle("Confirm your Frame")
-                .setMessage("The Frame at " + host + " presented this SSH key:\n\n" + fingerprint
-                        + "\n\nConfirm it on the headset or through another trusted connection before continuing.")
+                .setMessage(message)
                 .setPositiveButton("Trust this key", (dialog, which) -> { accepted.set(true); decision.countDown(); })
                 .setNegativeButton("Cancel", (dialog, which) -> decision.countDown())
                 .setOnCancelListener(dialog -> decision.countDown()).show());
@@ -795,7 +894,8 @@ public final class MainActivity extends Activity {
     private JSONObject openExternal(String what) throws Exception {
         String savedHost = getPreferences(MODE_PRIVATE).getString("host", "frame.local");
         String savedUser = getPreferences(MODE_PRIVATE).getString("user", "steamos");
-        FrameAddress addr = FrameAddress.parse(savedHost, savedUser);
+        // Other apps may not be able to look up the name either, so hand them the address in use.
+        FrameAddress addr = frame != null ? frame.address() : FrameAddress.parse(savedHost, savedUser);
         String target;
         switch (what) {
             case "steamlink":
@@ -1001,6 +1101,7 @@ public final class MainActivity extends Activity {
         ++generation;
         closeFrame();
         worker.shutdownNow();
+        setupSearch.shutdownNow();
         saveWorker.shutdownNow();
         downloadWorker.shutdownNow();
         super.onDestroy();

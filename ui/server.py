@@ -3061,17 +3061,38 @@ class Handler(BaseHTTPRequestHandler):
             return
         sys.stderr.write("%s %s\n" % (self.command, fmt % args))
 
+    def discard_body(self):
+        """Read a refused request's body, if it's small, before answering. Closing a connection
+        with a body still unread resets it, and Windows can then lose the answer."""
+        length = (self.headers.get("Content-Length") or "").strip()
+        if not re.fullmatch(r"[0-9]{1,5}", length):
+            return
+        left, deadline = int(length), time.monotonic() + 2
+        try:
+            while left > 0 and (wait := deadline - time.monotonic()) > 0:
+                self.connection.settimeout(wait)
+                chunk = self.rfile.read1(left)
+                if not chunk:
+                    return
+                left -= len(chunk)
+        except OSError:
+            pass
+        finally:
+            self.connection.settimeout(self.timeout)
+
     def local_request(self):
         # Blocks DNS rebinding (Host) and cross-site form posts (custom header
         # forces a CORS preflight, which this server never approves).
         host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
         if host not in ("127.0.0.1", "localhost"):
+            self.discard_body()
             self.send_json({"error": "forbidden host"}, 403)
             return False
         # All of /api/*, not just POST: an <img> on any website could otherwise
         # trigger a headset capture and display it.
         api = urlparse(self.path).path.startswith("/api/")
         if (self.command == "POST" or api) and not secrets.compare_digest(self.headers.get("X-Frame-UI") or "", UI_KEY):
+            self.discard_body()
             self.send_json({"error": "missing or wrong X-Frame-UI header"}, 403)
             return False
         return True

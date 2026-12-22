@@ -256,6 +256,63 @@ def local_ip(towards="192.0.2.1"):
         return None
 
 
+# Interfaces of tunnels and VPNs that go by a usual name, and of virtual machines and containers.
+TUNNEL = re.compile(r"(utun|tun|tap|wg|tailscale|zt|feth|ppp|ipsec|gif|stf)")
+TUNNEL_KIND = re.compile(r"\s+(tun|wireguard|ppp|vxlan|geneve|\w*gre|\w*gretap|\w*erspan|ipip|sit|ip6tnl|ip6?_?vti6?|xfrm)\s")
+CONTAINER = re.compile(r"(lo|docker|veth|br-|virbr|vmnet|vmenet|bridge\d|awdl|llw)")
+
+
+def parse_interfaces(text):
+    """[(IPv4, interface, whether it's a tunnel)] from macOS `ifconfig` or Linux `ip -d -4 addr show`. Both
+    print an interface's flags, and Linux what kind it is. A tunnel, whatever its name, is point to point or
+    has no neighbours, or it's one of the kinds that carry Ethernet."""
+    out, name, tunnel = [], "", False
+    for line in text.splitlines():
+        m = re.match(r"(?:\d+: )?([^\s:@]+)[^\s:]*: .*?<([^>]*)>", line)
+        if m:
+            name = m.group(1)
+            tunnel = bool({"POINTOPOINT", "NOARP"} & set(m.group(2).split(",")) or TUNNEL.match(name))
+        elif TUNNEL_KIND.match(line):
+            tunnel = True
+        m = re.match(r"\s+inet (\d+\.\d+\.\d+\.\d+)", line)
+        if m:
+            out.append((m.group(1), name, tunnel))
+    return out
+
+
+# -Physical leaves out VPN, Hyper-V and WSL adapters, whatever the language or their names.
+WINDOWS_LAN = ("Get-NetAdapter -Physical | Where-Object Status -eq Up | "
+               "Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object IPAddress")
+
+
+def _interfaces():
+    """parse_interfaces for this computer. On Windows, whatever isn't a network card counts as a tunnel."""
+    if frame_host.WINDOWS:
+        cards = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_LAN], timeout=8).split()
+        try:
+            found = socket.gethostbyname_ex(socket.gethostname())[2]
+        except OSError:
+            found = []
+        return [(ip, "", False) for ip in cards] + [(ip, "", True) for ip in found if ip not in cards]
+    return parse_interfaces(run(["ifconfig"] if frame_host.MAC else ["ip", "-d", "-4", "addr", "show"]))
+
+
+def lan_ips():
+    """This computer's private IPv4 addresses on its own links, where the built-in mDNS query is sent. The
+    one towards the router comes first."""
+    rows, router = _interfaces(), gateway()[0]
+    found = [(local_ip(router) if router else None) or local_ip(),
+             *(ip for ip, name, tunnel in rows if not tunnel and not CONTAINER.match(name))]
+    if frame_host.WINDOWS:
+        found += [ip for ip, _, _ in rows]
+    out = []
+    for text in found:
+        ip = _ipv4(text)
+        if ip and ip.is_private and not (ip.is_loopback or ip.is_link_local or is_tailscale(text)) and text not in out:
+            out.append(text)
+    return out[:8]
+
+
 def _ipv4(text):
     if not isinstance(text, str):
         return None
