@@ -210,12 +210,12 @@ def dns_sd(args, headsets):
 
 
 class WhatTheWizardFillsIn(unittest.TestCase):
-    """By itself, the wizard only fills in what it did in v0.4.81: the first answering, or announced,
+    """By itself, the wizard only fills in what it did in v0.4.80: the first answering, or announced,
     address among the names and IPv4 addresses the system's own tool finds, the ones set up before and
     frame.local. Whatever else it finds now is for the user to pick."""
 
     def before(self, port, config, devices, probe):
-        """v0.4.81's own search, which frame_connect still has."""
+        """v0.4.80's own search, which frame_connect still has."""
         targets = {}
         for host in fc.discover_devkit():
             targets.setdefault((host.rstrip("."), port), [False])[0] = True

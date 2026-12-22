@@ -232,7 +232,7 @@
   function terminalQuestionMarkup() {
     return `
       <h2 id="setupTerminalTitle">Is this your Frame?</h2>
-      <p>The terminal will log in as <strong id="setupTerminalUser"></strong> at <strong id="setupTerminalHost"></strong>, port <strong id="setupTerminalPort"></strong>.</p>
+      <p style="overflow-wrap: anywhere">The terminal will log in as <strong id="setupTerminalUser"></strong> at <strong id="setupTerminalHost"></strong>, port <strong id="setupTerminalPort"></strong>.</p>
       <p class="sub">If pairing isn't possible, it asks for your Developer Mode password and sends it to this address.</p>
       <div class="sw-foot">
         <button type="button" id="setupTerminalCancel" autofocus>Cancel</button>
@@ -492,9 +492,11 @@
       const question = {};
       const answered = new Promise(resolve => { question.answer = resolve; });
       state.question = question;
+      setPairStatus('Checking the address…');
       try {
         const target = await Promise.race([answered, api('/api/setup/terminal-target', { alias, host })]);
         if (!target) return false;
+        setPairStatus('');
         get('setupTerminalUser').textContent = target.user;
         get('setupTerminalHost').textContent = target.host;
         get('setupTerminalPort').textContent = String(target.port);
@@ -503,6 +505,7 @@
         return await answered;
       } finally {
         state.question = null;
+        if (get('setupPairStatus').textContent === 'Checking the address…') setPairStatus('');
         if (ask.open) ask.close();
       }
     }

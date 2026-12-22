@@ -965,12 +965,14 @@ test("closing or editing while the address is still being checked opens nothing"
     get("setupHost").value = "192.168.1.50";
     const pressed = get("setupTerminalBtn").onclick();
     await turn();
+    assert.equal(get("setupPairStatus").textContent, "Checking the address…");
     await get("setupTerminalBtn").onclick();  // a second press while one is pending does nothing
     interrupt(ctrl, get);
     reply({ user: "steamos", host: "192.168.1.50", port: 22 });
     await pressed;
     await turn();
     assert.deepEqual([opened, get("setupTerminalDlg").open], [[], false]);
+    assert.notEqual(get("setupPairStatus").textContent, "Checking the address…");
   }
   // Nor does it open if the address can't be checked.
   const { get, opened } = await wizardWithTerminal(() => { throw new Error("Offline"); });

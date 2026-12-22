@@ -63,7 +63,8 @@ Discovery only suggests an address. It never proves which headset is there.
 - A typed or saved address and a headset listed in the setup wizard also count when only
   port 32000 answers, because approving a pairing there turns SSH on.
 - The setup wizard and **Find on this network** list every address they find, so one
-  Frame can appear more than once.
+  Frame can appear more than once. An announced address is listed even if it doesn't
+  answer, and the wizard can fill it in.
 - The wizard fills in one address by itself: the best of the ones you typed or set up
   before, `frame.local`, and the names and IPv4 addresses that the system's mDNS tool
   reports (only the names with `dns-sd`). It lists everything else for you to pick: a

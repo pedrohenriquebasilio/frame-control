@@ -1231,6 +1231,14 @@ class SetupServerEndpointsTests(unittest.TestCase):
                 args = run.call_args.args[0]
                 self.assertEqual((f"{shown['user']}@{shown['host']}", str(shown["port"])), (args[args.index("-p") + 2], args[args.index("-p") + 1]))
                 self.assertEqual(shown["port"], port)
+        # A name that takes half a minute to look up doesn't hold the question up.
+        never = threading.Event()
+        self.addCleanup(never.set)
+        with mock.patch.object(fc, "fetch_login", side_effect=lambda *a, **k: never.wait(30)), mock.patch.object(fs, "TERMINAL_TARGET_TIMEOUT", 0.05):
+            self.assertEqual(fs.terminal_target("frame.local"), {"user": "steamos", "host": "frame.local", "port": 22})
+        # Asking isn't work on the headset in use: it neither stops a switch nor is refused after one.
+        import server
+        self.assertIn("/api/setup/terminal-target", server.NOT_HEADSET_WORK)
         with mock.patch.object(fc, "fetch_login", side_effect=OSError("off")):
             code, _, raw = self.request("POST", "/api/setup/terminal-target", {"alias": "frame-7", "host": "192.168.1.60:2222"}, headers=hdrs)
             self.assertEqual((code, json.loads(raw)), (200, {"user": "steamos", "host": "192.168.1.60", "port": 2222}))
