@@ -159,7 +159,13 @@ def command(body, get=read_live, put=write_live, start=spawn):
                 s['error'] = ('SteamVR could not be reached (' + str(e) + '). Travel mode will switch itself off '
                               'the next time the headset sleeps or restarts.')
                 save(s)
-        return view(s, clock(), get)
+        out = view(s, clock(), get)
+        # A failed off can resolve on the next wake without another button press.
+        if not out['on'] and out['live'] is False and s.get('error'):
+            s.pop('error')
+            save(s)
+            out['error'] = None
+        return out
 
 
 if __name__ == '__main__':
