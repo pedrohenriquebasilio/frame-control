@@ -768,7 +768,11 @@ class FindingTheFrame(unittest.TestCase):
     def test_name_is_used_only_where_it_leads_to_the_advertised_ip(self):
         both = ["frame.local", "192.168.1.50"]
         self.assertEqual(self.find([FRAME], both, {"frame.local": ["192.168.1.50"]}), "frame.local")
-        self.assertEqual(self.find([FRAME], both, {"frame.local": ["10.0.0.9"]}), "192.168.1.50")
+        elsewhere = {"frame.local": ["10.0.0.9"]}
+        self.assertEqual(self.find([FRAME], both, elsewhere, keys=["pin"], key_at=both), "192.168.1.50")
+        # A first setup has no key to go by. Pairing decides, and without it the name comes first.
+        self.assertEqual(self.find([FRAME], both, elsewhere, devkits=both[1:]), "192.168.1.50")
+        self.assertEqual(self.find([FRAME], both, elsewhere), "frame.local")
 
     def test_scan_is_the_last_resort_and_needs_ssh(self):
         self.assertEqual(self.find(ssh=["frame.local"], devkits=["frame.local"], scan=["192.168.1.60"]), "frame.local")
@@ -892,6 +896,54 @@ class FindingTheFrame(unittest.TestCase):
         for devkits in ([], [old, frame]):
             self.assertIsNone(self.find([ad(old), ad(frame)], [old, frame], devkits=devkits))
             self.assertTrue(any(f"more than one Frame answers: {old}, {frame}." in line for line in self.said), self.said)
+
+    def test_a_first_pairing_knows_one_headset_from_two(self):
+        old, frame, other, name = "192.168.1.50", "192.168.1.60", "192.168.1.70", "frame.local"
+
+        def ad(host, *ips):
+            return {"host": host, "ips": list(ips)}
+        # announced, what the name leads to, SSH answers at, pairing answers at -> the address, or None: it asks
+        cases = {
+            "its name only leads to a link-local address": ([ad(name, frame)], ["fe80::1%en0"], [], [name, frame], name),
+            "heard on a second card without an address": ([ad(name, frame), ad(name)], ["fe80::1%en0"], [], [name, frame], name),
+            "its name also leads to an old address": ([ad(None, old)], [frame, old], [old], [name], name),
+            "the same, announced twice": ([ad(None, frame), ad("deck.local", frame)], [old, frame], [], [name, frame], name),
+            "announced with an old address, no pairing": ([ad(name, old)], [frame], [name, old], [], name),
+            "the same, and the old one is off": ([ad(name, old)], [frame], [name], [], name),
+            "its name leads to another headset": ([ad(name, frame)], [other], [], [name, frame], None),
+            "another headset's name leads there too": ([ad("deck.local", frame)], [other], [], [name, frame], None),
+            "two old announcements, no pairing": ([ad(None, old), ad(name, old)], [frame, old], [name, old], [], None),
+            "an IPv4 and an IPv6 address": ([ad(name, frame, "fd00::60")], [frame], [], [name, frame, "fd00::60"], name),
+        }
+        for what, (services, leads_to, ssh, devkits, expected) in cases.items():
+            for services in (services, services[::-1]):
+                with self.subTest(what, services=services):
+                    self.assertEqual(self.find(services, ssh, {name: leads_to}, devkits=devkits), expected, self.said)
+
+    def test_a_refused_address_is_not_kept_as_the_headset(self):
+        """Another computer at an old address answers first. Its key is saved when ssh first connects,
+        so an alias left on it would make the next run refuse the user's own headset."""
+        import tempfile
+        ours = [fc.BEGIN, "Host frame", "  HostName 192.168.1.60", "  User steamos", "Host *", fc.END]
+        for before in ([], ours):
+            for answer, arg, kept in (("", None, True), ("", "192.168.1.50", True), ("y", None, not before), ("y", "192.168.1.50", False)):
+                with self.subTest(before=bool(before), answer=answer, arg=arg), tempfile.TemporaryDirectory() as d, \
+                        mock.patch.object(fc, "SSH_DIR", Path(d)), mock.patch.object(fc, "CONFIG", Path(d) / "config"), \
+                        mock.patch.object(fc, "KEY", Path(d) / "key"), mock.patch.object(fc, "make_key"), \
+                        mock.patch.object(fc, "pick_host", return_value=("192.168.1.50", 22)), \
+                        mock.patch.object(fc, "expect_paired", return_value=True), \
+                        mock.patch.object(fc, "key_login_works", return_value=False), \
+                        mock.patch.object(fc, "pair_with_devkit", return_value=("steamos", "off")), \
+                        mock.patch.object(fc, "host_key_check", return_value="accept-new"), mock.patch.object(fc, "say"), \
+                        mock.patch("builtins.input", return_value=answer), mock.patch.object(fc.subprocess, "run") as run:
+                    run.return_value.returncode = 255
+                    (Path(d) / "key.pub").write_text("ssh-ed25519 AAAA me", encoding="utf-8")
+                    other = ["Host nas", "  HostName 192.168.1.9"]
+                    fc.CONFIG.write_text("\n".join([*before, *other]) + "\n", encoding="utf-8")
+                    self.assertEqual(fc.main([arg] if arg else []), 1)
+                    block, rest = fc.split_config()
+                    self.assertEqual(rest, other)
+                    self.assertEqual(block, before if kept else fc.config_block("192.168.1.50", 22, block[3].split()[1]))
 
     def test_the_password_is_only_sent_after_a_yes_to_that_address(self):
         import tempfile

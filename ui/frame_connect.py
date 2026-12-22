@@ -413,14 +413,21 @@ def shown(host, port):
     return host if port == 22 else f"{host} port {port}"
 
 
+def apart(ips, others):
+    """Whether these can't be one headset's IPs: IPv4 addresses in both, and none in common. An
+    IPv6 address alone says nothing, since a name may lead to one that wasn't announced."""
+    return not set(ips) & set(others) and all(any(":" not in ip for ip in some) for some in (ips, others))
+
+
 def advertised_headsets(paired, ports=(22,)):
     """[[(host, port), ...], ...]: for each advertised headset, its addresses that answer."""
     say(f"  - asking mDNS for {DEVKIT_SERVICE}")
 
     def candidates(service):
         host, ips = service["host"], service["ips"]
-        # The name outlives a new DHCP lease, so it's used if this computer can look it up.
-        return ([host] if host and (not ips or set(resolved_ips(host)) & set(ips)) else []) + ips
+        # The name outlives a new DHCP lease, so it's used if this computer can look it up. A
+        # paired headset's must lead to an IP announced with it.
+        return ([host] if host and (not paired or not ips or set(resolved_ips(host)) & set(ips)) else []) + ips
 
     services = discover_devkit()
     headsets = together(candidates, services)
@@ -432,8 +439,8 @@ def advertised_headsets(paired, ports=(22,)):
     out = []
     for service, headset in zip(services, headsets):
         found = [at for h in headset for at in answers[h]]
-        # One headset can be heard on several network cards: the same name, with an address in common.
-        same = next((at for s, at in out if s["host"] and s["host"] == service["host"] and set(s["ips"]) & set(service["ips"])), None)
+        # One headset can be heard on several network cards, with other addresses on each.
+        same = next((at for s, at in out if s["host"] and s["host"] == service["host"] and not apart(s["ips"], service["ips"])), None)
         if same is not None:
             same += [at for at in found if at not in same]
         elif found:
@@ -553,14 +560,27 @@ def first_addresses(ports=(22,)):
     password. So an address where it answers comes first, frame.local before the advertised ones."""
     headsets = advertised_headsets(False, ports)
     names = named_addresses(False, ports)  # only where the devkit service answers
-    known = {ip for headset in headsets for host, _ in headset for ip in resolved_ips(host)}
-    if names and not known & set(resolved_ips(names[0][0])):
-        headsets.insert(0, names)
-    hosts = list(dict.fromkeys(host for headset in headsets for host, _ in headset))
+    hosts = list(dict.fromkeys(host for headset in [names, *headsets] for host, _ in headset))
     devkits = dict(zip(hosts, together(is_devkit, hosts)))
-    headsets = [pairing for headset in headsets if (pairing := [at for at in headset if devkits[at[0]]])] or headsets
+    ips = {host: resolved_ips(host) or [host] for host in hosts}
+
+    def ips_of(headset):
+        return [ip for host, _ in headset for ip in ips[host]]
+
+    pairing = [found for headset in headsets if (found := [at for at in headset if devkits[at[0]]])]
+    if names:
+        same = next((headset for headset in pairing if names[0] in headset or set(ips_of(names)) & set(ips_of(headset))), None)
+        if same is None:
+            pairing.insert(0, names)
+        else:
+            same[:] = names + [at for at in same if at not in names]
+    headsets = pairing or headsets
     found = [at for headset in headsets for at in headset]
-    several = len(headsets) > 1 and len({(resolved_ips(host) or [host])[0] for host, _ in found}) > 1
+    several = len(headsets) > 1 and len({ips[host][0] for host, _ in found}) > 1 and \
+        not (pairing and set.intersection(*(set(ips[host]) for host, _ in found)))
+    # Two headsets can answer to one name: it leads to one, and is announced with the other's IP.
+    several = several or any(headset[0][0] not in ips_of(headset[:1]) and apart(ips_of(headset[:1]), ips_of(headset[1:]))
+                             for headset in pairing)
     return found if several else found[:1]
 
 
@@ -703,19 +723,32 @@ def write_config(host, port=22, user=FRAME_USER):
         _write_config(host, port, user)
 
 
+def split_config():
+    """~/.ssh/config as (our managed block's lines, the rest)."""
+    old = CONFIG.read_text(encoding="utf-8") if CONFIG.exists() else ""
+    block, kept, inside = [], [], False
+    for line in old.splitlines():
+        inside = inside or line == BEGIN
+        (block if inside or line == END else kept).append(line)
+        inside = inside and line != END
+    return block, kept
+
+
+def restore_config(block):
+    """Put the alias back as it was, after a setup that didn't reach the user's Frame. The next
+    one would otherwise take the address it left behind for a headset that was set up."""
+    with config_lock():
+        _write_block(block)
+
+
 def _write_config(host, port, user):
+    _write_block(config_block(host, port, user))
+
+
+def _write_block(block):
     """Replace our managed block and put it first: ssh uses the first value it sees per
     option. The trailing "Host *" returns the rest of the file to global scope."""
-    old = CONFIG.read_text(encoding="utf-8") if CONFIG.exists() else ""
-    kept, skip = [], False
-    for line in old.splitlines():
-        if line == BEGIN:
-            skip = True
-        elif line == END:
-            skip = False
-        elif not skip:
-            kept.append(line)
-    block = config_block(host, port, user)
+    kept = split_config()[1]
     tmp = CONFIG.with_name(f"config.frame-control.{os.getpid()}.tmp")
     try:
         tmp.write_text("\n".join(block + kept) + "\n", encoding="utf-8")
@@ -883,6 +916,7 @@ def main(argv):
 
     user = FRAME_USER if USER_FROM_ENV else (configured_user() or FRAME_USER)
     say(f"==> ~/.ssh/config alias '{FRAME_ALIAS}' -> {host}")
+    before = split_config()[0]
     write_config(host, port, user)
 
     say("==> Checking key login")
@@ -895,6 +929,7 @@ def main(argv):
         else:
             say(f"    {reason}; falling back to the password")
             if not agreed(f"Send the Developer Mode password to {user} at {shown(host, port)}? Only if that's your Frame [y/N]: "):
+                restore_config(before)
                 say("Nothing was sent. To use another address, run this again with it.")
                 return 1
             say("    copying the key: enter the Developer Mode password when asked")
@@ -903,6 +938,8 @@ def main(argv):
                                 "-p", str(port), f"{user}@{host}", ADD_KEY_CMD],
                                input=pub + "\n", text=True, encoding="utf-8", errors="replace")
             if r.returncode != 0 or not key_login_works():
+                if not arg and not before:  # one that was typed, or showed the saved key, is kept
+                    restore_config(before)
                 say("Key login still isn't working. Check the password and run this again.")
                 return 1
             say("    key login OK")

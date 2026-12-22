@@ -20,8 +20,8 @@ class Pairing(harness.FrameTestCase):
         super().setUp()
         ctl('keys', 'none')             # a computer the headset doesn't know yet
 
-    def connect(self, askpass=None):
-        """Start frame_connect.py FAKE_HOST with no terminal, as the app's setup window would."""
+    def connect(self, askpass=None, answer=''):
+        """Start frame_connect.py FAKE_HOST with no terminal. It asks before the password is used."""
         env = {k: v for k, v in os.environ.items() if not k.startswith('SSH_ASKPASS')}
         if askpass:
             script = self.path('askpass')
@@ -30,8 +30,11 @@ class Pairing(harness.FrameTestCase):
             os.chmod(script, stat.S_IRWXU)
             env.update(SSH_ASKPASS=script, SSH_ASKPASS_REQUIRE='force')
         proc = subprocess.Popen([sys.executable, str(ROOT / 'ui' / 'frame_connect.py'), FAKE_HOST],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, env=env, start_new_session=True)
+        proc.stdin.write(answer)
+        proc.stdin.close()
+        proc.stdin = None
         self.addCleanup(self.stop, proc)    # a failed test mustn't leave it pairing into the next one
         return proc
 
@@ -95,7 +98,12 @@ class Pairing(harness.FrameTestCase):
 
     def test_service_down_uses_the_password(self):
         ctl('devkit-service', 'off')
-        rc, out = self.finish(self.connect(askpass='frame'))
+        rc, out = self.finish(self.connect(askpass='frame'))    # nobody says yes
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f'Send the Developer Mode password to steamos at {FAKE_HOST}?', out)
+        self.assertIn('Nothing was sent', out)
+        self.assertNotIn('steam-frame', self.authorized_keys())
+        rc, out = self.finish(self.connect(askpass='frame', answer='y\n'))
         self.assertEqual(rc, 0, out)
         self.assertIn('devkit service not reachable on port 32000', out)
         self.assertIn('key login OK', out)

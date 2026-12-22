@@ -67,7 +67,8 @@ Discovery only suggests an address. It never proves which headset is there.
 - A first setup in a terminal starts at an address where port 32000 answers, if there is
   one, and tries `frame.local` before the announced addresses. If more than one Frame may
   be answering, it lists them and asks for the address. Before the Developer Mode password
-  is used, it shows the address and asks; the default is no.
+  is used, it shows the address and asks; the default is no. After a no, the SSH alias is
+  put back as it was.
 - An address chosen in the setup wizard counts as typed. Setup in a terminal applies the
   first-connection check to it, even when the alias is already paired, unless it's the
   address already set up. That one is checked against the paired Frame's saved key.
@@ -75,7 +76,7 @@ Discovery only suggests an address. It never proves which headset is there.
   `~/.ssh/known_hosts` for that address before the login, which then runs with
   `StrictHostKeyChecking=yes`.
 - If the advertised `.local` name resolves to an advertised IP, the name is used,
-  since it survives a new DHCP lease.
+  since it survives a new DHCP lease. A first setup in a terminal tries the name anyway.
 - `scripts/connect.sh` without Python 3.9 has no scan and no last-IP step.
 
 ## Evidence
