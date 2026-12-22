@@ -9,6 +9,7 @@ import android.os.Handler;
 import android.os.Looper;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -25,6 +26,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -83,20 +85,31 @@ final class PhoneNetwork implements FrameFinder.Network, AutoCloseable {
                 List<InetAddress> addresses =
                         FrameFinder.toTry(Arrays.asList(InetAddress.getAllByName(host)), asked);
                 until.set(deadline);
-                for (int i = 0; i < addresses.size(); i++) {
-                    // A dead address mustn't use up the time of the ones after it.
-                    long wait = asked ? (deadline - now()) / (addresses.size() - i) : 2500;
-                    if (wait <= 0) break;
-                    try (Socket socket = new Socket()) {
-                        socket.connect(new InetSocketAddress(addresses.get(i), port), (int) wait);
-                        return addresses.get(i).getHostAddress();
-                    } catch (Exception ignored) { /* Try the next address. */ }
+                if (asked) {
+                    // All at once, so each gets the whole time and a dead one holds up no other.
+                    List<Callable<String>> checks = new ArrayList<>();
+                    for (InetAddress address : addresses) {
+                        checks.add(() -> open(address, port, Math.max(1, deadline - now())));
+                    }
+                    return probes.invokeAny(checks);
+                }
+                for (InetAddress address : addresses) {
+                    try {
+                        return open(address, port, 2500);
+                    } catch (IOException ignored) { /* Try the next address. */ }
                 }
                 return null;
             });
             out.add(() -> await(result, until));
         }
         return out;
+    }
+
+    private static String open(InetAddress address, int port, long timeout) throws IOException {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(address, port), (int) timeout);
+            return address.getHostAddress();
+        }
     }
 
     private String await(Future<String> result, AtomicLong until) {

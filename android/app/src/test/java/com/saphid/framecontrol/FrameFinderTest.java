@@ -215,6 +215,101 @@ public final class FrameFinderTest {
         assertEquals(0, network.scans);
     }
 
+    /** The setup screen in every state it can be in: what it says must be what Connect then does. */
+    @Test public void theSetupScreenSaysWhatConnectDoes() throws Exception {
+        String mine = "192.168.1.20", other = "192.168.1.30", typed = "192.168.1.30";
+        int states = 0;
+        // Which Frames answer; whether each announces itself or is only found by the scan.
+        for (String[] up : new String[][]{{}, {mine}, {other}, {mine, other}}) {
+            List<String> awake = Arrays.asList(up);
+            for (int how = 0; how < 6; how++) {
+                boolean scanned = how % 2 == 1;
+                // Where this phone's lookup of frame.local leads.
+                String name = new String[]{null, mine, other}[how / 2];
+                if (name != null && !awake.contains(name)) continue;
+                // saved: this phone has connected before, at an address that may no longer answer.
+                // paired: my Frame's key was accepted, by that connection or before a login that failed.
+                for (String saved : new String[]{null, mine, "192.168.1.99"}) {
+                    for (boolean paired : new boolean[]{false, true}) {
+                        for (String field : new String[]{"left alone", "typed"}) {
+                            String state = awake + " scanned=" + scanned + " frame.local=" + name + " saved=" + saved
+                                    + " paired=" + paired + " address " + field;
+                            FakeNetwork network = new FakeNetwork().up(up);
+                            if (name != null) network.up.put("frame.local", name);
+                            List<FrameFinder.Found> found = new ArrayList<>();
+                            for (String ip : up) found.add(found("frame", ip));
+                            if (scanned) network.scanned = found; else network.advertised = found;
+                            List<FrameFinder.Found> shown = FrameFinder.locate(network, 22);
+                            String says = ConnectionMessages.searchResult(shown, saved != null, paired);
+
+                            boolean isTyped = field.equals("typed");
+                            // A key is accepted for one address, so a newly typed one has none.
+                            boolean held = paired && !isTyped;
+                            String address = isTyped ? typed : saved == null ? "frame.local" : saved;
+                            FakeSession session = new FakeSession();
+                            if (held) session.wrongKey.add(other);
+                            Exception failed = null;
+                            try {
+                                FrameFinder.connect(FrameAddress.parse(address, "steamos"),
+                                        isTyped || saved != null || held, null, held, network, session);
+                            } catch (FrameFinder.NotFound | FrameFinder.WrongFrame e) {
+                                failed = e;
+                            }
+                            String reached = failed != null ? null : session.opened.get(session.opened.size() - 1);
+                            states++;
+
+                            if (isTyped) {
+                                // The way out the message offers: that address wins whenever it answers.
+                                if (awake.contains(typed)) {
+                                    assertEquals(state, typed + ":22", reached);
+                                    assertEquals(state, 0, session.choices);
+                                }
+                                continue;
+                            }
+                            assertEquals(state, awake.isEmpty(), says.startsWith("No Frame found yet"));
+                            if (awake.isEmpty()) {
+                                assertTrue(state, failed != null);
+                                continue;
+                            }
+                            // It offers a choice exactly when Connect gives one, unless the saved address may win.
+                            if (saved == null) assertEquals(state, session.choices > 0, says.contains("choose yours"));
+                            else assertFalse(state, says.contains("choose yours"));
+                            // It says Connect may refuse a Frame exactly when it holds out for one key.
+                            assertEquals(state, held, says.contains("only uses the one whose key you accepted"));
+                            assertEquals(state, held, says.contains("Forget this Frame"));
+                            assertEquals(state, held && !awake.contains(mine), failed != null);
+                            if (held && failed == null) assertEquals(state, mine + ":22", reached);
+                            if (held) assertEquals(state, 0, session.choices);
+                            // One Frame with nothing saved or accepted is simply the one Connect opens.
+                            if (saved == null && !held && shown.size() == 1) {
+                                String ip = shown.get(0).hosts.get(0);
+                                assertTrue(state, says.contains(ip) && says.contains("password and tap Connect"));
+                                assertEquals(state, ip + ":22", reached);
+                            }
+                            if (saved != null && !held) {
+                                assertTrue(state, says.contains("tries the address below first"));
+                                if (awake.contains(saved)) assertEquals(state, saved + ":22", reached);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assertEquals(192, states);
+    }
+
+    @Test public void cancellingTheChoiceConnectsToNothing() {
+        FakeNetwork network = new FakeNetwork().up("192.168.1.20", "192.168.1.30");
+        network.advertised = Arrays.asList(found("a", "192.168.1.20"), found("b", "192.168.1.30"));
+        for (boolean asked : new boolean[]{false, true}) {
+            FakeSession session = new FakeSession();
+            session.choice = -1;  // Cancel, Back and the time limit all give no answer
+            assertThrows(FrameFinder.Cancelled.class,
+                    () -> FrameFinder.connect(NAME, asked, null, false, network, session));
+            assertEquals(Collections.emptyList(), session.opened);
+        }
+    }
+
     @Test public void aFrameThatWakesDuringTheScanIsUsed() throws Exception {
         String ip = "192.168.1.50";
         FakeNetwork network = new FakeNetwork();
@@ -275,8 +370,12 @@ public final class FrameFinderTest {
         InetAddress tunnel = InetAddress.getByName("127.0.0.1"), linkLocal = InetAddress.getByName("fe80::1");
         InetAddress lan = InetAddress.getByName("192.168.1.237");
         List<InetAddress> all = Arrays.asList(InetAddress.getByName("0.0.0.0"), linkLocal, tunnel, lan);
-        assertEquals(Arrays.asList(lan, linkLocal, tunnel), FrameFinder.toTry(all, true));
-        assertEquals(Collections.singletonList(lan), FrameFinder.toTry(all, false));
+        assertEquals(Arrays.asList(linkLocal, tunnel), FrameFinder.toTry(all.subList(0, 3), true));
+        assertEquals(Collections.emptyList(), FrameFinder.toTry(all.subList(0, 3), false));
+        // A name that also has a usable address uses only that.
+        for (boolean asked : new boolean[]{true, false}) {
+            assertEquals(Collections.singletonList(lan), FrameFinder.toTry(all, asked));
+        }
     }
 
     @Test public void stopsOnLoginFailureButNotOnADroppedAddress() {

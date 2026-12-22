@@ -194,6 +194,72 @@ test("a rescan decides again unless the user chose the address", async () => {
   }
 });
 
+// Every way the address can have got there, against every answer a rescan can give.
+test("a rescan never touches a chosen address and always decides an automatic one again", async () => {
+  const row = (n, more = {}) => ({ host: `192.168.1.${n}`, ip: `192.168.1.${n}`, port: 22, source: "mdns", ssh_reachable: true, devkit_reachable: true, ...more });
+  const asleep = { ssh_reachable: false, devkit_reachable: false };
+  const type = (get, id, value) => { get(id).value = value; get(id).oninput(); };
+  const pick = (get, host, port) => get("setupCandidates").onclick({ target: { closest: () => ({ dataset: { swHost: host, swPort: port } }) } });
+  // Each starts after a first search that found only .50. `chosen` is what must survive.
+  const addresses = {
+    "automatic": { act() {} },
+    "automatic, headset named": { act(get) { type(get, "setupAlias", "second"); } },
+    "automatic, user edited": { act(get) { type(get, "setupUser", "deck"); } },
+    "automatic, then edited back": { act(get) { type(get, "setupHost", "x"); type(get, "setupHost", "192.168.1.50"); }, chosen: ["192.168.1.50", "22"] },
+    "automatic, port edited": { act(get) { type(get, "setupPort", "2222"); }, chosen: ["192.168.1.50", "2222"] },
+    "its row selected": { act(get) { pick(get, "192.168.1.50", "22"); }, chosen: ["192.168.1.50", "22"] },
+    "typed": { act(get) { type(get, "setupHost", "10.0.0.9"); }, chosen: ["10.0.0.9", "22"] },
+    "pairing tried": { async act(get, ctrl) { await ctrl.pair(); }, chosen: ["192.168.1.50", "22"] },
+    "cleared": { act(get) { type(get, "setupHost", ""); }, empty: true },
+  };
+  // [reply, what an automatic address becomes, what an empty one becomes]
+  const kept = "192.168.1.50";
+  const answers = {
+    "nothing": [{ candidates: [] }, kept, ""],
+    "an error": [new Error("offline"), kept, ""],
+    "the same device": [{ candidates: [row(50)] }, "192.168.1.50", "192.168.1.50"],
+    "a different device": [{ candidates: [row(60)] }, "192.168.1.60", "192.168.1.60"],
+    "a different device, SSH only": [{ candidates: [row(60, { devkit_reachable: false })] }, "192.168.1.60", "192.168.1.60"],
+    "two devices": [{ candidates: [row(50), row(60)] }, "", ""],
+    "two others": [{ candidates: [row(60), row(70)] }, "", ""],
+    "one awake, one asleep": [{ candidates: [row(60), row(50, asleep)] }, "192.168.1.60", "192.168.1.60"],
+    "one that only announced itself": [{ candidates: [row(60, asleep)] }, "192.168.1.60", "192.168.1.60"],
+    "a scan hit, a Frame may be paired": [{ candidates: [row(60, { source: "scan" })] }, "", ""],
+    "a scan hit, none is paired": [{ prefill_scan: true, candidates: [row(60, { source: "scan" })] }, "192.168.1.60", "192.168.1.60"],
+  };
+  for (const [how, { act, chosen, empty }] of Object.entries(addresses)) {
+    for (const [what, [reply, automatic, blank]] of Object.entries(answers)) {
+      for (const when of ["before", "during"]) {  // the rescan; it can be edited while that runs
+        const state = `${how} ${when} a rescan that finds ${what}`;
+        const { document } = makeDom();
+        const get = id => document.getElementById(id);
+        let next = { candidates: [row(50)] }, meanwhile = null;
+        const ctrl = wizard.mount({ document, storage: makeStorage(), api: async path => {
+          if (path !== "/api/setup/discover") return { ok: false, status: "refused", error: "refused" };
+          const now = next;
+          if (meanwhile) await meanwhile();
+          if (now instanceof Error) throw now;
+          return now;
+        } });
+        await ctrl.open({ reason: "menu", autoDiscover: false });
+        await ctrl.discover();
+        assert.equal(get("setupHost").value, "192.168.1.50");
+        if (when === "before") await act(get, ctrl);
+        else meanwhile = async () => { meanwhile = null; await act(get, ctrl); };
+        next = reply;
+        await ctrl.discover();
+        const [host, port] = chosen || [empty ? blank : automatic, "22"];
+        assert.equal(get("setupHost").value, host, state);
+        assert.equal(get("setupPort").value, port, state);
+        assert.equal(get("setupPairBtn").disabled, !host, `${state}: Pair`);
+        if (!host && !(reply instanceof Error) && reply.candidates.length) {
+          assert.match(get("setupDiscoverMsg").textContent, /Select (yours|it) below/, state);
+        }
+      }
+    }
+  }
+});
+
 test("a scanned device is only filled in when the server says no Frame is paired yet", async () => {
   const scanned = { host: "192.168.1.60", ip: "192.168.1.60", port: 22, devkit_reachable: true, ssh_reachable: true, source: "scan" };
   const discovered = async (res, row = scanned) => {

@@ -7,8 +7,6 @@ import org.junit.Test;
 
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
-import java.util.Arrays;
-import java.util.Collections;
 
 public final class ConnectionMessagesTest {
     @Test public void classifiesHostKeyChangeAndAuthFailuresAsNeedsPairing() {
@@ -46,20 +44,6 @@ public final class ConnectionMessagesTest {
                 new ConnectException("ECONNREFUSED"), "192.168.1.20");
         assertFalse(refused.needsPairing);
         assertTrue(refused.detail.contains("Developer Mode"));
-    }
-
-    @Test public void promisesAChoiceOnlyWhereThereIsOne() {
-        FrameFinder.Found frame = new FrameFinder.Found("frame", Collections.singletonList("192.168.1.9"));
-        String fresh = ConnectionMessages.searchResult(Arrays.asList(frame, frame), false, false);
-        assertTrue(fresh, fresh.contains("Tap Connect to choose yours"));
-        for (boolean accepted : new boolean[]{false, true}) {
-            String saved = ConnectionMessages.searchResult(Arrays.asList(frame, frame), true, accepted);
-            assertFalse(saved, saved.contains("choose"));
-        }
-        // The wrong one was picked and its key accepted, but the login failed.
-        String accepted = ConnectionMessages.searchResult(Arrays.asList(frame, frame), false, true);
-        assertFalse(accepted, accepted.contains("choose"));
-        assertTrue(accepted, accepted.contains("Forget this Frame"));
     }
 
     @Test public void keepsIosAndDesktopOnlyCopyOutOfAndroidMessages() {

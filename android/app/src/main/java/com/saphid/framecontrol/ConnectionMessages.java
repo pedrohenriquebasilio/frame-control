@@ -64,7 +64,8 @@ final class ConnectionMessages {
             if (other != null) {
                 return new FailureInfo("Found a different Frame",
                         "A Frame answered at " + other + ", but its SSH key isn't the one paired with this device. "
-                                + "If you reset your Frame, tap Forget this Frame in Connection setup and pair again.",
+                                + "To use that Frame, enter its address in Connection setup. If you reset your Frame, "
+                                + "tap Forget this Frame there and pair again.",
                         false);
             }
             return new FailureInfo("Can't find your Frame",
@@ -120,23 +121,24 @@ final class ConnectionMessages {
     }
 
     /**
-     * What the setup screen's search found. saved: an address is already saved, and Connect tries it
-     * first. accepted: only a key is, from a login that then failed, and Connect uses that Frame.
+     * What the setup screen's search found, and what Connect does about it while the address is left
+     * alone. saved: an address is already saved, so Connect tries it first. paired: a key was accepted
+     * for the address shown, so Connect refuses every other Frame, even if that login failed.
      */
-    static String searchResult(List<FrameFinder.Found> frames, boolean saved, boolean accepted) {
+    static String searchResult(List<FrameFinder.Found> frames, boolean saved, boolean paired) {
         if (frames.isEmpty()) {
             return "No Frame found yet. Wake the headset, check that Developer Mode is on, and use the same Wi-Fi. "
                     + "You can also enter its IP address or Tailscale name.";
         }
-        if (frames.size() == 1) {
-            return "Found your Frame at " + frames.get(0).hosts.get(0)
-                    + ". Enter its Developer Mode password and tap Connect.";
+        String found = frames.size() == 1 ? "Found a Frame at " + frames.get(0).hosts.get(0) + ". "
+                : "Found " + frames.size() + " Frames. ";
+        if (paired) {
+            return found + "Connect only uses the one whose key you accepted. To use a different Frame, enter its "
+                    + "address or tap Forget this Frame.";
         }
-        String next = saved ? "Connect tries the address below first."
-                : accepted ? "Connect uses the one whose key you accepted. To use another, enter its address or tap "
-                        + "Forget this Frame."
-                : "Tap Connect to choose yours, or enter its address.";
-        return "Found " + frames.size() + " Frames. " + next;
+        if (saved) return found + "Connect tries the address below first.";
+        return found + (frames.size() == 1 ? "Enter its Developer Mode password and tap Connect."
+                : "Tap Connect to choose yours, or enter its address.");
     }
 
     static String frameLabel(FrameFinder.Found frame) {

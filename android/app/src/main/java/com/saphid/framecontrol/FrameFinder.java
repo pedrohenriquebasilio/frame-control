@@ -221,12 +221,12 @@ final class FrameFinder {
     }
 
     /**
-     * What to connect to for a name or IP. One the user gave can also be this phone itself (an SSH
-     * tunnel) or a link-local address; those come last.
+     * What to connect to for a name or IP. If that leaves nothing, one the user gave can also be
+     * this phone itself (an SSH tunnel) or a link-local address.
      */
     static List<InetAddress> toTry(Iterable<InetAddress> addresses, boolean asked) {
         List<InetAddress> out = usable(addresses);
-        if (!asked) return out;
+        if (!asked || !out.isEmpty()) return out;
         for (InetAddress address : addresses) {
             if (address != null && !address.isAnyLocalAddress() && !address.isMulticastAddress()
                     && !out.contains(address)) out.add(address);
