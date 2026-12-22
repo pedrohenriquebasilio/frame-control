@@ -26,6 +26,7 @@ STEP = "- name: Create the draft release"
 UPLOAD_STEP = "- name: Upload to the release"
 CHECKSUM_STEP = "- name: Attach SHA256SUMS after all installers upload"
 OUTPUTS_STEP = "- name: Check installer outputs before upload"
+TOOLS_STEP = "- name: Check the tools later steps need"
 
 
 def step_script(step=STEP):
@@ -45,6 +46,48 @@ def step_script(step=STEP):
 
 def release(rid, tag_name, name="Frame Control 9.8.7", draft=True):
     return {"id": rid, "tag_name": tag_name, "name": name, "draft": draft, "assets": []}
+
+
+@unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "needs POSIX bash")
+class ToolsStep(unittest.TestCase):
+    NEEDED = {
+        "macOS": ["gh", "git", "node", "python3", "lipo", "hdiutil", "ditto"],
+        "Linux": ["gh", "git", "node", "python3", "xvfb-run"],
+        "Windows": ["gh", "git", "node", "python"],
+    }
+
+    def run_step(self, runner, tools):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in tools:
+                tool = Path(tmp) / name
+                tool.write_text("#!/bin/sh\n")
+                tool.chmod(0o755)
+            return subprocess.run([shutil.which("bash"), "--noprofile", "--norc", "-eo", "pipefail", "-c",
+                                   step_script(TOOLS_STEP)], env={"PATH": tmp, "RUNNER_OS": runner},
+                                  capture_output=True, text=True, timeout=10)
+
+    def test_names_the_missing_tool(self):
+        for runner, needed in self.NEEDED.items():
+            for missing in needed:
+                with self.subTest(runner=runner, missing=missing):
+                    result = self.run_step(runner, [tool for tool in needed if tool != missing])
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(result.stderr, f"missing on this runner: {missing}\n")
+
+    def test_passes_with_every_tool(self):
+        for runner, needed in self.NEEDED.items():
+            with self.subTest(runner=runner):
+                result = self.run_step(runner, needed)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+
+    def test_runs_before_anything_is_built_and_on_pull_requests(self):
+        lines = [line.strip() for line in WORKFLOW.read_text().splitlines()]
+        at = lines.index(TOOLS_STEP)
+        self.assertLess(lines.index("build:"), at)
+        self.assertLess(at, lines.index("- name: Windows PC streaming libraries"))
+        self.assertLess(at, lines.index("- name: Build"))
+        step = lines[at:lines.index("run: |", at)]
+        self.assertFalse([line for line in step if line.startswith(("if:", "continue-on-error:"))])
 
 
 @unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "needs POSIX bash")

@@ -82,6 +82,25 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
+      # Only a tagged build uploads, so v0.4.79's was the first to need gh on our own
+      # Mac, and failed there after building. Pull request builds run this check too.
+      - name: Check the tools later steps need
+        shell: bash
+        run: |
+          tools=(gh git node)
+          case "$RUNNER_OS" in
+            macOS) tools+=(python3 lipo hdiutil ditto) ;;
+            Linux) tools+=(python3 xvfb-run) ;;
+            Windows) tools+=(python) ;;
+          esac
+          missing=()
+          for tool in "${tools[@]}"; do
+            command -v "$tool" >/dev/null || missing+=("$tool")
+          done
+          if [[ ${#missing[@]} -gt 0 ]]; then
+            echo "missing on this runner: ${missing[*]}" >&2
+            exit 1
+          fi
       # PC in the headset (Experimental, Windows only): our capture adapter and
       # the GStreamer libraries it uses, bundled into resources/desktop/bundle.
       - uses: msys2/setup-msys2@v2
