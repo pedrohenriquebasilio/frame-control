@@ -769,13 +769,14 @@ def command(body, call=None):
         return status(call)
     if action == "enable":
         agent.BASE.mkdir(parents=True, exist_ok=True)
+        folder = os.path.expanduser(body["folder"])  # the server names it "~/..."
         try:
             with contextlib.redirect_stdout(sys.stderr), agent.daemon_lock():
-                agent.ensure_daemon(body["folder"], body["packages"])
+                agent.ensure_daemon(folder, body["packages"])
         except agent.NeedPackages:
             raise RuntimeError("KDE Connect isn't on the Frame yet. Try again.") from None
         finally:
-            agent.tidy_incoming(body["folder"])
+            agent.tidy_incoming(folder)
         write_json(CONFIG, {"enabled": True, "privacy": body["privacy"]})
         return status(call)  # starts the worker
     if action in ("disable", "options"):
