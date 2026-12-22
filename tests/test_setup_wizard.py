@@ -312,7 +312,7 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
     def test_discover_headsets_reports_mdns_and_port_reachability(self):
         with tempfile.TemporaryDirectory() as d:
             ssh_dir = Path(d) / "ssh"
-            with mock.patch.object(fc, "discover_devkit", return_value=["127.0.0.1"]):
+            with mock.patch.object(fc, "discover_devkit", return_value=[{"host": None, "ips": ["127.0.0.1"]}]):
                 res = fs.discover_headsets(
                     port=self.ssh_port,
                     devkit_port=self.devkit_port,
@@ -328,6 +328,58 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
             self.assertEqual(top["login"], "steamos")
             self.assertTrue(top["advertised"])
             self.assertIsNotNone(top["rtt_ms"])
+
+    def discover(self, services=(), scan=(), up=(), names=None, extra_hosts=(), link=None):
+        """discover_headsets on a pretend network: `up` are the IPs that answer."""
+        names = names or {}
+
+        def resolve(host, port):
+            return names.get(host) if host[0].isalpha() else host
+        self.scan = mock.Mock(return_value=list(scan))
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(fc, "discover_devkit", return_value=list(services)), \
+                mock.patch.object(fc, "scan_devkits", self.scan), \
+                mock.patch.object(fs, "_resolve_ip", side_effect=resolve), \
+                mock.patch.object(fs, "_tcp_probe", side_effect=lambda ip, port, timeout: (ip in up, 1 if ip in up else None)):
+            return fs.discover_headsets(extra_hosts=extra_hosts, timeout=1.0, ssh_dir=Path(d) / "ssh",
+                                        link=link)["candidates"]
+
+    def test_name_and_ip_of_one_headset_are_one_candidate(self):
+        frame = {"host": "frame.local", "ips": ["192.168.1.50"]}
+        found = self.discover([frame], up=["192.168.1.50"], names={"frame.local": "192.168.1.50"})
+        self.assertEqual([(c["host"], c["ip"]) for c in found], [("frame.local", "192.168.1.50")])
+        # A name this computer can't look up: the IP is the entry.
+        found = self.discover([frame], up=["192.168.1.50"])
+        self.assertEqual([(c["host"], c["ssh_reachable"], c["advertised"]) for c in found],
+                         [("192.168.1.50", True, True)])
+        self.scan.assert_not_called()
+
+    def test_different_headsets_stay_separate(self):
+        found = self.discover([{"host": "frame.local", "ips": ["192.168.1.50"]},
+                               {"host": "frame-2.local", "ips": ["192.168.1.51"]}],
+                              up=["192.168.1.50", "192.168.1.51"])
+        self.assertEqual({c["ip"] for c in found}, {"192.168.1.50", "192.168.1.51"})
+        # The name leads to another computer than the one advertised.
+        found = self.discover([{"host": "frame.local", "ips": ["192.168.1.50"]}],
+                              up=["192.168.1.50", "192.168.1.51"], names={"frame.local": "192.168.1.51"})
+        self.assertEqual({c["ip"] for c in found}, {"192.168.1.50", "192.168.1.51"})
+
+    def test_scan_runs_only_when_nothing_answered(self):
+        found = self.discover(scan=["192.168.1.60"], up=["192.168.1.60"], extra_hosts=["192.168.1.55"])
+        self.scan.assert_called_once()
+        self.assertEqual([(c["host"], c["source"]) for c in found],
+                         [("192.168.1.60", "scan"), ("192.168.1.55", "manual")])
+        self.discover(scan=["192.168.1.60"], up=["192.168.1.55"], extra_hosts=["192.168.1.55"])
+        self.scan.assert_not_called()
+
+    def test_last_ip_is_tried_on_the_network_it_worked_on(self):
+        device = {"alias": "frame", "port": 22, "addresses": [
+            {"host": "frame.local", "last_ip": "192.168.1.70", "last_ip_network": "n-home"}]}
+        link = mock.Mock(state={"network": {"id": "n-home"}})
+        link.reg.devices.return_value = [device]
+        self.assertEqual([c["host"] for c in self.discover(up=["192.168.1.70"], link=link)], ["192.168.1.70"])
+        link.state = {"network": {"id": "n-cafe"}}
+        self.assertEqual(self.discover(up=["192.168.1.70"], link=link), [])
 
     def test_discover_headsets_does_not_block_on_stalled_frame_local(self):
         real_getaddrinfo = socket.getaddrinfo
@@ -370,6 +422,7 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
             ssh_dir = Path(d) / "ssh"
             started = time.monotonic()
             with mock.patch.object(fc, "discover_devkit", return_value=[]), \
+                 mock.patch.object(fc, "scan_devkits", return_value=[]), \
                  mock.patch.object(fs, "_resolve_ip", side_effect=lambda host, port: host if host == "192.0.2.55" else None), \
                  mock.patch.object(fs, "_tcp_probe", side_effect=dropping_tcp_probe):
                 res = fs.discover_headsets(
@@ -941,6 +994,7 @@ class SetupServerEndpointsTests(unittest.TestCase):
             mock.patch.object(fs, "DEVKIT_PORT", self.devkit_port),
             mock.patch.object(fs, "verify_key_login", return_value=True),
             mock.patch.object(fc, "discover_devkit", return_value=[]),
+            mock.patch.object(fc, "scan_devkits", return_value=[]),
         ]
         for p in self.patches:
             p.start()

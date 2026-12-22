@@ -12,8 +12,7 @@ struct RootView: View {
             case .connecting(let step):
                 ConnectingView(step: step, host: model.settings?.address) { model.showSetup() }
             case .failed(let message) where model.retrying && !model.needsPairing:
-                WaitingView(host: model.settings?.address ?? "", detail: message, deviceName: model.deviceName,
-                            reachable: { Task { await model.connect(quiet: true) } }, change: { model.showSetup() })
+                WaitingView(detail: message, deviceName: model.deviceName, change: { model.showSetup() })
             case .failed(let message):
                 FailedView(message: message, canRetry: model.settings != nil, retrying: model.retrying, needsPairing: model.needsPairing,
                            retry: { Task { await model.connect() } }, change: { model.showSetup() })
@@ -35,6 +34,19 @@ struct RootView: View {
                     }
                     .background(Color.frameBackground.ignoresSafeArea())
                 }
+            }
+        }
+        .alert(model.newIdentity?.first == true ? "Is this your Frame?" : "This isn't the Frame you paired with",
+               isPresented: Binding(get: { model.newIdentity != nil }, set: { if !$0 { model.newIdentity = nil } }),
+               presenting: model.newIdentity) { new in
+            Button("Pair with it") { Task { await model.accept(new) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { new in
+            let key = PinnedHostKey.fingerprint(new.key)
+            if new.first {
+                Text("The Frame at \(new.target.host) presented this SSH key:\n\n\(key)\n\nPair only if this is your headset. Your password hasn't been sent yet.")
+            } else {
+                Text("\(new.target.host) has a different SSH identity:\n\n\(key)\n\nThat's expected with a new Frame or after reinstalling SteamOS. Otherwise, cancel. Nothing has been sent to it.")
             }
         }
         .preferredColorScheme(.dark)
@@ -113,12 +125,10 @@ struct FailedView: View {
 }
 
 /// A paired Frame that isn't answering is almost always asleep: say how to wake
-/// it, and connect the moment it does (its SSH port is checked every 3 s).
+/// it. AppModel looks for it again every few seconds, wherever its address is now.
 struct WaitingView: View {
-    let host: String
     let detail: String
     let deviceName: String
-    let reachable: () -> Void
     let change: () -> Void
     @State private var pulse = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -145,15 +155,6 @@ struct WaitingView: View {
             .padding(28)
             .frame(maxWidth: 480)
             .onAppear { pulse = true }
-            .task(id: host) {
-                while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 3_000_000_000)
-                    if !Task.isCancelled, !host.isEmpty, await FrameFinder.sshAnswers(host: host), !Task.isCancelled {
-                        reachable()
-                        return
-                    }
-                }
-            }
         }
     }
 }

@@ -6,7 +6,14 @@ guide. For current connection steps, see [SteamOS October 2026
 compatibility](steamos-2026-10-compat.md). For the charge-limit result, see
 [charge-limit.md](charge-limit.md).
 
-## Current Frame OS 0.5.6 status (2026-10-25)
+## Frame OS 0.5.7 discovery (2026-12-21)
+
+- **Verified** on build `20261103.6153824`: the Frame advertises
+  `_steamos-devkit._tcp` with `frame.local`, its LAN IPv4 address and port 32000.
+  Other builds were not checked. See [How the apps find the
+  Frame](finding-the-frame.md).
+
+## Frame OS 0.5.6 status (2026-10-25)
 
 - `frame.local` no longer resolves on the checked 0.5.6 beta build
   (`20261022.6153909`). Avahi was active but did not publish addresses. The
@@ -35,7 +42,7 @@ build 20260922.6101926, kernel 6.18, aarch64):
   the hostname is `frame`.
 - **3.** `frame.local` resolved from the Mac on the September build;
   `avahi-daemon` was active. This result does not apply to the checked 0.5.6
-  beta build; see the current status above.
+  beta build; see the 0.5.6 and 0.5.7 results above.
 - **5.** `/etc/ssh/sshd_config` has `Include /etc/ssh/sshd_config.d/*.conf`.
   The existing drop-ins are `20-systemd-userdb.conf` and `99-archlinux.conf`, so
   `01-frame-keys-only.conf` would sort first as intended. (`--harden` itself

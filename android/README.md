@@ -51,9 +51,10 @@ via Android Storage Access Framework (`ACTION_OPEN_DOCUMENT` and
 backups, and archives) to `Downloads/Frame Control` (with SAF fallback),
 Android-specific reconnect and setup guidance, local notifications, and opening
 companion apps. It requires Android 10 or later and a System WebView with
-document-start scripts and origin-scoped message listeners. Android does not
-yet discover the Frame over mDNS/NSD; enter its IP address, `frame.local`, or
-Tailscale name. Install links and desktop-only integrations are not exposed by
+document-start scripts and origin-scoped message listeners. The app
+finds the Frame's IP address through Android's DNS-SD browser, with a scan of
+the local network as the last resort, so `frame.local` doesn't need to resolve;
+see [how the apps find the Frame](../docs/finding-the-frame.md). Install links and desktop-only integrations are not exposed by
 the Android bridge.
 
 ## Google Play internal beta

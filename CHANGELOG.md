@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Finding the Frame** works the same way in the desktop, iPhone and Android
+  apps, and no longer depends on `frame.local`. If the address you typed or last
+  used doesn't answer, the app looks for the Frame's own announcement, the last
+  IP that worked and `frame.local`, then scans your local network, and uses an
+  address that actually answers. A paired Frame that gets a new IP is found
+  again and must still show the SSH key you accepted. The iPhone app now asks
+  you to confirm that key before it first sends your password. See
+  [How the apps find the Frame](docs/finding-the-frame.md).
+
 - **Phone notifications**: KDE Connect on the Frame no longer crashes when
   the phone drops off Wi-Fi, or clears a notification, while that
   notification's icon is still arriving. A tester with a Samsung foldable hit

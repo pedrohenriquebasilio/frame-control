@@ -7,6 +7,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "ui"))
@@ -81,6 +82,54 @@ TAILSCALE = json.dumps({
              "nodekey:2": {"HostName": "phone", "DNSName": "phone.tail1234.ts.net.", "OS": "iOS", "Online": False,
                            "TailscaleIPs": ["100.77.1.2"]}},
 })
+
+
+IFCONFIG = """lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384
+\tinet 127.0.0.1 netmask 0xff000000
+en0: flags=8b63<UP,BROADCAST,RUNNING> mtu 1500
+\tinet6 fe80::1%en0 prefixlen 64
+\tinet 192.168.1.211 netmask 0xffffff00 broadcast 192.168.1.255
+utun4: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1280
+\tinet 100.64.0.5 --> 100.64.0.5 netmask 0xffffffff
+utun5: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1280
+\tinet 10.8.0.2 --> 10.8.0.1 netmask 0xffffffff
+en12: flags=8863<UP,BROADCAST,RUNNING> mtu 1500
+\tinet 169.254.213.92 netmask 0xffff0000 broadcast 169.254.255.255
+bridge100: flags=8863<UP,BROADCAST,RUNNING> mtu 1500
+\tinet 192.168.64.1 netmask 0xffffff00 broadcast 192.168.64.255
+"""
+IP_ADDR = """1: lo    inet 127.0.0.1/8 scope host lo
+2: eno2    inet 192.168.1.221/24 brd 192.168.1.255 scope global eno2
+4: wg0    inet 10.77.77.1/30 scope global wg0
+5: wlp3s0    inet 10.0.0.7/24 brd 10.0.0.255 scope global wlp3s0
+8: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0
+"""
+
+
+class LanAddresses(unittest.TestCase):
+    def lan(self, default, text, mac=False):
+        with mock.patch.object(fn, "local_ip", return_value=default), mock.patch.object(fn, "run", return_value=text), \
+                mock.patch.object(fn.frame_host, "MAC", mac), mock.patch.object(fn.frame_host, "WINDOWS", False):
+            return fn.lan_ips()
+
+    def test_a_vpn_on_the_default_route_does_not_hide_the_lan(self):
+        for vpn in ("100.64.0.5", "10.8.0.2"):  # a Tailscale exit node, another VPN
+            self.assertEqual(self.lan(vpn, IFCONFIG, mac=True), ["192.168.1.211"])
+
+    def test_the_default_routes_network_comes_first(self):
+        self.assertEqual(self.lan("10.0.0.7", IP_ADDR), ["10.0.0.7", "192.168.1.221"])
+        self.assertEqual(self.lan("192.168.1.221", IP_ADDR), ["192.168.1.221", "10.0.0.7"])
+
+    def test_without_the_tool_only_a_private_default_route_counts(self):
+        self.assertEqual(self.lan("192.168.1.9", ""), ["192.168.1.9"])
+        for ip in ("100.64.0.5", "8.8.8.8", None):
+            self.assertEqual(self.lan(ip, ""), [])
+
+    def test_windows_lists_its_adapters_after_the_default_route(self):
+        with mock.patch.object(fn, "local_ip", return_value="100.64.0.5"), \
+                mock.patch.object(fn.frame_host, "WINDOWS", True), \
+                mock.patch.object(fn.socket, "gethostbyname_ex", return_value=("pc", [], ["192.168.1.8", "169.254.1.1"])):
+            self.assertEqual(fn.lan_ips(), ["192.168.1.8"])
 
 
 class Parsers(unittest.TestCase):

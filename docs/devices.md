@@ -70,8 +70,9 @@ disturbing the connection in use: "SSH works", "answered as a different
 headset", "refused this computer's key", or why it didn't answer. **Find on
 Tailscale** lists your tailnet's devices (likely headsets first, from `tailscale
 status --json`, including the Mac app's own CLI) with buttons to add their
-MagicDNS name or IP. **Find on this network** asks mDNS for SteamOS devkit
-services and checks `ALIAS.local` and `frame.local`.
+MagicDNS name or IP. **Find on this network** follows
+[How the apps find the Frame](finding-the-frame.md); it scans nearby addresses
+only for a headset whose SSH key is already saved.
 
 **The pill's dialog** lists the same addresses, with what each one answered, and
 can add, edit, reorder and remove them without leaving the page you're on. When

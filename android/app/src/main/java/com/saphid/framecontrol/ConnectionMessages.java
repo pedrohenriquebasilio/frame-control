@@ -1,5 +1,6 @@
 package com.saphid.framecontrol;
 
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -11,6 +12,8 @@ final class ConnectionMessages {
     static final String SETUP_SUBTITLE =
             "Keep your Steam Frame and this Android device on the same Wi-Fi network (or both on Tailscale). "
                     + "On the Frame, open Steam Settings → System → Enable Developer Mode, then Developer → Set User Password.";
+    static final String SETUP_SEARCHING = "Looking for your Frame…";
+    static final String SEARCHING = "Looking for your Frame on this network…";
     static final String SETUP_HOST_HINT = "Frame address (frame.local, IP, or Tailscale name)";
     static final String SETUP_KEY_NOTE =
             "On first connection, confirm the Frame's SSH fingerprint. Your Developer Mode password is used once "
@@ -19,7 +22,7 @@ final class ConnectionMessages {
     static final String WAITING_GUIDANCE =
             "Put the headset on, or press its power button, to wake it. Asleep, the Frame drops off Wi-Fi until woken.\n\n"
                     + "• Check that your Frame and this Android device are on the same Wi-Fi network, or both connected to Tailscale.\n"
-                    + "• If frame.local doesn't resolve on Android, open Connection setup and enter the Frame's IP address or Tailscale name.";
+                    + "• Some guest and work networks stop devices from seeing each other. Try another network, or open Connection setup and enter the Frame's IP address or Tailscale name.";
     static final String WEB_RECONNECT_ERROR =
             "Lost the connection to the Frame. Wake the headset, check Wi-Fi or Tailscale, or tap Change headset to reconnect.";
     static final String WEB_CRASH_RECOVERY =
@@ -45,6 +48,21 @@ final class ConnectionMessages {
         String target = (host == null || host.trim().isEmpty()) ? "your Frame" : host.trim();
         String diagnostic = collectDiagnostics(error);
         String lower = diagnostic.toLowerCase(Locale.ROOT);
+
+        if (error instanceof FrameFinder.NotFound) {
+            String other = ((FrameFinder.NotFound) error).otherFrame;
+            if (other != null) {
+                return new FailureInfo("Found a different Frame",
+                        "A Frame answered at " + other + ", but its SSH key isn't the one paired with this device. "
+                                + "If you reset your Frame, tap Forget this Frame in Connection setup and pair again.",
+                        false);
+            }
+            return new FailureInfo("Can't find your Frame",
+                    "Nothing answered at " + target + ", and no Frame was found on this network. "
+                            + "Wake the headset, check that Developer Mode is on, and check that this Android device is on "
+                            + "the same Wi-Fi. A VPN or guest network can also block it.",
+                    false);
+        }
 
         if (lower.contains("hostkey has been changed") || lower.contains("host key has been changed")) {
             return new FailureInfo(
@@ -74,16 +92,6 @@ final class ConnectionMessages {
                             + ". Check that Developer Mode is still enabled in Steam Settings → System.",
                     false);
         }
-        if (lower.contains("unknownhost") || lower.contains("eai_nodata")
-                || lower.contains("unable to resolve host") || lower.contains("no address associated")) {
-            String mdnsHint = target.toLowerCase(Locale.ROOT).endsWith(".local")
-                    ? " Android mDNS doesn't always resolve .local names—try the Frame's IP address or Tailscale name."
-                    : " Check the address, or try the Frame's IP address or Tailscale name.";
-            return new FailureInfo(
-                    "Can't find " + target,
-                    "This Android device couldn't resolve " + target + " on the current network." + mdnsHint,
-                    false);
-        }
         if (lower.contains("timed out") || lower.contains("timeout")
                 || lower.contains("enetunreach") || lower.contains("ehostunreach")
                 || lower.contains("no route to host") || lower.contains("network is unreachable")
@@ -99,6 +107,23 @@ final class ConnectionMessages {
                 "Can't connect to the Frame",
                 "Couldn't connect to " + target + ": " + fallback,
                 false);
+    }
+
+    /** What the setup screen's search found. */
+    static String searchResult(List<FrameFinder.Found> frames) {
+        if (frames.isEmpty()) {
+            return "No Frame found yet. Wake the headset, check that Developer Mode is on, and use the same Wi-Fi. "
+                    + "You can also enter its IP address or Tailscale name.";
+        }
+        if (frames.size() == 1) {
+            return "Found your Frame at " + frames.get(0).hosts.get(0)
+                    + ". Enter its Developer Mode password and tap Connect.";
+        }
+        return "Found " + frames.size() + " Frames. Tap Connect to choose yours.";
+    }
+
+    static String frameLabel(FrameFinder.Found frame) {
+        return frame.name + " (" + frame.hosts.get(0) + ")";
     }
 
     static String openExternalMissingHint(String what) {

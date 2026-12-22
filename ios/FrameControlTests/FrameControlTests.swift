@@ -1,5 +1,8 @@
+import Citadel
 import CryptoKit
 import Foundation
+import NIOCore
+import NIOSSH
 import XCTest
 @testable import Frame_Control
 
@@ -118,5 +121,48 @@ final class KeyTests: XCTestCase {
 
     func testShellQuote() {
         XCTAssertEqual(shellQuote("it's"), "'it'\\''s'")
+    }
+}
+
+/// Pinning against a real SSH server on this machine: a login is offered only
+/// to a server whose key was accepted.
+final class HostKeyPinTests: XCTestCase {
+    private final class Logins: NIOSSHServerUserAuthenticationDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _count = 0
+        var count: Int { lock.withLock { _count } }
+        let supportedAuthenticationMethods: NIOSSHAvailableUserAuthenticationMethods = .password
+
+        func requestReceived(request: NIOSSHUserAuthenticationRequest,
+                             responsePromise: EventLoopPromise<NIOSSHUserAuthenticationOutcome>) {
+            lock.withLock { _count += 1 }
+            responsePromise.succeed(.success)
+        }
+    }
+
+    func testPasswordIsOnlySentToAnAcceptedKey() async throws {
+        let logins = Logins()
+        let port = Int.random(in: 40_000...60_000)
+        let server = try await SSHServer.host(host: "127.0.0.1", port: port,
+                                              hostKeys: [NIOSSHPrivateKey(ed25519Key: .init())], authenticationDelegate: logins)
+        let target = FrameSettings(host: "127.0.0.1", port: port)
+        let password = SSHAuthenticationMethod.passwordBased(username: "steamos", password: "secret")
+
+        let presented = await FrameLink.presentedKey(target)
+        let key = try XCTUnwrap(presented)
+        XCTAssertEqual(logins.count, 0, "Reading the key must not log in")
+
+        let other = PinnedHostKey(expected: "ssh-ed25519 AAAAother")
+        do {
+            _ = try await FrameLink.connect(target, auth: password, hostKey: other)
+            XCTFail("A different key was accepted")
+        } catch {}
+        XCTAssertEqual(other.seen, key)
+        XCTAssertEqual(logins.count, 0, "The password reached a host whose key was refused")
+
+        let link = try await FrameLink.connect(target, auth: password, hostKey: PinnedHostKey(expected: key))
+        XCTAssertGreaterThan(logins.count, 0)
+        await link.close()
+        try await server.close()
     }
 }

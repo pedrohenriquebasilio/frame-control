@@ -103,13 +103,43 @@ class Probe(unittest.TestCase):
              mock.patch.object(fl.frame_network, "local_scan_candidates", return_value=["192.168.1.40", "192.168.1.41"]), \
              mock.patch.object(fl.frame_network, "neighbour_cache", return_value=""), \
              mock.patch.object(fl.frame_devices, "pinned_keys", return_value=[("ssh-ed25519", "SHA256:test")]), \
-             mock.patch.object(fl, "matches_pinned_key", return_value=True), \
+             mock.patch.object(fl, "matches_pinned_key", side_effect=lambda ip, port, saved: ip == "192.168.1.41"), \
              mock.patch.object(fl.frame_host, "which", return_value=None), \
              mock.patch("frame_connect.discover_devkit", return_value=[]):
             found = fl.mdns_find(link)
         self.assertEqual(found["scanned"], 1)  # cached IP is tried once
         self.assertEqual({h["host"] for h in found["hosts"]}, {"192.168.1.40", "192.168.1.41"})
         self.assertTrue(found["hosts"][0]["added"] is False)
+        self.assertFalse(found["answered"])
+
+    def find_advertised(self, matches):
+        """mdns_find with a headset advertised as frame.local at .50, whose name resolves."""
+        device = {"id": "d1", "alias": "frame", "port": 22, "addresses": [{"host": "frame.local", "kind": "mdns"}]}
+        link = mock.Mock(state={"network": NET})
+        link.active_device.return_value = device
+
+        def answer(host, port, timeout=3):
+            return {"state": "answered", "detail": "test", "ip": "192.168.1.50" if host == "frame.local" else host,
+                    "rtt_ms": 1}
+        with mock.patch.object(fl, "probe", side_effect=answer), \
+             mock.patch.object(fl.frame_network, "local_scan_candidates", return_value=["192.168.1.60"]), \
+             mock.patch.object(fl.frame_network, "neighbour_cache", return_value=""), \
+             mock.patch.object(fl.frame_devices, "pinned_keys", return_value=[("ssh-ed25519", "SHA256:test")]), \
+             mock.patch.object(fl, "matches_pinned_key", side_effect=lambda ip, port, saved: ip in matches), \
+             mock.patch("frame_connect.discover_devkit",
+                        return_value=[{"host": "frame.local", "ips": ["192.168.1.50"]}]):
+            return fl.mdns_find(link)
+
+    def test_find_lists_a_headsets_name_and_ip_once_and_skips_the_scan(self):
+        found = self.find_advertised(matches=["192.168.1.50"])
+        self.assertEqual([(h["host"], h["ip"], h["added"]) for h in found["hosts"]],
+                         [("frame.local", "192.168.1.50", True)])
+        self.assertEqual((found["scanned"], found["answered"]), (0, True))
+
+    def test_find_scans_on_past_another_headsets_key_and_offers_no_mismatch(self):
+        found = self.find_advertised(matches=[])
+        self.assertEqual((found["scanned"], found["answered"]), (1, False))
+        self.assertNotIn("192.168.1.60", [h["host"] for h in found["hosts"]])
 
     def test_scan_requires_saved_matching_ssh_key(self):
         key = ("ssh-ed25519", fd.fingerprint("a2V5"))

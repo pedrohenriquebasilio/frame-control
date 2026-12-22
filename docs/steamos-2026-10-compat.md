@@ -5,7 +5,9 @@ headset OS. The headset release discussed here is **SteamOS 0.5.6 beta**.
 
 ## Finding and connecting to the headset
 
-SteamOS 0.5.6 stopped publishing mDNS names, including `frame.local`. Existing
+SteamOS 0.5.6 was reported to stop publishing mDNS names, including
+`frame.local`. A Frame on 0.5.7 does advertise them (verified 2026-12-21; see
+[How the apps find the Frame](finding-the-frame.md)). Existing
 addresses in Frame Control still work if they resolve, and the app tries all
 saved addresses. After an authenticated connection through a `.local` name,
 Frame Control also remembers the numeric IP on that network. If the name stops

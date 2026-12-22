@@ -6,16 +6,20 @@ Run: python3 -m unittest discover -s tests
 import sandbox  # noqa: F401  (first: keeps tests off real data and services)
 import json
 import socket
+import struct
 import sys
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "ui"))
 
 import frame_connect as fc  # noqa: E402
+import frame_mdns as fm  # noqa: E402
 
 PUB = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC+/x= frame-control@old\n"
 
@@ -227,7 +231,9 @@ class ConfigBlock(unittest.TestCase):
         said = []
         with mock.patch.object(fc, "configured_host", return_value=None), \
                 mock.patch.object(fc, "reachable", return_value=True), \
+                mock.patch.object(fc, "port_open", return_value=True), \
                 mock.patch.object(fc, "discover_devkit", return_value=[]), \
+                mock.patch.object(fc, "scan_devkits", return_value=[]), \
                 mock.patch.object(fc, "say", side_effect=said.append):
             # Nothing on the devkit port, some other JSON service there, or a reply too deeply
             # nested to read: none of them is a Frame, and setup carries on to mDNS.
@@ -290,7 +296,23 @@ class MdnsParsers(unittest.TestCase):
         out = ('+;wlan0;IPv4;frame;_steamos-devkit._tcp;local\n'
                '=;wlan0;IPv6;frame;_steamos-devkit._tcp;local;frame.local;fe80::1;32000;"login=steamos"\n'
                '=;wlan0;IPv4;frame;_steamos-devkit._tcp;local;frame.local;192.168.1.50;32000;"login=steamos"\n')
-        self.assertEqual(fc.parse_avahi(out), ["frame.local", "192.168.1.50"])
+        self.assertEqual(fc.parse_avahi(out), [{"host": "frame.local", "ips": ["192.168.1.50"]}])
+
+    def test_dns_sd_addresses(self):
+        out = ("DATE: ---Mon 21 Dec 2026---\n"
+               "Timestamp     A/R    Flags  if Hostname                               Address                                      TTL\n"
+               "19:34:35.419  Add        2  15 frame.local.                           192.168.1.50                                 120\n"
+               "19:34:35.420  Rmv        0  15 frame.local.                           192.168.1.51                                 120\n"
+               "19:34:35.421  Add        2  15 other.local.                           192.168.1.52                                 120\n")
+        self.assertEqual(fc.parse_dns_sd_addresses(out, "Frame.local"), ["192.168.1.50"])
+
+    def test_advertised_addresses_are_checked(self):
+        # A reply can say anything: nothing that isn't an address on the network is tried.
+        self.assertEqual(fc.usable_ips(["fd00::5", "fe80::1", "127.0.0.1", "::1", "0.0.0.0", "224.0.0.251",
+                                        "255.255.255.255", "::ffff:127.0.0.1", "nonsense", "192.168.1.50",
+                                        "192.168.1.50"]), ["192.168.1.50", "fd00::5"])
+        self.assertEqual(fc.services_from([("-oProxyCommand=x", ["192.168.1.50"]), ("bad name", [])]),
+                         [{"host": None, "ips": ["192.168.1.50"]}])
 
 
 class Hardening(unittest.TestCase):
@@ -357,15 +379,22 @@ class MacOSParityAndRecovery(unittest.TestCase):
         resolve = ("19:34:44.601  frame._steamos-devkit._tcp.local. can be reached at frame.local.:32000 (interface 15)\n")
         seen = []
 
+        address = "19:34:45.000  Add        2  15 frame.local.   192.168.1.50   120\n"
+
         def fake_run_for(args, secs):
             seen.append(args)
-            return browse if "-B" in args else resolve
+            return browse if "-B" in args else resolve if "-L" in args else address
 
         with mock.patch.object(fc.shutil, "which", return_value=None), \
              mock.patch.object(fc.frame_host, "MAC", True), \
              mock.patch.object(fc.os, "access", return_value=True), \
              mock.patch.object(fc, "run_for", side_effect=fake_run_for):
-            self.assertEqual(fc.discover_devkit(), ["frame.local"])
+            self.assertEqual(fc.discover_devkit(), [{"host": "frame.local", "ips": ["192.168.1.50"]}])
+            # Only a hostname, which this computer may not be able to look up: ask for its IP.
+            address = ""
+            with mock.patch.object(fm, "resolve", return_value=["192.168.1.51"]) as resolved:
+                self.assertEqual(fc.discover_devkit(), [{"host": "frame.local", "ips": ["192.168.1.51"]}])
+            resolved.assert_called_once_with("frame.local")
         self.assertEqual(seen[0][0], "/usr/bin/dns-sd")
         self.assertEqual(seen[1][0], "/usr/bin/dns-sd")
 
@@ -438,7 +467,7 @@ class MacOSParityAndRecovery(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bindir = Path(tmp) / "bin"
             bindir.mkdir()
-            for tool in ("nc", "ssh", "dns-sd"):
+            for tool in ("nc", "ssh", "dns-sd", "python3", "curl"):
                 stub = bindir / tool
                 stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
                 stub.chmod(0o755)
@@ -449,6 +478,279 @@ class MacOSParityAndRecovery(unittest.TestCase):
             self.assertIn("Type the Frame's IP address", res.stderr)
             self.assertIn("isn't a host name or IP address", res.stderr)
             self.assertNotIn("scripts/connect.sh 192.168.x.y", res.stderr)
+
+    def run_connect_sh(self, stubs):
+        """connect.sh up to writing the SSH config, with every tool that finds or reaches a
+        headset replaced. -> (the address it chose or None, stderr)."""
+        import os
+        import re
+        import shutil
+        import subprocess
+        import tempfile
+        zsh = shutil.which("zsh")
+        if not zsh:
+            self.skipTest("needs zsh to execute connect.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            bindir = Path(tmp) / "bin"
+            bindir.mkdir()
+            defaults = dict.fromkeys(("nc", "ssh", "dns-sd", "python3", "curl", "ssh-keyscan", "ssh-copy-id"), "exit 1")
+            for tool, body in {**defaults, "ssh-keygen": "exit 1", **stubs}.items():
+                (bindir / tool).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+                (bindir / tool).chmod(0o755)
+            env = {**os.environ, "HOME": tmp, "FRAME_ALIAS": "frame",
+                   "PATH": f"{bindir}:{os.environ.get('PATH', '')}"}
+            res = subprocess.run([zsh, str(ROOT / "scripts" / "connect.sh")], input="\n", capture_output=True,
+                                 text=True, env=env, timeout=60)
+            found = re.search(r"found: (\S+)", res.stdout)
+            return found and found.group(1), res.stderr
+
+    def test_connect_sh_uses_the_python_finder(self):
+        found, _ = self.run_connect_sh({
+            "python3": 'case "$*" in *--find*) echo 192.168.1.50;; esac'})
+        self.assertEqual(found, "192.168.1.50")
+
+    # What the shell's own search sees: a headset whose name doesn't resolve, but whose IP answers.
+    SHELL_FRAME = {
+        "dns-sd": 'case "$1" in\n'
+                  '-B) echo "1:0 Add 3 15 local. _steamos-devkit._tcp. frame";;\n'
+                  '-L) echo "1:0 frame._steamos-devkit._tcp.local. can be reached at frame.local.:32000 (interface 15)";;\n'
+                  '-G) echo "1:0 Add 2 15 frame.local. 192.168.1.50 120";;\nesac',
+        "nc": 'case "$*" in *"192.168.1.50 22") exit 0;; esac; exit 1',
+        "curl": """echo '{"login": "steamos"}'""",
+    }
+
+    def test_connect_sh_without_python_uses_the_advertised_ip(self):
+        found, err = self.run_connect_sh(self.SHELL_FRAME)
+        self.assertEqual(found, "192.168.1.50", err)
+
+    def test_connect_sh_without_python_refuses_another_headsets_key(self):
+        saved = {**self.SHELL_FRAME,
+                 "ssh": '[ "$1" = -G ] && echo "hostname 10.0.0.5"; exit 0',
+                 "ssh-keygen": '[ "$1" = -F ] && echo "10.0.0.5 ssh-ed25519 AAAA"; exit 0'}
+        found, err = self.run_connect_sh({**saved, "ssh-keyscan": 'echo "$3 ssh-ed25519 BBBB"'})
+        self.assertIsNone(found)
+        self.assertIn("a different SSH key", err)
+        found, err = self.run_connect_sh({**saved, "ssh-keyscan": 'echo "$3 ssh-ed25519 AAAA"'})
+        self.assertEqual(found, "192.168.1.50", err)
+
+
+def packet(*records, flags=0x8400, counts=None):
+    """An mDNS reply holding (name, type, value) records, or bytes as they are."""
+    def wire(name):
+        return b"".join(bytes([len(x)]) + x.encode() for x in name.split(".")) + b"\0"
+    out = struct.pack("!6H", 0, flags, 0, counts or len(records), 0, 0)
+    for record in records:
+        if isinstance(record, bytes):
+            out += record
+            continue
+        name, kind, value = record
+        data = (socket.inet_aton(value) if kind == fm.A else
+                struct.pack("!3H", 0, 0, 32000) + wire(value) if kind == fm.SRV else wire(value))
+        out += wire(name) + struct.pack("!HHIH", kind, 0x8001, 120, len(data)) + data
+    return out
+
+
+SERVICE = "_steamos-devkit._tcp.local"
+ADVERT = [(SERVICE, fm.PTR, "frame." + SERVICE), ("frame." + SERVICE, fm.SRV, "frame.local"),
+          ("frame.local", fm.A, "192.168.1.50")]
+
+
+class PythonMdns(unittest.TestCase):
+    def responder(self, *replies):
+        """A responder on loopback that sends `replies` to each question. -> its address"""
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.bind(("127.0.0.1", 0))
+        self.addCleanup(sock.close)
+        group = sock.getsockname()
+
+        def serve():
+            while True:
+                try:
+                    data, sender = sock.recvfrom(9000)
+                    if not data:
+                        return
+                    for reply in replies:
+                        reply = reply(data) if callable(reply) else reply
+                        if reply:
+                            sock.sendto(reply, sender)
+                except OSError:
+                    return
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+
+        def stop():
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.sendto(b"", group)
+            thread.join(2)
+        self.addCleanup(stop)
+        return group
+
+    def browse(self, *replies, timeout=0.6):
+        return fm.browse(fc.DEVKIT_SERVICE, timeout=timeout, group=self.responder(*replies), addresses=["127.0.0.1"])
+
+    def test_finds_the_name_and_ip(self):
+        self.assertEqual(self.browse(packet(*ADVERT)), [("frame.local", ["192.168.1.50"])])
+
+    def test_asks_for_whatever_the_first_reply_left_out(self):
+        def reply(query):
+            name, offset = fm.read_name(query, 12)
+            kind = struct.unpack_from("!H", query, offset)[0]
+            return next((packet(r) for r in ADVERT if r[:2] == (".".join(name), kind)), None)
+        self.assertEqual(self.browse(reply), [("frame.local", ["192.168.1.50"])])
+
+    def test_resolves_a_name(self):
+        group = self.responder(packet(ADVERT[2]))
+        self.assertEqual(fm.resolve("Frame.local.", 0.5, group, ["127.0.0.1"]), ["192.168.1.50"])
+        self.assertEqual(fm.resolve("frame.example.com", 0.5, group, ["127.0.0.1"]), [])
+
+    def test_malformed_packets_are_ignored(self):
+        header = struct.pack("!6H", 0, 0x8400, 0, 1, 0, 0)
+        tail = struct.pack("!HHIH", fm.A, 1, 120, 4) + b"\x01\x02\x03\x04"
+        bad = {
+            "empty": b"",
+            "short header": header[:7],
+            "a name pointing at itself": header + b"\xc0\x0c" + tail,
+            "two names pointing at each other": header + b"\xc0\x0e\xc0\x0c" + tail,
+            "a label then a pointer back to it": header + b"\x01a\xc0\x0c" + tail,
+            "a pointer past the end": header + b"\xff\xff" + tail,
+            "half a pointer": header + b"\xc0",
+            "a label past the end": header + b"\x3fabc",
+            "an unknown label type": header + b"\x80" + tail,
+            "a name without an end": header + b"\x01a" * 200 + tail,
+            "a record past the end": header + b"\0" + struct.pack("!HHIH", fm.A, 1, 120, 400) + b"\x01",
+            "many claimed records": packet(counts=65535),
+            "an oversized packet": packet(*ADVERT) + b"\0" * fm.MAX_PACKET,
+            "a query": packet(*ADVERT, flags=0),
+        }
+        for what, data in bad.items():
+            with self.subTest(what):
+                self.assertEqual(fm.read_reply(data), [])
+        # They neither stop the search nor hide the headset that also answered.
+        self.assertEqual(self.browse(*[b for b in bad.values() if b], packet(*ADVERT)),
+                         [("frame.local", ["192.168.1.50"])])
+
+    def test_records_before_a_broken_one_are_kept(self):
+        self.assertEqual(len(fm.read_reply(packet(*ADVERT, b"\xc0\xff\xff"))), 3)
+
+    def test_time_is_bounded_when_nobody_or_everybody_answers(self):
+        flood = [packet((SERVICE, fm.PTR, f"x{i}." + SERVICE)) for i in range(64)]
+        for replies in ((), flood):
+            started = time.monotonic()
+            self.assertEqual(self.browse(*replies, timeout=0.5), [])
+            self.assertLess(time.monotonic() - started, 2)
+
+    def test_a_reply_from_another_port_is_ignored(self):
+        def elsewhere(query):
+            return None
+        group = self.responder(elsewhere)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other:
+            other.bind(("127.0.0.1", 0))
+            real = fm._open_sockets
+
+            def opened(addresses, to):
+                socks = real(addresses, to)
+                for s in socks:
+                    other.sendto(packet(*ADVERT), s.getsockname())
+                return socks
+            with mock.patch.object(fm, "_open_sockets", side_effect=opened):
+                self.assertEqual(fm.browse(fc.DEVKIT_SERVICE, 0.3, group, ["127.0.0.1"]), [])
+
+
+FRAME = {"host": "frame.local", "ips": ["192.168.1.50"]}
+
+
+class FindingTheFrame(unittest.TestCase):
+    """docs/finding-the-frame.md, for setup in a terminal."""
+
+    def find(self, services=(), ssh=(), names=None, devkits=(), scan=(), keys=(), last_ips=(), key_at=(),
+             configured=None):
+        self.said = []
+        self.scans = mock.Mock(return_value=list(scan))
+        names = names or {}
+        with mock.patch.object(fc, "discover_devkit", return_value=list(services)), \
+                mock.patch.object(fc, "port_open", side_effect=lambda h, port=22, timeout=3: port == 22 and h in ssh), \
+                mock.patch.object(fc, "resolved_ips", side_effect=lambda h: names.get(h, [] if h[0].isalpha() else [h])), \
+                mock.patch.object(fc, "is_devkit", side_effect=lambda h, *a, **k: h in devkits), \
+                mock.patch.object(fc, "scan_devkits", self.scans), \
+                mock.patch.object(fc, "paired_headset", return_value=(list(keys), list(last_ips))), \
+                mock.patch.object(fc, "has_key", side_effect=lambda h, k: h in key_at), \
+                mock.patch.object(fc, "configured_host", return_value=configured), \
+                mock.patch.object(fc, "say", side_effect=self.said.append):
+            found = fc.pick_host(None)
+        return found and found[0]
+
+    def test_no_native_tools_asks_the_network_itself(self):
+        with mock.patch.object(fc.shutil, "which", return_value=None), \
+                mock.patch.object(fc.frame_host, "MAC", False), \
+                mock.patch.object(fm, "browse", return_value=[("frame.local", ["192.168.1.50"])]) as browse:
+            self.assertEqual(fc.discover_devkit(), [FRAME])
+            browse.assert_called_once_with(fc.DEVKIT_SERVICE)
+            with mock.patch.dict(fc.os.environ, {"FRAME_LOCAL": "1"}), \
+                    mock.patch.object(fc, "port_open") as connect:
+                self.assertEqual((fc.discover_devkit(), fc.scan_devkits()), ([], []))
+                connect.assert_not_called()
+            browse.assert_called_once()
+
+    def test_name_fails_but_ip_answers(self):
+        self.assertEqual(self.find([FRAME], ssh=["192.168.1.50"]), "192.168.1.50")
+        self.scans.assert_not_called()
+
+    def test_name_is_used_only_where_it_leads_to_the_advertised_ip(self):
+        both = ["frame.local", "192.168.1.50"]
+        self.assertEqual(self.find([FRAME], both, {"frame.local": ["192.168.1.50"]}), "frame.local")
+        self.assertEqual(self.find([FRAME], both, {"frame.local": ["10.0.0.9"]}), "192.168.1.50")
+
+    def test_scan_is_the_last_resort_and_needs_ssh(self):
+        self.assertEqual(self.find(ssh=["frame.local"], devkits=["frame.local"], scan=["192.168.1.60"]), "frame.local")
+        self.scans.assert_not_called()
+        self.assertEqual(self.find(ssh=["192.168.1.60"], scan=["192.168.1.60"]), "192.168.1.60")
+        self.assertIsNone(self.find(scan=["192.168.1.60"]))
+        self.assertTrue(any("SSH isn't reachable" in line for line in self.said), self.said)
+
+    def test_several_headsets_are_the_users_choice(self):
+        two = [FRAME, {"host": "frame-2.local", "ips": ["192.168.1.51"]}]
+        self.assertIsNone(self.find(two, ssh=["192.168.1.50", "192.168.1.51"]))
+        self.assertTrue(any("192.168.1.50, 192.168.1.51" in line for line in self.said), self.said)
+        self.assertEqual(self.find(two, ssh=["192.168.1.50", "192.168.1.51"], keys=["pin"],
+                                   key_at=["192.168.1.51"]), "192.168.1.51")
+
+    def test_a_paired_headset_is_only_accepted_with_its_key(self):
+        args = dict(services=[FRAME], ssh=["192.168.1.50", "192.168.1.70"], keys=["pin"], configured="10.0.0.5")
+        self.assertIsNone(self.find(**args))
+        self.assertTrue(any("a different SSH key" in line for line in self.said), self.said)
+        self.assertEqual(self.find(**args, key_at=["192.168.1.50"]), "192.168.1.50")
+        self.assertEqual(self.find(**args, last_ips=["192.168.1.70"], key_at=["192.168.1.70"]), "192.168.1.70")
+
+    def test_scan_keeps_only_devkits_on_the_bounded_list(self):
+        with mock.patch.object(fc.frame_network, "lan_ips", return_value=["192.168.1.9"]), \
+                mock.patch.object(fc.frame_network, "gateway", return_value=("192.168.1.1", "en0")), \
+                mock.patch.object(fc.frame_network, "neighbour_cache", return_value=""), \
+                mock.patch.object(fc, "port_open", side_effect=lambda h, *a, **k: h in ("192.168.1.50", "192.168.1.51")) as opened, \
+                mock.patch.object(fc, "is_devkit", side_effect=lambda h, *a, **k: h == "192.168.1.50"):
+            self.assertEqual(fc.scan_devkits(), ["192.168.1.50"])
+            self.assertLessEqual(opened.call_count, 254)
+            self.assertTrue(all(c.args[0].startswith("192.168.1.") for c in opened.call_args_list))
+            opened.reset_mock()
+            for ips in ([], ["100.100.1.2"], ["8.8.8.8"]):  # none, Tailscale, public
+                with mock.patch.object(fc.frame_network, "lan_ips", return_value=ips):
+                    self.assertEqual(fc.scan_devkits(), [])
+            opened.assert_not_called()
+
+    def test_find_prints_only_the_address(self):
+        import contextlib
+        import io
+        for host, code in (("192.168.1.50", 0), (None, 1)):
+            out, err = io.StringIO(), io.StringIO()
+
+            def look(configured):
+                fc.say("  - looking")
+                return host
+            with mock.patch.object(fc, "find_address", side_effect=look), \
+                    mock.patch.object(fc, "configured_host", return_value=None), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(fc.main(["--find"]), code)
+            self.assertEqual(out.getvalue(), f"{host}\n" if host else "")
+            self.assertIn("looking", err.getvalue())
 
 
 if __name__ == "__main__":

@@ -346,7 +346,8 @@ def probe_candidate(host, port=22, devkit_port=DEVKIT_PORT, timeout=DISCOVER_TIM
 
 def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=DISCOVER_TIMEOUT,
                       ssh_dir=None, link=None):
-    """Run fast local mDNS + configured-host discovery and return reachable candidates."""
+    """Try every address the headset could be at (docs/finding-the-frame.md), scanning this
+    network only if none answers, and return one candidate per headset."""
     default_port = validate_port(port, default=22)
     devkit_port = validate_port(devkit_port, default=DEVKIT_PORT)
     timeout = _validate_duration(timeout, "timeout", allow_zero=False, maximum=30.0)
@@ -385,14 +386,6 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
         h, p = validate_host_port(raw, port=None, default_port=default_port)
         add_target(h, p, source="manual", advertised=False)
 
-    try:
-        mdns_hosts = frame_connect.discover_devkit() or []
-    except (OSError, SystemExit):
-        mdns_hosts = []
-    for h in mdns_hosts:
-        if isinstance(h, str):
-            add_target(h, default_port, source="mdns", advertised=True)
-
     config_path = _ssh_dir(ssh_dir) / "config"
     for block in frame_devices.parse_blocks(frame_devices.read_config(config_path)):
         if block.get("hostname"):
@@ -405,11 +398,26 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
                 if addr.get("host"):
                     add_target(addr["host"], dev_port, source="saved", advertised=False)
 
+    try:
+        services = frame_connect.discover_devkit()
+    except (OSError, SystemExit):
+        services = []
+    for service in services:
+        for h in [service["host"], *service["ips"]]:
+            if h:
+                add_target(h, default_port, source="mdns", advertised=True)
+
+    if link is not None and getattr(link, "reg", None):
+        network = ((getattr(link, "state", None) or {}).get("network") or {}).get("id")
+        for dev in link.reg.devices():
+            for addr in dev.get("addresses", []):
+                # An address from another network is somebody else's here.
+                if addr.get("last_ip") and network and addr.get("last_ip_network") == network:
+                    add_target(addr["last_ip"], dev.get("port") or default_port, source="saved", advertised=False)
+
     add_target("frame.local", default_port, source="mdns", advertised=False)
 
-    results = []
-    items = list(targets.items())
-    if items:
+    def probe_all(items):
         rows = [None] * len(items)
         deadline = time.monotonic() + timeout + 1.5
         probe_deadline = deadline - 0.25
@@ -444,13 +452,25 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
             remaining = deadline - time.monotonic()
             if remaining > 0:
                 thread.join(remaining)
-        for row in rows:
-            if row and (row["advertised"] or row["source"] == "manual" or row["ssh_reachable"] or row["devkit_reachable"]):
-                results.append(row)
+        return [row for row in rows if row]
+
+    def answers(row):
+        return row["ssh_reachable"] or row["devkit_reachable"]
+
+    rows = probe_all(list(targets.items()))
+    if not any(map(answers, rows)):
+        for ip in frame_connect.scan_devkits(devkit_port):
+            targets.setdefault((ip, default_port), {"source": "scan", "advertised": False})
+        # Probed again even if tried before: it may have only just woken.
+        rows += probe_all([item for item in targets.items() if item[1]["source"] == "scan"])
+
+    results = [row for row in frame_connect.one_row_per_headset(
+        rows, services, rank=lambda r: (not r["ssh_reachable"], not r["devkit_reachable"], r["ip"] is None))
+        if row["advertised"] or row["source"] == "manual" or answers(row)]
 
     results.sort(key=lambda r: (
-        not r["devkit_reachable"],
         not r["ssh_reachable"],
+        not r["devkit_reachable"],
         not r["advertised"],
         r["source"] != "manual",
         r["rtt_ms"] if r["rtt_ms"] is not None else 999999,
@@ -460,7 +480,7 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
     return {
         "candidates": results,
         "mdns_tool": bool(frame_host.which("dns-sd") or frame_host.which("avahi-browse")),
-        "hint": ("SteamOS 0.5.6 stopped publishing .local names. If your headset does not appear, "
+        "hint": ("No headset answered. Wake it and check that it's on the same network, then rescan, or "
                  "enter its IP address from Steam Frame Quick Settings (Settings -> Internet)."),
     }
 

@@ -111,6 +111,16 @@ test("candidateRows escapes untrusted text and highlights selected candidate", (
   assert.match(html, /&lt;script&gt;/);
 });
 
+test("with several headsets answering, the user chooses which one to pair", async () => {
+  const { document } = makeDom();
+  const candidate = n => ({ host: `192.168.1.${n}`, ip: `192.168.1.${n}`, port: 22, devkit_reachable: true, ssh_reachable: true });
+  const ctrl = wizard.mount({ document, api: async () => ({ candidates: [candidate(42), candidate(43)] }), storage: makeStorage() });
+  await ctrl.open({ reason: "menu", autoDiscover: false });
+  await ctrl.discover();
+  assert.equal(document.getElementById("setupHost").value, "");
+  assert.match(document.getElementById("setupDiscoverMsg").textContent, /Select yours/);
+});
+
 test("2-step wizard discovers headset, polls waiting_for_pairing_mode, and completes pairing", async () => {
   const { document } = makeDom();
   const calls = [];

@@ -45,22 +45,231 @@ struct FrameSettings: Codable, Equatable {
 /// be cancelled while Network.framework finishes opening a connection.
 struct FrameSearchState {
     private(set) var generation = UUID()
-    private(set) var manualAddress: String?
 
-    mutating func start(manualAddress: String?) -> UUID {
+    mutating func start() -> UUID {
         generation = UUID()
-        let typed = manualAddress?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self.manualAddress = typed.isEmpty ? nil : typed
         return generation
     }
 
     mutating func stop() { generation = UUID() }
     func accepts(_ generation: UUID) -> Bool { self.generation == generation }
-    var discovers: Bool { manualAddress == nil }
 
-    static func address(manual: String, discovered: String?) -> String {
-        let typed = manual.trimmingCharacters(in: .whitespacesAndNewlines)
-        return typed.isEmpty ? (discovered ?? "frame.local") : typed
+    /// What to connect to. A found address already gave the typed one its turn first.
+    static func address(found: String?, typed: String) -> String {
+        if let found { return found }
+        let typed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        return typed.isEmpty ? "frame.local" : typed
+    }
+}
+
+// MARK: finding the Frame (docs/finding-the-frame.md)
+
+/// Where an address came from, in the order they are tried.
+enum FrameSource: Int, CaseIterable {
+    case saved, advertised, lastIP, localName, scan
+}
+
+struct FrameCandidate: Equatable {
+    let target: FrameSettings
+    let name: String
+    let source: FrameSource
+    var address: String { target.address }
+}
+
+/// One Frame's Bonjour advertisement, with the addresses it resolved to.
+struct FrameAdvert: Equatable {
+    let name: String
+    let hosts: [String]
+}
+
+/// What trying a candidate that answers SSH led to.
+enum FrameAttempt: Equatable {
+    case accepted
+    case otherKey(String)  // not the paired Frame, but the host holding this key
+    case failed(String)    // answered, but never showed which host it is
+}
+
+/// The paired Frame is whoever holds its SSH host key, at any address.
+enum HostKeyVerdict: Equatable {
+    case accepted, refused, notShown
+
+    static func of(expected: String?, presented: String?) -> HostKeyVerdict {
+        guard let presented else { return .notShown }
+        return expected == nil || expected == presented ? .accepted : .refused
+    }
+}
+
+/// One pass over every source in order, stopping at the first that has a Frame.
+@MainActor
+struct FrameSearch {
+    var saved: FrameSettings?
+    var lastIP: String?
+    /// False with no pinned key to check: then only the address the user gave may be used.
+    var discovers = true
+    var advertised: @MainActor () async -> [FrameAdvert]
+    var scan: @MainActor () async -> [String]
+    var answers: @MainActor (FrameSettings) async -> Bool
+    /// False once a newer search has replaced this one.
+    var isCurrent: @MainActor () -> Bool
+
+    struct Outcome: Equatable {
+        /// More than one only when `all` was asked for: the user chooses.
+        var frames: [FrameCandidate] = []
+        var refused: [FrameCandidate] = []
+        var problem: String?
+    }
+
+    func run(all: Bool, attempt: @MainActor (FrameCandidate) async throws -> FrameAttempt) async throws -> Outcome {
+        var outcome = Outcome()
+        var tried = Set<String>(), otherKeys = Set<String>()
+        for source in FrameSource.allCases where discovers || source == .saved {
+            // In setup, show a Frame with another key now; the user can pair with it. A
+            // reconnect can't use it, so it goes on to the scan.
+            if source == .scan, all, !outcome.refused.isEmpty { break }
+            let candidates = await candidates(from: source).filter { tried.insert($0.address).inserted }
+            try check()
+            // Ask them all at once, so a stale advert's dead addresses cost one timeout,
+            // not one each. They are still used in order.
+            let probes = candidates.map { candidate in Task { await answers(candidate.target) } }
+            defer { probes.forEach { $0.cancel() } }
+            var names = Set<String>()
+            for (candidate, probe) in zip(candidates, probes) where !names.contains(candidate.name) {
+                let answered = await withTaskCancellationHandler { await probe.value } onCancel: { probe.cancel() }
+                try check()
+                guard answered else { continue }
+                let result = try await attempt(candidate)
+                try check()
+                switch result {
+                case .accepted:
+                    outcome.frames.append(candidate)
+                    names.insert(candidate.name)
+                    if !all { return outcome }
+                case .otherKey(let key):  // one host can answer at its IP and at frame.local
+                    if otherKeys.insert(key).inserted { outcome.refused.append(candidate) }
+                case .failed(let why):
+                    outcome.problem = outcome.problem ?? why
+                }
+            }
+            try check()
+            if !outcome.frames.isEmpty { return outcome }
+        }
+        return outcome
+    }
+
+    private func check() throws {
+        if Task.isCancelled || !isCurrent() { throw CancellationError() }
+    }
+
+    private func candidates(from source: FrameSource) async -> [FrameCandidate] {
+        switch source {
+        case .saved: return saved.map { [FrameCandidate(target: $0, name: $0.address, source: .saved)] } ?? []
+        case .advertised: return await advertised().flatMap { advert in at(FrameNetwork.usable(advert.hosts), advert.name, source) }
+        case .lastIP: return at(lastIP.map { [$0] } ?? [], nil, source)
+        case .localName: return at(["frame.local"], nil, source)
+        case .scan: return await scan().flatMap { at([$0], nil, source) }
+        }
+    }
+
+    /// A Frame set up on another SSH port keeps it when its address changes.
+    private func at(_ hosts: [String], _ name: String?, _ source: FrameSource) -> [FrameCandidate] {
+        let user = saved?.user ?? "steamos"
+        let ports = [saved?.port ?? 22, 22]
+        return hosts.flatMap { host in
+            (ports[0] == 22 ? [22] : ports).map {
+                FrameCandidate(target: FrameSettings(host: host, port: $0, user: user), name: name ?? host, source: source)
+            }
+        }
+    }
+
+    /// What was tried, for when nothing answered.
+    static func tried(saved: String?, lastIP: String?, scanned: String?) -> String {
+        var parts: [String] = []
+        for host in [saved, lastIP, "frame.local"].compactMap({ $0 }) where !parts.contains(host) { parts.append(host) }
+        parts.append("Frames announcing themselves on this network")
+        if let scanned { parts.append("every address on \(scanned)") }
+        return "Tried " + parts.dropLast().joined(separator: ", ") + " and " + parts.last! + "."
+    }
+}
+
+extension FrameSettings {
+    /// What to save after the paired Frame answered at `target`. A LAN address that
+    /// stopped being the Frame's is replaced. A name, or an address that also works
+    /// away from home, is kept: it may only be out of reach here.
+    func afterConnecting(to target: FrameSettings) -> FrameSettings {
+        guard let ip = FrameNetwork.ipv4(host), FrameNetwork.isPrivate(ip) else { return self }
+        return target
+    }
+}
+
+/// Address rules, kept free of sockets.
+enum FrameNetwork {
+    struct Interface: Equatable {
+        let name: String
+        let address: String
+        let netmask: String
+    }
+
+    static func ipv4(_ text: String) -> UInt32? {
+        var raw = in_addr()
+        return inet_pton(AF_INET, text, &raw) == 1 ? UInt32(bigEndian: raw.s_addr) : nil
+    }
+
+    static func isIP(_ text: String) -> Bool {
+        var raw = in6_addr()
+        return ipv4(text) != nil || inet_pton(AF_INET6, text, &raw) == 1
+    }
+
+    static func text(_ ip: UInt32) -> String {
+        [24, 16, 8, 0].map { String((ip >> UInt32($0)) & 0xff) }.joined(separator: ".")
+    }
+
+    /// 10/8, 172.16/12 and 192.168/16. Tailscale's 100.64/10 is not one of them.
+    static func isPrivate(_ ip: UInt32) -> Bool {
+        ip >> 24 == 10 || ip >> 20 == 0xAC1 || ip >> 16 == 0xC0A8
+    }
+
+    /// IPv4 first; loopback and link-local addresses can't be a Frame's.
+    static func usable(_ hosts: [String]) -> [String] {
+        let v4 = hosts.filter { ipv4($0).map { $0 >> 16 != 0xA9FE && $0 >> 24 != 127 && $0 != 0 } ?? false }
+        let v6 = hosts.filter { host in
+            var raw = in6_addr()
+            guard inet_pton(AF_INET6, host, &raw) == 1 else { return false }  // "%en0" fails too
+            let bytes = withUnsafeBytes(of: raw) { Array($0) }
+            let linkLocal = bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80
+            return !linkLocal && bytes.dropLast().contains { $0 != 0 }
+        }
+        return v4 + v6
+    }
+
+    /// The other addresses of this device's own Wi-Fi network (or the hotspot it
+    /// runs), never more than a /24. VPN and mobile interfaces are left out.
+    static func scanHosts(_ interfaces: [Interface]) -> [String] {
+        func rank(_ name: String) -> Int? {
+            name == "en0" ? 0 : name.hasPrefix("en") ? 1 : name.hasPrefix("bridge") ? 2 : nil
+        }
+        let local = interfaces.compactMap { i -> (rank: Int, ip: UInt32, mask: UInt32)? in
+            guard let rank = rank(i.name), let ip = ipv4(i.address), isPrivate(ip), let mask = ipv4(i.netmask) else { return nil }
+            return (rank, ip, mask | 0xffffff00)
+        }.min { $0.rank < $1.rank }
+        guard let local else { return [] }
+        let first = local.ip & local.mask, last = first | ~local.mask
+        guard last - first >= 3 else { return [] }
+        return (first + 1..<last).filter { $0 != local.ip }.map(text)
+    }
+
+    /// "192.168.1.x", for telling the user what was scanned.
+    static func label(_ hosts: [String]) -> String? {
+        hosts.first.map { $0.split(separator: ".").dropLast().joined(separator: ".") + ".x" }
+    }
+
+    /// Whether an HTTP reply is Valve's properties.json naming a login. An open port isn't enough.
+    static func isFrameProperties(_ reply: Data) -> Bool {
+        guard let split = reply.range(of: Data("\r\n\r\n".utf8)),
+              let status = String(decoding: reply[..<split.lowerBound], as: UTF8.self).components(separatedBy: "\r\n").first,
+              status.hasPrefix("HTTP/1."), status.split(separator: " ").dropFirst().first == "200",
+              let json = try? JSONSerialization.jsonObject(with: reply[split.upperBound...]) as? [String: Any],
+              let login = json["login"] as? String else { return false }
+        return !login.isEmpty
     }
 }
 

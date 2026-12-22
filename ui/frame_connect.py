@@ -7,12 +7,16 @@ macOS, Linux, and Windows (same config block as scripts/connect.sh, so either
 can re-run over the other). Idempotent.
 
 Usage: python3 ui/frame_connect.py [--alias NAME] [HOST_OR_IP[:PORT]]
+       python3 ui/frame_connect.py [--alias NAME] --find
+           only look for the Frame: prints its address and changes nothing
 Env:   FRAME_USER (default steamos), FRAME_ALIAS (default frame; --alias wins, for
        terminals that don't pass the environment on, like Windows' `start`)
 """
 import base64
+import contextlib
 import http.client
 import io
+import ipaddress
 import json
 import os
 import platform
@@ -24,11 +28,14 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 # The app runs this with python -I, which leaves the script's folder off sys.path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import frame_host  # noqa: E402
+import frame_mdns  # noqa: E402
+import frame_network  # noqa: E402
 
 FRAME_USER = os.environ.get("FRAME_USER", "steamos")
 USER_FROM_ENV = "FRAME_USER" in os.environ
@@ -198,11 +205,11 @@ def split_port(arg):
     return arg, 22
 
 
-def port_open(host, port=22):
+def port_open(host, port=22, timeout=3):
     try:
-        with socket.create_connection((host, port), timeout=3):
+        with socket.create_connection((host, port), timeout=timeout):
             return True
-    except OSError:
+    except (OSError, UnicodeError):
         return False
 
 
@@ -215,8 +222,9 @@ def reachable(host, port):
     return port_open(host, port) or port_open(host, DEVKIT_PORT)
 
 
-# --- mDNS. There's no stdlib client, so this borrows dns-sd (macOS; Bonjour for
-# Windows) or avahi-browse (Linux) when present, with short timeouts.
+# --- Finding the Frame, in the order of docs/finding-the-frame.md. The system's own mDNS
+# tool is asked first: dns-sd (macOS; Bonjour for Windows) or avahi-browse (Linux). Without
+# one, or when it finds nothing, frame_mdns asks the network itself.
 
 def run_for(args, seconds):
     """What a command printed within `seconds`; dns-sd never exits by itself."""
@@ -246,45 +254,234 @@ def parse_dns_sd_resolve(text):
     return m.group(1) if m else None
 
 
+def parse_dns_sd_addresses(text, host):
+    """The addresses `dns-sd -G v4v6 HOST` printed for host."""
+    rows = [line.split() for line in text.splitlines()]
+    return [f[5] for f in rows
+            if len(f) > 5 and f[1] == "Add" and f[4].rstrip(".").lower() == host.rstrip(".").lower()]
+
+
+def usable_ips(ips):
+    """The advertised addresses worth trying, IPv4 first. Link-local IPv6 needs an interface to
+    go with it, and nothing on the network may send us to this computer itself."""
+    out = []
+    for text in ips:
+        try:
+            ip = ipaddress.ip_address(text)
+        except ValueError:
+            continue
+        if not (ip.is_loopback or ip.is_multicast or ip.is_unspecified or ip.is_reserved
+                or (ip.version == 6 and (ip.is_link_local or ip.ipv4_mapped))) and ip not in out:
+            out.append(ip)
+    return [str(ip) for ip in sorted(out, key=lambda ip: ip.version)]
+
+
+def services_from(found):
+    """(host, ips) pairs -> [{"host": name or None, "ips": [...]}], one per advertised headset."""
+    out = []
+    for host, ips in found:
+        host = (host or "").rstrip(".")
+        service = {"host": host if HOST_RE.fullmatch(host) else None, "ips": usable_ips(ips)}
+        if (service["host"] or service["ips"]) and service not in out:
+            out.append(service)
+    return out
+
+
 def parse_avahi(text):
-    """Host names, then IPv4 addresses, from `avahi-browse -rpt` resolved ("=") lines."""
-    names, addrs = [], []
+    """What `avahi-browse -rpt` resolved ("=" lines), a headset's IPv4 and IPv6 lines as one."""
+    found = {}
     for line in text.splitlines():
         f = line.split(";")
-        if len(f) >= 9 and f[0] == "=" and f[2] == "IPv4":
-            names.append(f[6])
-            addrs.append(f[7])
-    return list(dict.fromkeys(names + addrs))
+        if len(f) >= 9 and f[0] == "=":
+            found.setdefault((f[1], f[3], f[6]), []).append(f[7])
+    return services_from((host, ips) for (_, _, host), ips in found.items())
+
+
+def _dns_sd_service(dns_sd, name):
+    host = parse_dns_sd_resolve(run_for([dns_sd, "-L", name, DEVKIT_SERVICE, "local."], 2))
+    if not host or not HOST_RE.fullmatch(host):
+        return None, []
+    ips = usable_ips(parse_dns_sd_addresses(run_for([dns_sd, "-G", "v4v6", host], 2), host))
+    return host, ips or frame_mdns.resolve(host)
+
+
+def on_the_frame():
+    """The phone apps' server runs on the headset itself, which has nothing to look for."""
+    return os.environ.get("FRAME_LOCAL") == "1"
 
 
 def discover_devkit():
+    """What advertises Valve's devkit service: [{"host": name or None, "ips": [...]}]."""
+    if on_the_frame():
+        return []
+    found = []
     dns_sd = shutil.which("dns-sd") or ("/usr/bin/dns-sd" if frame_host.MAC and os.access("/usr/bin/dns-sd", os.X_OK) else None)
-    if dns_sd:
-        hosts = []
-        for name in parse_dns_sd_browse(run_for([dns_sd, "-B", DEVKIT_SERVICE, "local."], 3))[:4]:
-            host = parse_dns_sd_resolve(run_for([dns_sd, "-L", name, DEVKIT_SERVICE, "local."], 2))
-            if host and host not in hosts:
-                hosts.append(host)
-        return hosts
     avahi = shutil.which("avahi-browse")
-    if avahi:
-        return parse_avahi(run_for([avahi, "-rpt", DEVKIT_SERVICE], 5))
-    return []
+    if dns_sd:
+        names = parse_dns_sd_browse(run_for([dns_sd, "-B", DEVKIT_SERVICE, "local."], 3))[:4]
+        if names:
+            with ThreadPoolExecutor(max_workers=len(names)) as pool:
+                found = services_from(pool.map(lambda name: _dns_sd_service(dns_sd, name), names))
+    elif avahi:
+        found = parse_avahi(run_for([avahi, "-rpt", DEVKIT_SERVICE], 5))
+    return found or services_from(frame_mdns.browse(DEVKIT_SERVICE))
+
+
+def scan_devkits(port=DEVKIT_PORT):
+    """The last resort: addresses on this computer's own private /24 where a SteamOS devkit
+    service answers."""
+    if on_the_frame():
+        return []
+    here = frame_network.lan_ips()
+    if not here:
+        return []
+    ips = frame_network.local_scan_candidates(here[0], frame_network.gateway()[0], frame_network.neighbour_cache())
+    with ThreadPoolExecutor(max_workers=64) as pool:
+        hits = pool.map(lambda ip: port_open(ip, port, timeout=1) and is_devkit(ip, port, timeout=2), ips)
+        return [ip for ip, hit in zip(ips, hits) if hit]
+
+
+def one_row_per_headset(rows, services, rank):
+    """Fold the rows that are one headset, reached by its name and by its IPs, into its best
+    (lowest rank) row. A name joins an advertised headset's IPs only if it resolved to one of
+    them or to nothing: the same name can also lead somewhere else."""
+    out = []
+    for port in dict.fromkeys(row.get("port") for row in rows):
+        groups = [{"host": s["host"], "ips": set(s["ips"]), "rows": []} for s in services]
+        for row in rows:
+            if row.get("port") != port:
+                continue
+            ip = row.get("ip")
+            group = next((g for g in groups if (ip in g["ips"] if ip else
+                                                g["host"] and g["host"].lower() == row["host"].lower())), None)
+            if group is None:
+                group = {"host": row["host"], "ips": {ip} - {None}, "rows": []}
+                groups.append(group)
+            group["rows"].append(row)
+        for group in groups:
+            if group["rows"]:
+                best = dict(min(group["rows"], key=rank))
+                for flag in ("advertised", "added"):
+                    if flag in best:
+                        best[flag] = any(row[flag] for row in group["rows"])
+                out.append(best)
+    return out
 
 
 HOST_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.:%-]*")
 
 
-def is_devkit(host):
+def is_devkit(host, port=DEVKIT_PORT, timeout=5):
     """Whether a SteamOS devkit service answers at host, as it does on a Frame in Developer Mode:
     its properties.json names a login. Anything else on that port (or a reply that can't be read,
     nested past Python's limit included) is not one."""
     try:
-        with _opener.open(devkit_url(host, DEVKIT_PORT, "/properties.json"), timeout=5) as r:
+        with _opener.open(devkit_url(host, port, "/properties.json"), timeout=timeout) as r:
             props = json.loads(_read_bounded(r))
     except (OSError, http.client.HTTPException, ValueError, RecursionError):
         return False
     return isinstance(props, dict) and isinstance(props.get("login"), str)
+
+
+def resolved_ips(host):
+    """host's addresses, IPv4 first."""
+    try:
+        infos = socket.getaddrinfo(host, 22, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return []
+    return list(dict.fromkeys(info[4][0] for info in sorted(infos, key=lambda info: info[0] != socket.AF_INET)))
+
+
+def advertised_addresses():
+    """The address to use for each advertised headset where SSH answers."""
+    say(f"  - asking mDNS for {DEVKIT_SERVICE}")
+    out = []
+    for service in discover_devkit():
+        host, ips = service["host"], service["ips"]
+        # The name outlives a new DHCP lease, so it's used if this computer can look it up.
+        named = [host] if host and (not ips or set(resolved_ips(host)) & set(ips)) else []
+        found = next((h for h in named + ips if port_open(h, 22)), None)
+        if found:
+            out.append(found)
+            continue
+        for h in named + ips or [host]:
+            say(f"  - {h}: advertised, but SSH isn't reachable there")
+    return out
+
+
+def named_addresses():
+    # A guessed name can land on any SSH server: a network whose DNS answers every name (a
+    # wildcard record for a reverse proxy, say) sends "frame" there. So it must be a devkit.
+    for name in dict.fromkeys([f"{FRAME_ALIAS}.local", "frame.local", FRAME_ALIAS]):
+        if not port_open(name, 22):
+            say(f"  - {name}: not resolvable, or port 22 closed")
+        elif not is_devkit(name):
+            say(f"  - {name}: answers SSH, but no SteamOS devkit service there: not a Frame")
+        else:
+            return [name]
+    return []
+
+
+def scanned_addresses():
+    say("  - checking this network's own addresses for a SteamOS devkit service")
+    out = []
+    for ip in scan_devkits():
+        if port_open(ip, 22):
+            out.append(ip)
+        else:
+            say(f"  - {ip}: a SteamOS devkit service, but SSH isn't reachable there")
+    return out
+
+
+def paired_headset(configured):
+    """(keys, last IPs) already saved for this alias's headset. The keys, [(type, fingerprint)],
+    are Frame Control's pin, else what ssh's known_hosts has for the configured address."""
+    import frame_devices
+    device = frame_devices.Registry().by_alias(FRAME_ALIAS)
+    pins = frame_devices.pinned_keys(device["id"]) if device else []
+    if pins:
+        return pins, usable_ips(a["last_ip"] for a in device.get("addresses") or [] if a.get("last_ip"))
+    if not configured:
+        return [], []
+    try:
+        host, port = split_port(configured)
+        name = host if port == 22 else f"[{host}]:{port}"
+        out = frame_host.run_ssh(["ssh-keygen", "-F", name, "-f", str(SSH_DIR / "known_hosts")], capture_output=True,
+                                 stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                                 timeout=5).stdout
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return [], []
+    fields = [line.split() for line in out.splitlines() if line and line[0] not in "#@"]
+    return [(f[1], frame_devices.fingerprint(f[2])) for f in fields if len(f) >= 3], []
+
+
+def has_key(host, keys):
+    import frame_link
+    return any(frame_link.matches_pinned_key(ip, 22, keys) for ip in resolved_ips(host)[:2])
+
+
+def find_address(configured=None):
+    """Look for the Frame without being told where it is. -> address or None. An already
+    paired headset is only accepted elsewhere if it shows the SSH key saved for it."""
+    keys, last_ips = paired_headset(configured)
+
+    def last_addresses():
+        return [ip for ip in last_ips if port_open(ip, 22)]
+
+    for look in (advertised_addresses, last_addresses, named_addresses, scanned_addresses):
+        found = look()
+        if keys:
+            for host in found:
+                if has_key(host, keys):
+                    return host
+                say(f"  - {host}: not the headset '{FRAME_ALIAS}' is paired with (a different SSH key). "
+                    "Type this address to set it up anyway")
+        elif len(found) > 1:
+            say(f"  - more than one Frame answers: {', '.join(found)}. Type the address of yours")
+            return None
+        elif found:
+            return found[0]
+    return None
 
 
 def pick_host(arg):
@@ -292,32 +489,20 @@ def pick_host(arg):
         say(f"  - {arg!r} isn't a host name or IP address")
         return None
     configured = None if arg else configured_host()
-    candidates = [arg] if arg else list(dict.fromkeys([configured, f"{FRAME_ALIAS}.local", FRAME_ALIAS]))
-    for cand in candidates:
-        if not cand:
-            continue
+    known = arg or configured
+    if known:
         try:
-            host, port = split_port(cand)
+            host, port = split_port(known)
         except ValueError as e:
-            say(f"  - {cand}: {e}")
-            continue
-        if reachable(host, port):
-            # A guessed name can land on any SSH server: a network whose DNS answers every name
-            # (a wildcard record for a reverse proxy, say) sends "frame" there. Only the address
-            # typed or set up before is taken on SSH alone; a guess must be a SteamOS devkit.
-            if cand != arg and cand != configured and not is_devkit(host):
-                say(f"  - {cand}: answers SSH, but no SteamOS devkit service there: not a Frame")
-                continue
-            return host, port
-        say(f"  - {cand}: not resolvable, or ports {port} and {DEVKIT_PORT} closed")
+            say(f"  - {known}: {e}")
+        else:
+            if reachable(host, port):
+                return host, port
+            say(f"  - {known}: not resolvable, or ports {port} and {DEVKIT_PORT} closed")
     if arg:
         return None
-    say(f"  - asking mDNS for {DEVKIT_SERVICE}")
-    for host in discover_devkit():
-        if HOST_RE.fullmatch(host) and reachable(host, 22):
-            return host, 22
-        say(f"  - {host}: advertised, but not reachable")
-    return None
+    host = find_address(configured)
+    return (host, 22) if host else None
 
 
 def make_ssh_dir():
@@ -527,12 +712,17 @@ def main(argv):
     if len(argv) >= 2 and argv[0] == "--alias":
         use_alias(argv[1])
         argv = argv[2:]
+    if argv == ["--find"]:
+        with contextlib.redirect_stdout(sys.stderr):
+            host = find_address(configured_host())
+        if host:
+            print(host)
+        return 0 if host else 1
     say("==> Looking for the Steam Frame")
     found = pick_host(argv[0] if argv else None)
     while not found:
         say("Could not reach the Frame over SSH.")
-        say("SteamOS 0.5.6 stopped publishing .local names; use the IP shown in Quick Settings.")
-        say("Check: Developer Mode on and a user password set; same network; no client isolation.")
+        say("Check: headset awake; Developer Mode on and a user password set; same network; no client isolation.")
         if frame_host.MAC:
             say("On macOS, also check System Settings > Privacy & Security > Local Network.")
         try:

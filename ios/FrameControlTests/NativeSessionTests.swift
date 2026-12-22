@@ -25,21 +25,18 @@ final class NativeSessionTests: XCTestCase {
         }
     }
 
-    func testManualTargetWinsAndSearchCallbacksExpire() {
-        XCTAssertEqual(FrameSearchState.address(manual: " 100.100.100.2:2222 ", discovered: "192.168.1.237"), "100.100.100.2:2222")
-        XCTAssertEqual(FrameSearchState.address(manual: " \n", discovered: "192.168.1.237"), "192.168.1.237")
-        XCTAssertEqual(FrameSearchState.address(manual: "", discovered: nil), "frame.local")
+    func testFoundAddressIsUsedAndSearchCallbacksExpire() {
+        // The search tries the typed address first, so a found one means it didn't answer.
+        XCTAssertEqual(FrameSearchState.address(found: "192.168.1.237", typed: " 100.100.100.2:2222 "), "192.168.1.237")
+        XCTAssertEqual(FrameSearchState.address(found: nil, typed: " 100.100.100.2:2222 "), "100.100.100.2:2222")
+        XCTAssertEqual(FrameSearchState.address(found: nil, typed: " \n"), "frame.local")
         var search = FrameSearchState()
-        let bonjour = search.start(manualAddress: nil)
-        XCTAssertTrue(search.discovers)
-        let manual = search.start(manualAddress: "100.100.100.2:2222")
-        XCTAssertFalse(search.discovers)
-        XCTAssertFalse(search.accepts(bonjour))
-        XCTAssertTrue(search.accepts(manual))
+        let first = search.start()
+        let second = search.start()
+        XCTAssertFalse(search.accepts(first))
+        XCTAssertTrue(search.accepts(second))
         search.stop()
-        XCTAssertFalse(search.accepts(manual))
-        _ = search.start(manualAddress: "")
-        XCTAssertTrue(search.discovers)
+        XCTAssertFalse(search.accepts(second))
     }
 
     func testRecoveryIsBoundedUntilAnExplicitRetry() {
@@ -102,4 +99,182 @@ final class NativeSessionTests: XCTestCase {
         XCTAssertEqual(second.read(), [:], "Only stored strings are supported")
     }
 
+}
+
+/// The rules in docs/finding-the-frame.md, with the network replaced.
+@MainActor
+final class FrameSearchTests: XCTestCase {
+    private var asked: [String] = []
+    private var scans = 0
+
+    private func search(saved: String? = nil, lastIP: String? = nil, adverts: [FrameAdvert] = [], scan: [String] = [],
+                        up: Set<String>, discovers: Bool = true, isCurrent: @escaping @MainActor () -> Bool = { true }) -> FrameSearch {
+        FrameSearch(saved: saved.flatMap { FrameSettings.parse(host: $0, user: "steamos") }, lastIP: lastIP, discovers: discovers,
+                    advertised: { adverts }, scan: { self.scans += 1; return scan },
+                    answers: { self.asked.append($0.address); return up.contains($0.address) }, isCurrent: isCurrent)
+    }
+
+    /// Hosts and the keys they present, judged as the app judges them.
+    private func holding(_ keys: [String: String], pinned: String) -> @MainActor (FrameCandidate) async throws -> FrameAttempt {
+        { candidate in
+            guard let key = keys[candidate.target.host] else { return .failed("no key") }
+            return HostKeyVerdict.of(expected: pinned, presented: key) == .accepted ? .accepted : .otherKey(key)
+        }
+    }
+
+    private let frame = FrameAdvert(name: "frame", hosts: ["192.168.1.237"])
+
+    func testSourcesAreTriedInOrderAndScanIsLast() async throws {
+        let none = try await search(saved: "gone.local", lastIP: "192.168.1.9", adverts: [frame], scan: ["192.168.1.77"], up: [])
+            .run(all: true) { _ in .accepted }
+        XCTAssertEqual(none, .init())
+        XCTAssertEqual(asked, ["gone.local", "192.168.1.237", "192.168.1.9", "frame.local", "192.168.1.77"])
+        for (up, source) in [("gone.local", FrameSource.saved), ("192.168.1.237", .advertised), ("192.168.1.9", .lastIP),
+                             ("frame.local", .localName), ("192.168.1.77", .scan)] {
+            scans = 0
+            let found = try await search(saved: "gone.local", lastIP: "192.168.1.9", adverts: [frame], scan: ["192.168.1.77"],
+                                         up: [up, "192.168.1.77"]).run(all: true) { _ in .accepted }
+            XCTAssertEqual(found.frames.map(\.source), [source])
+            XCTAssertEqual(scans, source == .scan ? 1 : 0, "The scan runs only when nothing else answers")
+        }
+    }
+
+    func testSavedAddressWinsWhenItAnswers() async throws {
+        let found = try await search(saved: "100.100.100.2:2222", adverts: [frame], up: ["100.100.100.2:2222", "192.168.1.237"])
+            .run(all: true) { _ in .accepted }
+        XCTAssertEqual(found.frames.map(\.address), ["100.100.100.2:2222"])
+        XCTAssertEqual(asked, ["100.100.100.2:2222"])
+    }
+
+    func testUnreachableAdvertisedAddressIsSkipped() async throws {
+        let advert = FrameAdvert(name: "frame", hosts: ["fe80::1%en0", "fe80::2", "fd00::5", "10.0.0.4", "192.168.1.237"])
+        let found = try await search(adverts: [advert], up: ["192.168.1.237", "[fd00::5]"]).run(all: true) { _ in .accepted }
+        XCTAssertEqual(found.frames.map(\.address), ["192.168.1.237"])
+        XCTAssertEqual(Set(asked), ["10.0.0.4", "192.168.1.237", "[fd00::5]"], "Never link-local")
+    }
+
+    func testDeadAdvertisedAddressesAreWaitedForTogether() async throws {
+        let stale = FrameAdvert(name: "stale", hosts: (1...8).map { "10.0.2.\($0)" })
+        var pass = search(adverts: [stale, frame], up: [])
+        pass.answers = { target in
+            if target.host == "192.168.1.237" { return true }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            return false
+        }
+        let began = Date()
+        let found = try await pass.run(all: true) { _ in .accepted }
+        XCTAssertEqual(found.frames.map(\.address), ["192.168.1.237"])
+        XCTAssertLessThan(Date().timeIntervalSince(began), 1.5, "One after another would take 2.4 s")
+    }
+
+    func testUnresolvableSavedNameFallsBackToTheLastIP() async throws {
+        let found = try await search(saved: "frame.local", lastIP: "192.168.1.237", up: ["192.168.1.237"])
+            .run(all: false, attempt: holding(["192.168.1.237": "ours"], pinned: "ours"))
+        XCTAssertEqual(found.frames.map(\.address), ["192.168.1.237"])
+    }
+
+    func testChangedIPWithThePinnedKeyIsAccepted() async throws {
+        // The old address now belongs to something else that also runs SSH.
+        let found = try await search(saved: "192.168.1.50", adverts: [frame], up: ["192.168.1.50", "192.168.1.237"])
+            .run(all: false, attempt: holding(["192.168.1.50": "nas", "192.168.1.237": "ours"], pinned: "ours"))
+        XCTAssertEqual(found.frames.map(\.address), ["192.168.1.237"])
+        XCTAssertEqual(found.refused.map(\.address), ["192.168.1.50"])
+    }
+
+    func testChangedIPWithAnotherKeyIsRefused() async throws {
+        let found = try await search(saved: "192.168.1.50", adverts: [frame], up: ["192.168.1.237"])
+            .run(all: false, attempt: holding(["192.168.1.237": "neighbour"], pinned: "ours"))
+        XCTAssertEqual(found.frames, [])
+        XCTAssertEqual(found.refused.map(\.address), ["192.168.1.237"])
+        XCTAssertEqual(scans, 1, "A reconnect still looks for the paired Frame")
+        let setup = try await search(saved: "192.168.1.50", adverts: [frame], up: ["192.168.1.237", "frame.local"])
+            .run(all: true, attempt: holding(["192.168.1.237": "neighbour", "frame.local": "neighbour"], pinned: "ours"))
+        XCTAssertEqual(setup.refused, found.refused)
+        XCTAssertEqual(scans, 1, "Setup offers it without waiting for a scan")
+        XCTAssertEqual(HostKeyVerdict.of(expected: "ours", presented: nil), .notShown)
+        XCTAssertEqual(HostKeyVerdict.of(expected: nil, presented: "first"), .accepted)
+    }
+
+    func testWithoutAPinOnlyTheGivenAddressIsTried() async throws {
+        let found = try await search(saved: "gone.local", lastIP: "192.168.1.9", adverts: [frame], scan: ["192.168.1.77"],
+                                     up: ["192.168.1.237", "192.168.1.9", "frame.local", "192.168.1.77"], discovers: false)
+            .run(all: false) { _ in .accepted }
+        XCTAssertEqual(found.frames, [])
+        XCTAssertEqual(asked, ["gone.local"])
+    }
+
+    func testSeveralFramesAreAllOffered() async throws {
+        let two = [frame, FrameAdvert(name: "frame #2", hosts: ["192.168.1.40"])]
+        let found = try await search(adverts: two, up: ["192.168.1.237", "192.168.1.40"]).run(all: true) { _ in .accepted }
+        XCTAssertEqual(found.frames.map(\.name), ["frame", "frame #2"])
+        // The paired one is picked out by its key.
+        let ours = try await search(adverts: two, up: ["192.168.1.237", "192.168.1.40"])
+            .run(all: true, attempt: holding(["192.168.1.237": "neighbour", "192.168.1.40": "ours"], pinned: "ours"))
+        XCTAssertEqual(ours.frames.map(\.name), ["frame #2"])
+    }
+
+    func testReplacedSearchStopsBeforeUsingItsAnswer() async {
+        var state = FrameSearchState()
+        let mine = state.start()
+        var attempts = 0
+        var stale = search(saved: "192.168.1.50", up: [], isCurrent: { state.accepts(mine) })
+        stale.answers = { _ in state.stop(); return true }  // replaced while the probe was out
+        do {
+            _ = try await stale.run(all: false) { _ in attempts += 1; return .accepted }
+            XCTFail("A stale search returned a result")
+        } catch { XCTAssertTrue(error is CancellationError) }
+        XCTAssertEqual(attempts, 0)
+    }
+
+    func testCustomPortSurvivesAnAddressChange() async throws {
+        let found = try await search(saved: "192.168.1.50:2222", adverts: [frame], up: ["192.168.1.237:2222"]).run(all: false) { _ in .accepted }
+        XCTAssertEqual(found.frames.map(\.address), ["192.168.1.237:2222"])
+    }
+
+    func testOnlyStaleLANAddressesAreReplaced() {
+        let now = FrameSettings(host: "192.168.1.237")
+        XCTAssertEqual(FrameSettings(host: "192.168.1.50").afterConnecting(to: now), now)
+        for kept in ["frame.local", "frame.tail1234.ts.net", "100.100.100.2"] {
+            XCTAssertEqual(FrameSettings(host: kept).afterConnecting(to: now).host, kept)
+        }
+    }
+
+    func testScanStaysOnThisDevicesOwnPrivateNetwork() {
+        func hosts(_ name: String, _ ip: String, _ mask: String) -> [String] {
+            FrameNetwork.scanHosts([.init(name: name, address: ip, netmask: mask)])
+        }
+        let lan = hosts("en0", "192.168.1.211", "255.255.255.0")
+        XCTAssertEqual(lan.count, 253)
+        XCTAssertEqual(lan.first, "192.168.1.1")
+        XCTAssertEqual(lan.last, "192.168.1.254")
+        XCTAssertFalse(lan.contains("192.168.1.211"))
+        XCTAssertEqual(FrameNetwork.label(lan), "192.168.1.x")
+        let wide = hosts("en0", "10.4.7.9", "255.0.0.0")
+        XCTAssertEqual(wide.count, 253)
+        XCTAssertTrue(wide.allSatisfy { $0.hasPrefix("10.4.7.") }, "A bigger network is still scanned as a /24")
+        XCTAssertEqual(hosts("bridge100", "172.20.10.1", "255.255.255.240").last, "172.20.10.14", "Personal Hotspot")
+        for (name, ip) in [("en0", "8.8.8.8"), ("en0", "100.100.1.2"), ("en0", "169.254.3.4"), ("en0", "172.32.0.1"),
+                           ("utun4", "10.0.0.2"), ("utun4", "100.100.1.2"), ("pdp_ip0", "10.9.9.9"), ("lo0", "127.0.0.1")] {
+            XCTAssertEqual(hosts(name, ip, "255.255.255.0"), [], "\(name) \(ip)")
+        }
+        XCTAssertEqual(hosts("en0", "192.168.1.2", "255.255.255.255"), [])
+        XCTAssertEqual(FrameNetwork.scanHosts([.init(name: "en2", address: "10.0.0.2", netmask: "255.255.255.0"),
+                                               .init(name: "en0", address: "192.168.1.2", netmask: "255.255.255.0")]).first, "192.168.1.1")
+    }
+
+    func testOnlyValvesPropertiesWithALoginIdentifyAFrame() {
+        func reply(_ text: String) -> Bool { FrameNetwork.isFrameProperties(Data(text.utf8)) }
+        XCTAssertTrue(reply("HTTP/1.0 200 OK\r\nContent-type: application/json\r\n\r\n{\"txtvers\": 1, \"login\": \"steamos\"}"))
+        for bad in ["", "HTTP/1.0 200 OK\r\n\r\n", "HTTP/1.0 200 OK\r\n\r\n{\"login\": \"\"}", "HTTP/1.0 200 OK\r\n\r\n{\"txtvers\": 1}",
+                    "HTTP/1.0 404 Not Found\r\n\r\n{\"login\": \"steamos\"}", "SSH-2.0-OpenSSH_9.7\r\n\r\n{\"login\": \"steamos\"}"] {
+            XCTAssertFalse(reply(bad), bad)
+        }
+    }
+
+    func testSaysWhatWasTried() {
+        XCTAssertEqual(FrameSearch.tried(saved: "gone.local", lastIP: "192.168.1.9", scanned: "192.168.1.x"),
+                       "Tried gone.local, 192.168.1.9, frame.local, Frames announcing themselves on this network and every address on 192.168.1.x.")
+        XCTAssertEqual(FrameSearch.tried(saved: "frame.local", lastIP: nil, scanned: nil),
+                       "Tried frame.local and Frames announcing themselves on this network.")
+    }
 }

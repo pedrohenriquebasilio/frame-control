@@ -234,7 +234,7 @@ struct WebShell: UIViewRepresentable {
         /// SSH, SFTP, Steam Link and remote desktop open in the apps that handle them.
         @MainActor
         private func open(_ what: String) -> (message: String?, error: String?) {
-            guard let s = model.settings else { return (nil, "Not paired with a Frame") }
+            guard let s = model.connectedTo ?? model.settings else { return (nil, "Not paired with a Frame") }
             guard let user = s.user.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) else {
                 return (nil, "Bad address")
             }

@@ -432,13 +432,15 @@
         state.candidates = Array.isArray(res.candidates) ? res.candidates : [];
         if (state.candidates.length) {
           const best = state.candidates[0];
-          if (!get('setupHost').value.trim() && (best.host || best.ip)) {
+          // With several headsets answering, which one to pair is the user's choice.
+          const several = state.candidates.filter(c => c.devkit_reachable).length > 1;
+          if (!several && !get('setupHost').value.trim() && (best.host || best.ip)) {
             get('setupHost').value = best.host || best.ip;
             get('setupPort').value = String(best.port || 22);
           }
           get('setupDiscoverMsg').textContent = state.candidates.length === 1
             ? 'Found a Steam Frame on your network. Select it below or edit the IP.'
-            : `Found ${state.candidates.length} candidates on your network.`;
+            : `Found ${state.candidates.length} candidates on your network.${several ? ' Select yours below.' : ''}`;
         } else {
           get('setupDiscoverMsg').textContent = res.hint
             || 'No headset found automatically. Enter the IP from Steam Frame Quick Settings (Settings → Internet).';
