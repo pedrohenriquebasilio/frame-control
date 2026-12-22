@@ -4,6 +4,7 @@ Run: python3 -m unittest discover -s tests -p "test_setup_wizard.py"
 """
 import sandbox  # noqa: F401  (first: keeps tests off real data and services)
 import http.client
+import itertools
 import json
 import os
 import shutil
@@ -23,6 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "ui"))
 
 import frame_connect as fc  # noqa: E402
+import frame_discovery as discovery  # noqa: E402
 import frame_devices as fd  # noqa: E402
 import frame_link
 import frame_setup as fs  # noqa: E402
@@ -312,7 +314,7 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
     def test_discover_headsets_reports_mdns_and_port_reachability(self):
         with tempfile.TemporaryDirectory() as d:
             ssh_dir = Path(d) / "ssh"
-            with mock.patch.object(fc, "discover_devkit", return_value=[{"host": None, "ips": ["127.0.0.1"]}]):
+            with mock.patch.object(discovery, "discover_devkit", return_value=[{"host": None, "ips": ["127.0.0.1"], "prefill": []}]):
                 res = fs.discover_headsets(
                     port=self.ssh_port,
                     devkit_port=self.devkit_port,
@@ -340,8 +342,8 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
             return names.get(host) if host[0].isalpha() else host
         self.scan = mock.Mock(return_value=list(scan))
         with tempfile.TemporaryDirectory() as d, \
-                mock.patch.object(fc, "discover_devkit", return_value=list(services)), \
-                mock.patch.object(fc, "scan_devkits", self.scan), \
+                mock.patch.object(discovery, "discover_devkit", return_value=list(services)), \
+                mock.patch.object(discovery, "scan_devkits", self.scan), \
                 mock.patch.object(fs, "_resolve_ip", side_effect=resolve), \
                 mock.patch.object(fs, "_tcp_probe", side_effect=probe), \
                 mock.patch.object(fc, "fetch_login", return_value="steamos"):
@@ -349,7 +351,7 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
                                         link=link)["candidates"]
 
     def test_every_address_is_a_candidate_of_its_own(self):
-        frame = {"host": "frame.local", "ips": ["192.168.1.50"]}
+        frame = {"host": "frame.local", "ips": ["192.168.1.50"], "prefill": []}
         found = self.discover([frame], up=["192.168.1.50"], names={"frame.local": "192.168.1.50"})
         self.assertEqual({(c["host"], c["ip"], c["advertised"]) for c in found},
                          {("frame.local", "192.168.1.50", True), ("192.168.1.50", "192.168.1.50", True)})
@@ -370,7 +372,7 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
         def probe(ip, port, timeout):
             return (ip, port) in {("192.168.1.50", 22), ("192.168.1.60", fs.DEVKIT_PORT)}, 1
         with tempfile.TemporaryDirectory() as d, \
-                mock.patch.object(fc, "discover_devkit", return_value=[{"host": None, "ips": ["192.168.1.60"]}]), \
+                mock.patch.object(discovery, "discover_devkit", return_value=[{"host": None, "ips": ["192.168.1.60"], "prefill": []}]), \
                 mock.patch.object(fs, "_resolve_ip", side_effect=lambda host, port: None if host[0].isalpha() else host), \
                 mock.patch.object(fs, "_tcp_probe", side_effect=probe), \
                 mock.patch.object(fc, "fetch_login", return_value="steamos"):
@@ -384,8 +386,8 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
             up.add("192.168.1.50")
             return ["192.168.1.50"]
         with tempfile.TemporaryDirectory() as d, \
-                mock.patch.object(fc, "discover_devkit", return_value=[]), \
-                mock.patch.object(fc, "scan_devkits", side_effect=scan), \
+                mock.patch.object(discovery, "discover_devkit", return_value=[]), \
+                mock.patch.object(discovery, "scan_devkits", side_effect=scan), \
                 mock.patch.object(fs, "_resolve_ip", side_effect=lambda host, port: None if host[0].isalpha() else host), \
                 mock.patch.object(fs, "_tcp_probe", side_effect=lambda ip, port, timeout: (ip in up, 1)), \
                 mock.patch.object(fc, "fetch_login", return_value="steamos"):
@@ -405,7 +407,7 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
         old, new, devkit = "192.168.1.50", "192.168.1.60", fs.DEVKIT_PORT
         link = mock.Mock(state={"network": {"id": "n-home"}})
         link.reg.devices.return_value = [{"alias": "frame", "port": 2222, "addresses": [{"host": old}]}]
-        frame = {"host": "frame.local", "ips": [new]}
+        frame = {"host": "frame.local", "ips": [new], "prefill": []}
 
         def found(**kw):
             return [(c["host"], c["port"], c["ssh_reachable"], c["advertised"]) for c in self.discover(link=link, **kw)]
@@ -422,8 +424,8 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
             up.update(custom)
             return [new]
         with mock.patch.object(fs, "_tcp_probe", side_effect=lambda ip, port, timeout: ((ip, port) in up, None)), \
-                mock.patch.object(fc, "discover_devkit", return_value=[frame]), \
-                mock.patch.object(fc, "scan_devkits", side_effect=wake), \
+                mock.patch.object(discovery, "discover_devkit", return_value=[frame]), \
+                mock.patch.object(discovery, "scan_devkits", side_effect=wake), \
                 mock.patch.object(fc, "fetch_login", return_value="steamos"), \
                 mock.patch.object(fs, "_resolve_ip", side_effect=lambda h, p: None if h[0].isalpha() else h), \
                 tempfile.TemporaryDirectory() as d:
@@ -449,7 +451,7 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d:
                 ssh_dir = Path(d) / "ssh"
                 started = time.monotonic()
-                with mock.patch.object(fc, "discover_devkit", return_value=[]), \
+                with mock.patch.object(discovery, "discover_devkit", return_value=[]), \
                      mock.patch.object(fs.socket, "getaddrinfo", side_effect=stalling_getaddrinfo):
                     res = fs.discover_headsets(
                         extra_hosts=["127.0.0.1"],
@@ -475,8 +477,8 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             ssh_dir = Path(d) / "ssh"
             started = time.monotonic()
-            with mock.patch.object(fc, "discover_devkit", return_value=[]), \
-                 mock.patch.object(fc, "scan_devkits", return_value=[]), \
+            with mock.patch.object(discovery, "discover_devkit", return_value=[]), \
+                 mock.patch.object(discovery, "scan_devkits", return_value=[]), \
                  mock.patch.object(fs, "_resolve_ip", side_effect=lambda host, port: host if host == "192.0.2.55" else None), \
                  mock.patch.object(fs, "_tcp_probe", side_effect=dropping_tcp_probe):
                 res = fs.discover_headsets(
@@ -1047,8 +1049,8 @@ class SetupServerEndpointsTests(unittest.TestCase):
             mock.patch.object(self.srv, "FRAME", "frame"),
             mock.patch.object(fs, "DEVKIT_PORT", self.devkit_port),
             mock.patch.object(fs, "verify_key_login", return_value=True),
-            mock.patch.object(fc, "discover_devkit", return_value=[]),
-            mock.patch.object(fc, "scan_devkits", return_value=[]),
+            mock.patch.object(discovery, "discover_devkit", return_value=[]),
+            mock.patch.object(discovery, "scan_devkits", return_value=[]),
         ]
         for p in self.patches:
             p.start()
@@ -1201,6 +1203,40 @@ class SetupServerEndpointsTests(unittest.TestCase):
             self.assertEqual(res["status"], "unreachable")
             self.assertEqual(res["devkit_port"], closed_port)
 
+    def test_the_terminal_question_names_what_the_terminal_uses(self):
+        """The user, address and port shown before the terminal opens are the ones its setup then logs in with."""
+        hdrs = {"X-Frame-UI": "1", "Content-Type": "application/json"}
+
+        def block(alias, user):
+            return f"# >>> steam-frame ({alias}) >>>\nHost {alias}\n  HostName 10.0.0.1\n  User {user}\n# <<< steam-frame ({alias}) <<<\n"
+        configs = {"none": "", "this alias": block("frame-7", "deck"), "another alias": block("frame-8", "deck"), "an odd name": block("frame-7", "-x"),
+                   "both": block("frame-8", "other") + block("frame-7", "deck")}
+        hosts = {"192.168.1.60": 22, "192.168.1.60:2222": 2222, "frame.local": 22, "fd00::60": 22, "fe80::1%en0": 22}
+        for (what, config), (host, port), login, env in itertools.product(configs.items(), hosts.items(), (None, "steamos", "gamer"), (False, True)):
+            answer = {"return_value": login} if login else {"side_effect": OSError("off")}
+            with self.subTest(config=what, host=host, login=login, env=env), tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(fc, "fetch_login", **answer), mock.patch.object(fc, "USER_FROM_ENV", env), \
+                    mock.patch.object(fc, "FRAME_USER", "me" if env else "steamos"), mock.patch.object(fc, "register", return_value=(False, "denied")), \
+                    mock.patch.multiple(fc, FRAME_ALIAS=fc.FRAME_ALIAS, BEGIN=fc.BEGIN, END=fc.END, SSH_DIR=Path(d), CONFIG=Path(d) / "config",
+                                        KEY=Path(d) / "key", DEVKIT_KEY=Path(d) / "rsa"), \
+                    mock.patch.object(fc, "reachable", return_value=True), mock.patch.object(fc, "make_key"), mock.patch.object(fc, "say"), \
+                    mock.patch.object(fc, "key_login_works", return_value=False), mock.patch.object(fc.frame_host, "make_private", return_value=True):
+                (Path(d) / "config").write_text(config, encoding="utf-8")
+                for key in ("key.pub", "rsa.pub"):
+                    (Path(d) / key).write_text("ssh-rsa AAAA me", encoding="utf-8")
+                shown = fs.terminal_target(host, "frame-7", ssh_dir=d)
+                with mock.patch.object(fc.subprocess, "run") as run:
+                    run.return_value.returncode = 255
+                    self.assertEqual(fc.main(["--alias", "frame-7", host]), 1)
+                args = run.call_args.args[0]
+                self.assertEqual((f"{shown['user']}@{shown['host']}", str(shown["port"])), (args[args.index("-p") + 2], args[args.index("-p") + 1]))
+                self.assertEqual(shown["port"], port)
+        with mock.patch.object(fc, "fetch_login", side_effect=OSError("off")):
+            code, _, raw = self.request("POST", "/api/setup/terminal-target", {"alias": "frame-7", "host": "192.168.1.60:2222"}, headers=hdrs)
+            self.assertEqual((code, json.loads(raw)), (200, {"user": "steamos", "host": "192.168.1.60", "port": 2222}))
+            for bad in ({"host": "-oProxyCommand=x"}, {"host": "192.168.1.60:0"}, {}, {"host": "192.168.1.60", "alias": "bad alias"}):
+                self.assertEqual(self.request("POST", "/api/setup/terminal-target", bad, headers=hdrs)[0], 400, bad)
+
     def test_a_scanned_device_is_marked_whatever_is_set_up(self):
         """The page never fills in a device marked "scan", so nothing here has to work out whether
         a headset is already set up. Hand-written SSH entries included, with and without HostName."""
@@ -1208,8 +1244,8 @@ class SetupServerEndpointsTests(unittest.TestCase):
         for entry in ("", "Host frame\n  User steamos\n  Port 2222\n", "Host frame\n  HostName frame.lan\n",
                       "Host frame\n  HostName 192.168.1.51\n", "Host *\n  User me\n", managed, managed.rsplit("# <<<", 1)[0]):
             with self.subTest(entry=entry), \
-                    mock.patch.object(fc, "discover_devkit", return_value=[]), \
-                    mock.patch.object(fc, "scan_devkits", return_value=["192.168.1.60"]), \
+                    mock.patch.object(discovery, "discover_devkit", return_value=[]), \
+                    mock.patch.object(discovery, "scan_devkits", return_value=["192.168.1.60"]), \
                     mock.patch.object(fs, "_resolve_ip", side_effect=lambda host, port: None if host[0].isalpha() else host), \
                     mock.patch.object(fs, "_tcp_probe", side_effect=lambda ip, port, timeout: (ip == "192.168.1.60", 1)), \
                     mock.patch.object(fc, "fetch_login", return_value="steamos"):

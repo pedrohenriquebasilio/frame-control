@@ -1,7 +1,8 @@
 # How the apps find the Frame
 
 The desktop, iPhone and Android apps follow the same rules. Change this page and
-all three together.
+all three together. On the desktop, they cover **Set Up Connection** and **Find on this
+network**. For setup in a terminal, see [ssh.md](ssh.md).
 
 ## Where addresses come from
 
@@ -17,7 +18,8 @@ Service discovery matters because many Android phones and some computers can't
 look up `frame.local` even when the Frame is on the same Wi-Fi. The
 advertisement carries the IP, so the name isn't needed.
 
-The scan runs only when nothing else has answered. It covers at most the 254
+The scan runs only when nothing else has answered, with one exception: see **Find on this
+network** [below](#where-the-desktop-differs). It covers at most the 254
 addresses of the local /24, never a public or Tailscale range. A VPN or Tailscale
 exit node that owns the default route doesn't stop it: the address of a real network
 card is used first. The desktop tells cards from tunnels by interface name on macOS
@@ -30,7 +32,8 @@ and Linux, and with `Get-NetAdapter -Physical` on Windows.
    Addresses from one source are checked together, so a stale advertisement
    doesn't hold up a Frame that answers.
 2. A scan result must also return Valve's `http://IP:32000/properties.json` with
-   a `login`. An open port alone doesn't identify a Frame.
+   a `login`. An open port alone doesn't identify a Frame. **Find on this network** checks
+   the saved SSH key instead.
 3. The typed or saved address wins if it answers. Otherwise the first address in
    the table's order that answers is used. IPv4 is tried before IPv6, and
    link-local IPv6 is skipped.
@@ -40,9 +43,9 @@ and Linux, and with `Get-NetAdapter -Physical` on Windows.
 
 Discovery only suggests an address. It never proves which headset is there.
 
-- With a paired Frame, a different address is accepted only if it presents the
-  SSH host key already pinned for that Frame. No new approval is asked for, and
-  a different key is refused. A key scan is only a hint, because anyone can repeat
+- When an app finds a paired Frame at a different address by itself, it accepts it only
+  if it presents the SSH host key already pinned for that Frame. No new approval is asked
+  for, and a different key is refused. A key scan is only a hint, because anyone can repeat
   a public key: the login itself must be held to the pinned key, so the host has to
   prove it before a password or command is sent.
 - With no pinned key, the app's normal first-connection check applies, against
@@ -52,32 +55,27 @@ Discovery only suggests an address. It never proves which headset is there.
     key" asks the same way.
   - The Android app can know several Frames. If the address you typed is new and doesn't
     answer, and it finds a Frame it already knows somewhere else, it asks before using it.
-  - The desktop app and `scripts/connect.sh` save the first key they see without
-    asking (`StrictHostKeyChecking=accept-new`), and refuse a different one later.
+  - The desktop app saves the first key it sees without
+    asking (`StrictHostKeyChecking=accept-new`), and refuses a different one later.
 
 ## Where the desktop differs
 
-- A typed or saved address, a headset listed in the setup wizard, and a headset
-  found by a first setup in a terminal also count when only port 32000 answers,
-  because approving a pairing there turns SSH on.
+- A typed or saved address and a headset listed in the setup wizard also count when only
+  port 32000 answers, because approving a pairing there turns SSH on.
 - The setup wizard and **Find on this network** list every address they find, so one
-  Frame can appear more than once. The wizard selects the first announced or saved
-  device for you, and you can pick another. It never selects a device that only the
-  scan found.
-- A first setup in a terminal starts at an address where port 32000 answers, if there is
-  one, and tries `frame.local` before the announced addresses. If more than one Frame may
-  be answering, it lists them and asks for the address. Before the Developer Mode password
-  is used, it shows the address and asks; the default is no. After a no, the SSH alias is
-  put back as it was.
-- An address chosen in the setup wizard counts as typed. Setup in a terminal applies the
-  first-connection check to it, even when the alias is already paired, unless it's the
-  address already set up. That one is checked against the paired Frame's saved key.
-- When a paired headset is found at a new address, its saved keys are added to
-  `~/.ssh/known_hosts` for that address before the login, which then runs with
-  `StrictHostKeyChecking=yes`.
-- If the advertised `.local` name resolves to an advertised IP, the name is used,
-  since it survives a new DHCP lease. A first setup in a terminal tries the name anyway.
-- `scripts/connect.sh` without Python 3.9 has no scan and no last-IP step.
+  Frame can appear more than once.
+- The wizard fills in one address by itself: the best of the ones you typed or set up
+  before, `frame.local`, and the names and IPv4 addresses that the system's mDNS tool
+  reports (only the names with `dns-sd`). It lists everything else for you to pick: a
+  Frame's last IP, an IPv6 address, and whatever only the built-in query or the scan found.
+- **Find on this network** scans if the headset's SSH key is saved, unless an IPv4 address
+  has already shown that key. So it can scan even though the saved name answered over
+  IPv6. It tries the headset's SSH port at each address and lists the ones that show
+  the saved key. They don't need to answer on port 32000.
+- If you choose **Pair with SSH password in Terminal instead** with an address in the field,
+  the wizard first shows the user, address and port the terminal will use, and asks. The
+  default is Cancel, which opens nothing. Without an address, the terminal looks for the
+  Frame itself.
 
 ## Evidence
 
@@ -102,7 +100,3 @@ yet checked on Windows.
 Verified 2026-12-22 in the iOS Simulator: a first pairing with a test Frame asked
 about its SSH key, then took the password and opened the app. "Connect with the
 key" also asked about a real Frame's key first. Not yet checked on a physical iPhone.
-
-Verified 2026-12-22 on Linux with a fake server that showed a Frame's public key but
-didn't hold the private one: it passed the key scan, and the login then refused it
-before sending the password.

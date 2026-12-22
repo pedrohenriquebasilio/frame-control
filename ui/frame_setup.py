@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 
 import frame_connect
+import frame_discovery
 import frame_devices
 import frame_host
 
@@ -361,10 +362,12 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
     if len(extra_hosts) > MAX_EXTRA_HOSTS:
         raise SetupError(f"At most {MAX_EXTRA_HOSTS} addresses can be probed at once")
 
-    # Map (host, port) -> {"source": ..., "advertised": ..., "guess": ...}
+    # Map (host, port) -> {"source": ..., "advertised": ..., "guess": ..., "prefill": ...}.
+    # prefill: whether the wizard may fill the address in, and if so, whether it's an announced one:
+    # None, "known" or "announced".
     targets = {}
 
-    def add_target(host_val, port_val, source, advertised=False, guess=False):
+    def add_target(host_val, port_val, source, advertised=False, guess=False, prefill=None):
         norm = host_val.rstrip(".")
         if not norm:
             return
@@ -375,9 +378,10 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
         key = (norm, port_val)
         prev = targets.get(key)
         if prev is None:
-            targets[key] = {"source": source, "advertised": bool(advertised), "guess": guess}
+            targets[key] = {"source": source, "advertised": bool(advertised), "guess": guess, "prefill": prefill}
         else:
             prev["guess"] = prev["guess"] and guess
+            prev["prefill"] = "announced" if "announced" in (prefill, prev["prefill"]) else prev["prefill"] or prefill
             prev["advertised"] = prev["advertised"] or bool(advertised)
             if source == "manual":
                 prev["source"] = "manual"
@@ -386,38 +390,38 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
         if raw is None or (isinstance(raw, str) and not raw.strip()):
             continue
         h, p = validate_host_port(raw, port=None, default_port=default_port)
-        add_target(h, p, source="manual", advertised=False)
+        add_target(h, p, source="manual", advertised=False, prefill="known")
 
     config_path = _ssh_dir(ssh_dir) / "config"
     for block in frame_devices.parse_blocks(frame_devices.read_config(config_path)):
         if block.get("hostname"):
-            add_target(block["hostname"], block.get("port") or default_port, source="config", advertised=False)
+            add_target(block["hostname"], block.get("port") or default_port, source="config", advertised=False, prefill="known")
 
     if link is not None:
         for dev in link.reg.devices():
             dev_port = dev.get("port") or default_port
             for addr in dev.get("addresses") or ():
                 if addr.get("host"):
-                    add_target(addr["host"], dev_port, source="saved", advertised=False)
+                    add_target(addr["host"], dev_port, source="saved", advertised=False, prefill="known")
 
     # A headset set up on another SSH port keeps it when its address changes, so whatever is
     # found is tried there too, and on the usual port.
     saved = [dev.get("port") for dev in (link.reg.devices() if link is not None else ())]
     other_ports = [p for p in dict.fromkeys([*saved, 22]) if p and p != default_port]
 
-    def add_found(host_val, source, advertised=False):
-        add_target(host_val, default_port, source, advertised)
+    def add_found(host_val, source, advertised=False, prefill=None):
+        add_target(host_val, default_port, source, advertised, prefill=prefill)
         for p in other_ports:
             add_target(host_val, p, source, advertised, guess=True)
 
     try:
-        services = frame_connect.discover_devkit()
+        services = frame_discovery.discover_devkit()
     except (OSError, SystemExit):
         services = []
     for service in services:
         for h in [service["host"], *service["ips"]]:
             if h:
-                add_found(h, source="mdns", advertised=True)
+                add_found(h, source="mdns", advertised=True, prefill="announced" if h in service["prefill"] else None)
 
     if link is not None and getattr(link, "reg", None):
         network = ((getattr(link, "state", None) or {}).get("network") or {}).get("id")
@@ -427,7 +431,7 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
                 if addr.get("last_ip") and network and addr.get("last_ip_network") == network:
                     add_target(addr["last_ip"], dev.get("port") or default_port, source="saved", advertised=False)
 
-    add_found("frame.local", source="mdns")
+    add_found("frame.local", source="mdns", prefill="known")
 
     def probe_all(items):
         rows = [None] * len(items)
@@ -469,12 +473,26 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
     def answers(row):
         return row["ssh_reachable"] or row["devkit_reachable"]
 
+    def rank(row):
+        return (
+            not row["devkit_reachable"],  # anything can have SSH open
+            not row["ssh_reachable"],
+            not row["advertised"],
+            row["source"] != "manual",
+            row["rtt_ms"] if row["rtt_ms"] is not None else 999999,
+            row["host"],
+        )
+
     rows = probe_all(list(targets.items()))
+    # The one address the wizard fills in by itself: a saved, configured or announced one, or
+    # frame.local. Any other is only listed: a last IP or a scanned one may be another computer by now.
+    known = [{**row, "advertised": how == "announced"} for row in rows if (how := targets[row["host"], row["port"]]["prefill"])]
+    fill = min((row for row in known if row["advertised"] or row["source"] == "manual" or answers(row)), key=rank, default=None)
     if not any(map(answers, rows)):
         # Probed again even if tried before (it may have only just woken), as what it was then.
-        hits = [(ip, p) for ip in frame_connect.scan_devkits(devkit_port) for p in (default_port, *other_ports)]
+        hits = [(ip, p) for ip in frame_discovery.scan_devkits(devkit_port) for p in (default_port, *other_ports)]
         for ip, p in hits:
-            targets.setdefault((ip, p), {"source": "scan", "advertised": False, "guess": p != default_port})
+            targets.setdefault((ip, p), {"source": "scan", "advertised": False, "guess": p != default_port, "prefill": None})
         rows += probe_all([(at, targets[at]) for at in hits])
 
     # The scan can repeat an address: its last answer counts. A guessed port is only listed if SSH
@@ -482,15 +500,9 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
     latest = {(row["host"], row["port"]): row for row in rows}
     results = [row for at, row in latest.items() if row["ssh_reachable"] or not targets[at]["guess"] and
                (row["advertised"] or row["source"] == "manual" or row["devkit_reachable"])]
-
-    results.sort(key=lambda r: (
-        not r["devkit_reachable"],  # anything can have SSH open
-        not r["ssh_reachable"],
-        not r["advertised"],
-        r["source"] != "manual",
-        r["rtt_ms"] if r["rtt_ms"] is not None else 999999,
-        r["host"],
-    ))
+    results.sort(key=rank)
+    for row in results:
+        row["prefill"] = fill is not None and (row["host"], row["port"]) == (fill["host"], fill["port"])
 
     return {
         "candidates": results,
@@ -498,6 +510,26 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
         "hint": ("No headset answered. Wake it and check that it's on the same network, then rescan, or "
                  "enter its IP address from Steam Frame Quick Settings (Settings -> Internet)."),
     }
+
+
+def terminal_target(host, alias=DEFAULT_ALIAS, ssh_dir=None):
+    """Where setup in a terminal will log in when it's opened for this address, so that the wizard can
+    show it first: {"user", "host", "port"}, by frame_connect's own rules."""
+    alias = validate_alias(alias)
+    try:
+        host, port = frame_connect.split_port(frame_devices.check_host(host))
+    except (frame_devices.DeviceError, ValueError) as e:
+        raise SetupError(str(e)) from None
+    if frame_connect.USER_FROM_ENV:
+        return {"user": frame_connect.FRAME_USER, "host": host, "port": port}
+    blocks = frame_devices.parse_blocks(frame_devices.read_config(_ssh_dir(ssh_dir) / "config"))
+    user = next((b["user"] for b in blocks if b["alias"] == alias), None)
+    try:  # the headset's own answer wins there too
+        login = frame_connect.fetch_login(host, timeout=3)
+    except (OSError, http.client.HTTPException, ValueError):
+        login = None
+    known = user if user and frame_connect.NAME_RE.fullmatch(user) else frame_connect.FRAME_USER
+    return {"user": login or known, "host": host, "port": port}
 
 
 def _ensure_one_key(path, kind, comment):

@@ -4,7 +4,6 @@ saved and read back. docs/finding-the-frame.md has the rules.
 Run: python3 -m unittest discover -s tests -p "test_addresses.py"
 """
 import sandbox  # noqa: F401  (first: keeps tests off real data and services)
-import contextlib
 import itertools
 import sys
 import tempfile
@@ -17,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "ui"))
 
 import frame_connect as fc  # noqa: E402
-import frame_devices as fd  # noqa: E402
+import frame_discovery as discovery  # noqa: E402
 import frame_link as fl  # noqa: E402
 import frame_setup as fs  # noqa: E402
 
@@ -53,7 +52,7 @@ class Frame:
 
     @property
     def service(self):
-        return {"host": "frame.local", "ips": list(self.at)}
+        return {"host": "frame.local", "ips": list(self.at), "prefill": []}
 
 
 class NoThread:
@@ -85,29 +84,13 @@ class EveryAddress(unittest.TestCase):
                 check(frame)
         self.assertEqual(count, 448 if keys else 128)
 
-    @contextlib.contextmanager
-    def terminal(self, frame, found_by="announcement", keys=("pin",), services=None):
-        """Terminal setup's view of the network."""
-        ips = list(frame.at)
-        with mock.patch.object(fc, "discover_devkit", return_value=services or ([frame.service] if found_by == "announcement" else [])), \
-                mock.patch.object(fc, "scan_devkits", return_value=[ip for ip in frame.with_("devkit") if ip == V4]
-                                  if found_by == "scan" else []), \
-                mock.patch.object(fc, "paired_headset", return_value=(list(keys), ips if found_by == "last IP" else [])), \
-                mock.patch.object(fc, "port_open", side_effect=frame.answers), \
-                mock.patch.object(fc, "is_devkit", side_effect=lambda h, *a, **k: frame.answers(h, DEVKIT)), \
-                mock.patch.object(fc, "resolved_ips", side_effect=lambda h: [ip for ip in [frame.ip(h)] if ip]), \
-                mock.patch.object(fc, "has_key", side_effect=lambda h, k, p=22: frame.matches(h, p)), \
-                mock.patch.object(fc, "together", side_effect=lambda check, items: [check(item) for item in items]), \
-                mock.patch("builtins.input", side_effect=EOFError), mock.patch.object(fc, "say"):
-            yield
-
     def test_the_setup_wizard_lists_every_address(self):
         def check(frame):
             link = mock.Mock(state={"network": {"id": "n"}})
             link.reg.devices.return_value = [] if frame.port == 22 else [
                 {"alias": "frame", "port": frame.port, "addresses": [{"host": "192.168.1.50"}]}]
-            with mock.patch.object(fc, "discover_devkit", return_value=[frame.service]), \
-                    mock.patch.object(fc, "scan_devkits", return_value=[]), \
+            with mock.patch.object(discovery, "discover_devkit", return_value=[frame.service]), \
+                    mock.patch.object(discovery, "scan_devkits", return_value=[]), \
                     mock.patch.object(fs, "_resolve_ip", side_effect=lambda h, p: frame.ip(h)), \
                     mock.patch.object(fs, "_tcp_probe", side_effect=lambda ip, p, t: (bool(frame.open(ip, p)), 1)), \
                     mock.patch.object(fc, "fetch_login", return_value="steamos"), \
@@ -144,7 +127,7 @@ class EveryAddress(unittest.TestCase):
                         mock.patch.object(fl.frame_network, "local_scan_candidates", return_value=[V4]), \
                         mock.patch.object(fl.frame_devices, "pinned_keys", return_value=[("ssh-ed25519", "SHA256:x")]), \
                         mock.patch.object(fl, "matches_pinned_key", side_effect=lambda ip, port, keys: frame.matches(ip, port)), \
-                        mock.patch.object(fc, "discover_devkit", return_value=[frame.service]):
+                        mock.patch.object(discovery, "discover_devkit", return_value=[frame.service]):
                     found = fl.mdns_find(link)
                 rows = {r["host"]: r for r in found["hosts"]}
                 self.assertEqual(len(rows), len(found["hosts"]), found)
@@ -168,7 +151,7 @@ class EveryAddress(unittest.TestCase):
                 mock.patch.object(fl.frame_network, "local_scan_candidates", return_value=[V4]), \
                 mock.patch.object(fl.frame_devices, "pinned_keys", return_value=[("ssh-ed25519", "SHA256:x")]), \
                 mock.patch.object(fl, "matches_pinned_key", return_value=True), \
-                mock.patch.object(fc, "discover_devkit", return_value=[]):
+                mock.patch.object(discovery, "discover_devkit", return_value=[]):
             found = fl.mdns_find(link)
         self.assertEqual([(r["host"], r["ip"], r["state"], r["added"]) for r in found["hosts"]],
                          [("frame.local", V4, "answered", True), (V4, V4, "answered", False)])
@@ -187,7 +170,7 @@ class EveryAddress(unittest.TestCase):
                     mock.patch.object(fl.frame_network, "local_scan_candidates", return_value=[V4]), \
                     mock.patch.object(fl.frame_devices, "pinned_keys", return_value=[("ssh-ed25519", "SHA256:x")]), \
                     mock.patch.object(fl, "matches_pinned_key", return_value=True), \
-                    mock.patch.object(fc, "discover_devkit", return_value=[]):
+                    mock.patch.object(discovery, "discover_devkit", return_value=[]):
                 found = fl.mdns_find(link)
             self.assertEqual([r["host"] for r in found["hosts"]], ["frame.local", V4])
 
@@ -199,8 +182,8 @@ class EveryAddress(unittest.TestCase):
         for scanned in (False, True):
             ips = [V4, "192.168.1.70"]
             with self.subTest(scanned=scanned), \
-                    mock.patch.object(fc, "discover_devkit", return_value=[] if scanned else [{"host": None, "ips": [ip]} for ip in ips]), \
-                    mock.patch.object(fc, "scan_devkits", return_value=ips), \
+                    mock.patch.object(discovery, "discover_devkit", return_value=[] if scanned else [{"host": None, "ips": [ip], "prefill": []} for ip in ips]), \
+                    mock.patch.object(discovery, "scan_devkits", return_value=ips), \
                     mock.patch.object(fs, "_resolve_ip", side_effect=lambda h, p: None if h == "frame.local" else h), \
                     mock.patch.object(fs, "_tcp_probe", side_effect=lambda ip, p, t: ((ip, p) in up, 1)), \
                     mock.patch.object(fc, "fetch_login", return_value="steamos"), \
@@ -209,97 +192,97 @@ class EveryAddress(unittest.TestCase):
                 rows = fs.discover_headsets(port=2222, timeout=30, ssh_dir=Path(d) / "ssh", link=link)["candidates"]
             self.assertEqual({(r["host"], r["port"]) for r in rows if r["ssh_reachable"]}, {(V4, 2222), ("192.168.1.70", 22)})
 
-    def test_terminal_setup_asks_every_address_for_the_key(self):
-        def check(frame):
-            old = fc.join_port("192.168.1.50", frame.port)
-            for found_by in ("announcement", "last IP", "scan"):
-                right = [ip for ip in frame.at if frame.matches(ip, frame.port)]
-                if found_by == "scan":
-                    right = [ip for ip in right if ip == V4 and ip in frame.with_("devkit")]
-                if frame.name and frame.matches("frame.local", frame.port) and frame.name in frame.with_("devkit"):
-                    right.append(frame.name)  # frame.local is tried in every case
-                with self.terminal(frame, found_by), mock.patch.object(fc, "configured_host", return_value=old):
-                    found = fc.pick_host(None)
-                self.assertEqual(bool(found), bool(right), (found_by, found))
-                if found:
-                    self.assertTrue(frame.matches(*found), (found_by, found))
-        self.for_every_frame(check)
 
-    def test_a_first_terminal_setup_never_picks_between_headsets(self):
-        other = "192.168.1.70"
-        a, b = {"host": "frame.local", "ips": [V4, V6]}, {"host": "frame-2.local", "ips": [other]}
-        cases = {
-            "one": ([a], {V4: "both", V6: "both"}, V4),
-            "one, on two network cards": ([a, {**a, "ips": [V4]}], {V4: "both", V6: "both"}, V4),
-            "one, pairing only over IPv6": ([a], {V6: "devkit"}, V6),
-            "one, heard on a second card without an address": ([a, {**a, "ips": []}], {V4: "both"}, "frame.local"),
-            "one, announced under an old and a new name": ([{**a, "ips": [V4]}, {**b, "ips": [V4]}], {V4: "both"}, "frame.local"),
-            "two": ([a, b], {V4: "both", other: "both"}, None),
-            "two, one asleep": ([a, b], {other: "both"}, other),
-            "two with one name on two networks": ([a, {"host": "frame.local", "ips": [other]}], {V4: "both", other: "both"}, None),
-            "two without names": ([{"host": None, "ips": [V4]}, {"host": None, "ips": [other]}], {V4: "both", other: "devkit"}, None),
-            "two, pairing answers at one": ([a, b], {V4: "ssh", other: "devkit"}, other),
-            "two, pairing answers at neither": ([a, b], {V4: "ssh", other: "ssh"}, None),
-            "an old address of the other's": ([{**a, "ips": [V4]}, {**b, "ips": [V4, other]}], {V4: "both", other: "both"}, None),
-            "the same, the other way round": ([{**b, "ips": [V4, other]}, {**a, "ips": [V4]}], {V4: "both", other: "both"}, None),
-            "an old address, with only one address answering": ([{**a, "ips": [V4]}, {**b, "ips": [V4, other]}], {V4: "both"}, V4),
-        }
-        for name, (services, at, expected) in cases.items():
-            with self.subTest(name):
-                # The name can only be looked up where that's what is being tried.
-                frame = Frame(None, None, 22, name=V4 if expected == "frame.local" else None)
-                frame.at = at
-                if "a new name" in name:  # both can be looked up
-                    frame.ip = lambda h: V4 if h.endswith(".local") else h
-                with self.terminal(frame, keys=(), services=services), \
-                        mock.patch.object(fc, "configured_host", return_value=None):
-                    said = []
-                    with mock.patch.object(fc, "say", side_effect=said.append):
-                        self.assertEqual(fc.pick_host(None), expected and (expected, 22))
-                        if expected is None:  # it lists them all, and without anyone to ask, it stops
-                            line, = [text for text in said if "more than one Frame" in text]
-                            self.assertTrue(all(ip in line for ip in at), line)
-                            self.assertEqual(fc.main([]), 1)
+# What a network tool prints for one headset: its name, IPv4 addresses and IPv6 addresses.
+def avahi(name, v4, v6=()):
+    rows = [("IPv4", ip) for ip in v4] + [("IPv6", ip) for ip in v6]
+    return "".join(f"=;wlan0;{kind};{name};_steamos-devkit._tcp;local;{name}.local;{ip};32000;\n" for kind, ip in rows)
 
-    @contextlib.contextmanager
-    def ssh_folder(self):
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(fc, "SSH_DIR", Path(d)), \
-                mock.patch.object(fc, "CONFIG", Path(d) / "config"):
-            yield Path(d)
 
-    def test_saved_and_read_back(self):
-        for host, port in itertools.product((V4, V6, "fe80::1%en0", "frame.local"), (22, 2222, 65535)):
-            with self.subTest(host=host, port=port), self.ssh_folder() as d:
-                text = fc.join_port(host, port)
-                self.assertEqual(fc.split_port(text), (host, port))
-                fc.write_config(host, port)
-                self.assertEqual(fc.configured_host(), text)
-                self.assertEqual(fc.ssh_ports(text), (22,) if port == 22 else (port, 22))
-                self.assertTrue(fc.is_configured(host, port, text))
-                self.assertFalse(fc.is_configured(host, 2200, text))
-                # The app reads the same file.
-                block, = fd.parse_blocks(fd.read_config(d / "config"))
-                self.assertEqual((block["hostname"], block["port"]), (host, port))
-                # Typed in a terminal, or handed over by the wizard.
-                with mock.patch.object(fc, "reachable", side_effect=lambda h, p: (h, p) == (host, port)), \
-                        mock.patch.object(fc, "say"):
-                    self.assertEqual(fc.pick_host(text), (host, port))
-                    self.assertEqual(fc.pick_host(None), (host, port))
-                self.assertEqual(fs.validate_host_port(text), (host, port))
-        for bad in ("[fd00::60", "fd00::60]:22", "[]:22", "[fd00::60]:0", "[fd00::60]:x", "[-oProxyCommand=x]:22", "[a b]:22"):
-            with self.subTest(bad), mock.patch.object(fc, "say"), mock.patch.object(fc, "reachable", return_value=True):
-                self.assertIsNone(fc.pick_host(bad))
+def dns_sd(args, headsets):
+    name = next((n for n in headsets if args[2].split(".")[0] == n), None)
+    if args[1] == "-B":
+        return "".join(f"19:34:35.419  Add  3  15 local.  _steamos-devkit._tcp. {n}\n" for n in headsets)
+    if args[1] == "-L":
+        return f"19:34:44.601  {name}._steamos-devkit._tcp.local. can be reached at {name}.local.:32000 (interface 15)\n"
+    name = args[3].split(".")[0]
+    return "".join(f"19:34:45.000  Add  2  15 {name}.local.   {ip}   120\n" for ips in headsets[name] for ip in ips)
 
-    def test_a_frame_that_keeps_changing_address_is_found_every_time(self):
-        for port, order in itertools.product((22, 2222), ((V4, V6, V4), (V6, V4, V6), (V6, V6, V4))):
-            with self.subTest(port=port, order=order), self.ssh_folder():
-                fc.write_config("192.168.1.50", port)
-                for ip in order:
-                    frame = Frame(*(("both", None) if ip == V4 else (None, "both")), port, key_at=(ip,))
-                    with self.terminal(frame), mock.patch.object(fc, "expect_paired", return_value=True), \
-                            mock.patch.object(fc, "make_key"), mock.patch.object(fc, "key_login_works", return_value=True):
-                        self.assertEqual(fc.main([]), 0)
-                    self.assertEqual(fc.configured_host(), fc.join_port(ip, port))
+
+class WhatTheWizardFillsIn(unittest.TestCase):
+    """By itself, the wizard only fills in what it did in v0.4.81: the first answering, or announced,
+    address among the names and IPv4 addresses the system's own tool finds, the ones set up before and
+    frame.local. Whatever else it finds now is for the user to pick."""
+
+    def before(self, port, config, devices, probe):
+        """v0.4.81's own search, which frame_connect still has."""
+        targets = {}
+        for host in fc.discover_devkit():
+            targets.setdefault((host.rstrip("."), port), [False])[0] = True
+        for host, at in [*config, *((a["host"], d["port"]) for d in devices for a in d["addresses"]), ("frame.local", port)]:
+            targets.setdefault((host, at), [False])
+        rows = [(not devkit, not ssh, not advertised, host, at) for (host, at), (advertised,) in targets.items()
+                for ssh, devkit in [probe(host, at)] if advertised or ssh or devkit]
+        return min(rows)[3:] if rows else None
+
+    def test_only_what_it_filled_in_before(self):
+        old, last, v6 = "192.168.1.50", "192.168.1.70", "fd00::60"
+        tools = {"none": {}, "avahi": {"avahi-browse": "avahi-browse"}, "dns-sd": {"dns-sd": "dns-sd"}}
+        announced = {"nothing": {}, "the Frame": {"frame": ([V4], [])}, "over IPv6 too": {"frame": ([V4], [v6])}, "over IPv6 only": {"frame": ([], [v6])},
+                     "an old IP too": {"frame": ([old, V4], [])}, "two": {"frame": ([V4], []), "frame-2": ([last], [])}}
+        up = {"nothing": {}, "the Frame": {V4: "both", v6: "both"}, "only over IPv6": {v6: "both"}, "the last IP": {last: "ssh"},
+              "the last IP and the Frame": {last: "both", V4: "both"}, "the old one": {old: "ssh"}, "the old one and the Frame": {old: "ssh", V4: "devkit"}}
+        saved = {"nothing": ([], None), "a name": ([{"host": "frame.local"}], 22), "an old IP": ([{"host": old}], 2222),
+                 "a last IP": ([{"host": "frame.local", "last_ip": last, "last_ip_network": "n"}], 22)}
+        count = filled = more = 0
+        for (tool, which), (ad, headsets), (at, open_), (known, (addresses, device_port)), name in itertools.product(
+                tools.items(), announced.items(), up.items(), saved.items(), (None, V4, old)):
+            devices = [{"alias": "frame", "port": device_port, "addresses": addresses}] if addresses else []
+            link = mock.Mock(state={"network": {"id": "n"}})
+            link.reg.devices.return_value = devices
+
+            def ip(host):
+                return host if not host[0].isalpha() or ":" in host else name if host == "frame.local" else None
+
+            def probe(host, port, open_=open_, ip=ip):
+                what = open_.get(ip(host))
+                return what in ("ssh", "both") and port == 22, what in ("devkit", "both")
+
+            def tool_output(args, secs, headsets=headsets):
+                return dns_sd(args, headsets) if args[0] == "dns-sd" else "".join(avahi(n, *ips) for n, ips in headsets.items())
+            with self.subTest(tool=tool, announced=ad, up=at, saved=known, frame_local=name), \
+                    mock.patch.object(fc.shutil, "which", side_effect=which.get), mock.patch.object(fc.frame_host, "MAC", False), \
+                    mock.patch.object(fc, "run_for", side_effect=tool_output), mock.patch.object(discovery, "run_for", side_effect=tool_output), \
+                    mock.patch.object(discovery.frame_mdns, "browse", return_value=[(f"{n}.local", [*a, *b]) for n, (a, b) in headsets.items()]), \
+                    mock.patch.object(discovery.frame_mdns, "resolve", return_value=[]), \
+                    mock.patch.object(discovery, "scan_devkits", return_value=[i for i, what in open_.items() if what != "ssh" and ":" not in i]), \
+                    mock.patch.object(fs, "_resolve_ip", side_effect=lambda h, p: ip(h)), \
+                    mock.patch.object(fs, "_tcp_probe", side_effect=lambda i, p, t: (True, 1) if probe(i, p)[p == DEVKIT] else (False, None)), \
+                    mock.patch.object(fc, "fetch_login", return_value="steamos"), \
+                    mock.patch.object(fs, "threading", types.SimpleNamespace(Thread=NoThread)), tempfile.TemporaryDirectory() as d:
+                rows = fs.discover_headsets(timeout=30, ssh_dir=Path(d) / "ssh", link=link)["candidates"]
+                expected = self.before(22, [], devices, probe)
+            marked = [(r["host"], r["port"]) for r in rows if r["prefill"]]
+            self.assertEqual(marked, [expected] if expected else [], rows)
+            count, filled, more = count + 1, filled + bool(marked), more + (len(rows) > len(marked))
+            for r in rows:  # by itself, never one of these
+                if r["source"] == "scan" or ":" in r["host"] or (r["host"] == last and "last" in known and "two" not in ad):
+                    self.assertFalse(r["prefill"], r)
+        self.assertEqual(count, 3 * 6 * 7 * 4 * 3)
+        self.assertGreater(min(filled, more), 300)  # the table is about something
+
+    def test_an_edited_or_configured_address(self):
+        """A typed address and an SSH entry of this app's count as set up before."""
+        block = "# >>> steam-frame (frame) >>>\nHost frame\n  HostName 192.168.1.51\n  Port 2200\n# <<< steam-frame (frame) <<<\n"
+        for config, typed, up, expected in ((block, [], {"192.168.1.51"}, ("192.168.1.51", 2200)), ("", ["192.168.1.52"], set(), ("192.168.1.52", 22)),
+                                            (block, ["192.168.1.52"], {"192.168.1.51"}, ("192.168.1.51", 2200)), (block, [], set(), None)):
+            with self.subTest(config=bool(config), typed=typed), tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(discovery, "discover_devkit", return_value=[]), mock.patch.object(discovery, "scan_devkits", return_value=[V4]), \
+                    mock.patch.object(fs, "_resolve_ip", side_effect=lambda h, p: None if h[0].isalpha() else h), \
+                    mock.patch.object(fs, "_tcp_probe", side_effect=lambda ip, p, t: (ip in up and p != DEVKIT, 1)):
+                (Path(d) / "config").write_text(config, encoding="utf-8")
+                rows = fs.discover_headsets(extra_hosts=typed, timeout=1, ssh_dir=d)["candidates"]
+            self.assertEqual([(r["host"], r["port"]) for r in rows if r["prefill"]], [expected] if expected else [])
 
 
 if __name__ == "__main__":

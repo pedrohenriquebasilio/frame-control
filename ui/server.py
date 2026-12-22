@@ -2968,6 +2968,7 @@ POST = {
         "/api/report/preview": report_preview, "/api/report": report_send, "/api/macview": macview_action, "/api/panels": panels_action,
         "/api/devices": lambda body: devices_post(body),
         "/api/setup/discover": lambda body: setup_discover(body),
+        "/api/setup/terminal-target": lambda body: setup_terminal_target(body),
         "/api/setup/pair-devkit": lambda body: setup_pair_devkit(body)}
 
 
@@ -3004,6 +3005,17 @@ def setup_discover(body):
             devkit_port=frame_setup.DEVKIT_PORT,
             link=LINK,
         )
+    except frame_setup.SetupError as e:
+        raise Failure(str(e), 400) from None
+
+
+def setup_terminal_target(body):
+    if LOCAL:
+        raise Failure("Connection setup runs on your computer, not on the headset", 400)
+    if PRIVATE:
+        raise Failure("Headsets are managed in the Frame Control app", 403)
+    try:
+        return frame_setup.terminal_target(body.get("host"), body.get("alias"))
     except frame_setup.SetupError as e:
         raise Failure(str(e), 400) from None
 

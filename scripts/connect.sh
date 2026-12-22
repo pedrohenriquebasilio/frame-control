@@ -40,9 +40,7 @@ done
 
 port_open() {
   # nc resolves through the system resolver (including mDNS for .local).
-  local wait=-w
-  [[ "$OSTYPE" == darwin* ]] && wait=-G  # there, -w doesn't limit connecting
-  nc -z $wait 3 "$1" "$2" >/dev/null 2>&1
+  nc -z -G 3 "$1" "$2" >/dev/null 2>&1
 }
 
 # sshd, or the devkit service, which turns sshd on once a pairing is approved.
@@ -60,120 +58,46 @@ run_for() {
   wait $pid 2>/dev/null || true
 }
 
-# The Python finder (ui/frame_connect.py) follows docs/finding-the-frame.md in full, also
-# without an mDNS tool. macOS's own python3 is a stub that opens an installer until the
-# command line tools are there.
-finder="${0:A:h}/../ui/frame_connect.py"
-python_ready() {
-  local py
-  [[ -r "$finder" ]] && py=$(command -v python3) || return 1
-  [[ "$OSTYPE" != darwin* || "$py" != /usr/bin/python3 ]] || xcode-select -p >/dev/null 2>&1 || return 1
-  python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null
-}
-
-# One line per headset advertising the devkit service over mDNS: its name, then its IPv4
-# addresses (dns-sd -B, then -L and -G each).
+# Hosts advertising the devkit service over mDNS (dns-sd -B, then -L each).
 discover_devkit() {
   local name target
-  command -v dns-sd >/dev/null || return 0
   run_for 3 dns-sd -B $DEVKIT_SERVICE local. \
     | sed -n "s/.* Add .*${DEVKIT_SERVICE//./\\.}\\.[[:space:]]*//p" | awk '!seen[$0]++' | head -n 4 \
     | while IFS= read -r name; do
         target=$(run_for 2 dns-sd -L "$name" $DEVKIT_SERVICE local. \
           | sed -n 's/.* can be reached at \([^ :]*\):[0-9].*/\1/p' | head -n 1)
-        [[ -n "$target" ]] || continue
-        print -r -- "${target%.}" $(run_for 2 dns-sd -G v4 "$target" | awk '$2 == "Add" {print $6}')
+        [[ -n "$target" ]] && print -r -- "${target%.}"
       done | awk '!seen[$0]++'
 }
 
-is_devkit() {
-  curl -fsS --noproxy '*' -m 5 "http://$1:$DEVKIT_PORT/properties.json" 2>/dev/null | grep -q '"login"'
-}
-
-# Whether the app has a paired Frame's key that only Python can match to an alias. The app keeps
-# keys in files of its own, so known_hosts may have none for an address the app moved it to.
-needs_python() {
-  [[ -z "$(ssh-keygen -F "$1" 2>/dev/null)" && -n "$(ls "$HOME/.ssh/frame-control-hosts" 2>/dev/null)" ]] || return 1
-  print -u2 "  - no SSH key in known_hosts for $1, and reading the one Frame Control saved needs Python 3.9 or later."
-  print -u2 "    Use Set Up Connection in the app, or install Python and run this again"
-}
-
-# Hold logins to the address already set up to the paired Frame's key.
-expect_paired() {
-  if python_ready; then python3 "$finder" --alias "$FRAME_ALIAS" --expect "$1" >&2
-  else ! needs_python "$1"; fi
-}
-
-# Whether $1 shows an SSH key known_hosts already has for the saved address $2. Showing it
-# isn't proof, so the keys are saved for $1 too: host_key_check then holds every login to them.
-same_key() {
-  local known=$(ssh-keygen -F "$2" 2>/dev/null | awk '!/^#/ {print $2, $3}')
-  [[ -n "$known" ]] || return 0  # never connected: the first connection decides
-  ssh-keyscan -T 3 "$1" 2>/dev/null | awk '!/^#/ {print $2, $3}' | grep -qxF -- "$known" || return 1
-  [[ "${1:l}" != "${2:l}" ]] || return 0
-  mkdir -p -m 700 "$HOME/.ssh" || return 1
-  # The blank line first is for a file whose last line has no newline.
-  print -r -- "$known" | awk -v host="${1:l}" 'BEGIN {print ""} {print host, $0}' >> "$HOME/.ssh/known_hosts"
-}
-
-# StrictHostKeyChecking for a login to $HOST: a first-seen key is trusted only where none is
-# saved for the address yet.
-host_key_check() {
-  if [[ -n "$(ssh-keygen -F "$HOST" 2>/dev/null)" ]]; then print yes; else print accept-new; fi
-}
-
-# The same search without Python: no scan of the network.
-find_frame() {
-  local saved=$1 h line
-  local -a found
-  print -u2 "  - asking mDNS for $DEVKIT_SERVICE"
-  for line in ${(f)"$(discover_devkit)"} "$FRAME_ALIAS.local frame.local $FRAME_ALIAS"; do
-    # The names are only guesses, for when nothing advertised answers.
-    [[ "$line" == "$FRAME_ALIAS.local frame.local $FRAME_ALIAS" ]] && (( $#found )) && break
-    for h in ${=line}; do
-      # Approving a first pairing turns SSH on, so only a paired headset must have it on already.
-      if [[ ! "$h" =~ $HOST_RE ]] || { [[ -n "$saved" ]] && ! port_open "$h" 22; } || ! is_devkit "$h"; then
-        print -u2 "  - $h: not resolvable, port 22 closed, or no SteamOS devkit service there"
-      elif [[ -n "$saved" ]] && ! same_key "$h" "$saved"; then
-        print -u2 "  - $h: not the headset '$FRAME_ALIAS' is paired with (a different SSH key)"
-      else
-        found+=("$h"); break
-      fi
-    done
-  done
-  if (( $#found > 1 )); then
-    print -u2 "  - more than one Frame answers: $found. Type the address of yours"
-    return 1
-  fi
-  (( $#found )) && print -r -- "$found[1]"
-}
-
-# Fails with 2 if a paired Frame's saved key can't be used (KEY_PROBLEM in the finder).
 pick_host() {
   if [[ -n "$host_arg" && ! "$host_arg" =~ $HOST_RE ]]; then
     print -u2 "  - $host_arg: isn't a host name or IP address"
     return 1
   fi
-  local saved=$(ssh -G "$FRAME_ALIAS" 2>/dev/null | awk '$1 == "hostname" {print $2; exit}')
-  [[ "$saved" != "$FRAME_ALIAS" && "$saved" =~ $HOST_RE ]] || saved=""
-  local known="${host_arg:-$saved}"
-  if [[ -n "$known" ]]; then
-    if reachable "$known"; then
-      [[ "${known:l}" != "${saved:l}" ]] || expect_paired "$known" || return 2
-      print -r -- "$known"; return 0
+  local candidates=()
+  [[ -n "$host_arg" ]] && candidates+=("$host_arg")
+  if [[ -z "$host_arg" ]]; then
+    local saved=$(ssh -G "$FRAME_ALIAS" 2>/dev/null | awk '$1 == "hostname" {print $2; exit}')
+    [[ -n "$saved" && "$saved" != "$FRAME_ALIAS" && "$saved" =~ $HOST_RE ]] && candidates+=("$saved")
+    candidates+=("$FRAME_ALIAS.local" "$FRAME_ALIAS")
+  fi
+  local h
+  for h in "${candidates[@]}"; do
+    if reachable "$h"; then
+      print -r -- "$h"; return 0
     fi
-    print -u2 "  - $known: not resolvable, or ports 22 and $DEVKIT_PORT closed"
-  fi
+    print -u2 "  - $h: not resolvable, or ports 22 and $DEVKIT_PORT closed"
+  done
   [[ -n "$host_arg" ]] && return 1
-  if python_ready; then
-    local found
-    found=$(python3 "$finder" --alias "$FRAME_ALIAS" --find) || return $?
-    expect_paired "$found" || return 2
-    print -r -- "$found"
-  else
-    [[ -z "$saved" ]] || ! needs_python "$saved" || return 2
-    find_frame "$saved"
-  fi
+  print -u2 "  - asking mDNS for $DEVKIT_SERVICE"
+  for h in ${(f)"$(discover_devkit)"}; do
+    if [[ "$h" =~ $HOST_RE ]] && reachable "$h"; then
+      print -r -- "$h"; return 0
+    fi
+    print -u2 "  - $h: advertised, but not reachable"
+  done
+  return 1
 }
 
 make_key() {  # path type comment [extra ssh-keygen args]
@@ -227,8 +151,10 @@ write_config_locked() {
   rm -f "$tmp"
 }
 
+# accept-new: after pairing, this is the first contact, so trust a first-seen host
+# key (as ssh-copy-id's prompt would); a changed one still fails.
 key_login_works() {
-  ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=$(host_key_check) "$FRAME_ALIAS" true 2>/dev/null
+  ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new "$FRAME_ALIAS" true 2>/dev/null
 }
 
 # The User in our managed block, so a re-run keeps one the headset named earlier.
@@ -304,11 +230,10 @@ pair_with_devkit() {
 }
 
 print "==> Looking for the Steam Frame"
-while true; do
-  HOST=$(pick_host) && break
-  [[ $? != 2 ]] || exit 1  # the saved key can't be used, and another address won't help
+while ! HOST=$(pick_host); do
   print -u2 "Could not reach the Frame on port 22 or $DEVKIT_PORT."
-  print -u2 "Check: headset awake; Developer Mode on + user password set; same Wi-Fi; no client isolation."
+  print -u2 "SteamOS 0.5.6 stopped publishing .local names; use its IP from Quick Settings."
+  print -u2 "Check: Developer Mode on + user password set; same Wi-Fi; no client isolation."
   printf "Type the Frame's IP address (Quick Settings shows it), or press Enter to quit: " >&2
   typed=""
   if ! IFS= read -r typed; then
@@ -340,9 +265,7 @@ elif pair_with_devkit; then
 else
   print "    $devkit_why; falling back to the password"
   print "    copying key (enter the Developer Mode password once)"
-  # No key is saved yet if SSH came on only after the check above: ask, showing its fingerprint.
-  check=$(host_key_check); [[ "$check" == yes ]] || check=ask
-  ssh-copy-id -i "$KEY.pub" -o IdentitiesOnly=yes -o StrictHostKeyChecking=$check "$FRAME_USER@$HOST"
+  ssh-copy-id -i "$KEY.pub" -o IdentitiesOnly=yes "$FRAME_USER@$HOST"
   key_login_works || { print -u2 "Key login still failing after ssh-copy-id."; exit 1; }
   print "    key login OK"
 fi

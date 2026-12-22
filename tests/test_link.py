@@ -106,7 +106,7 @@ class Probe(unittest.TestCase):
              mock.patch.object(fl.frame_devices, "pinned_keys", return_value=[("ssh-ed25519", "SHA256:test")]), \
              mock.patch.object(fl, "matches_pinned_key", side_effect=lambda ip, port, saved: ip == "192.168.1.41"), \
              mock.patch.object(fl.frame_host, "which", return_value=None), \
-             mock.patch("frame_connect.discover_devkit", return_value=[]):
+             mock.patch("frame_discovery.discover_devkit", return_value=[]):
             found = fl.mdns_find(link)
         self.assertEqual(found["scanned"], 1)  # cached IP is tried once
         self.assertEqual({h["host"] for h in found["hosts"]}, {"192.168.1.40", "192.168.1.41"})
@@ -128,7 +128,7 @@ class Probe(unittest.TestCase):
              mock.patch.object(fl.frame_network, "lan_ips", return_value=[]), \
              mock.patch.object(fl.frame_devices, "pinned_keys", return_value=[("ssh-ed25519", "SHA256:test")]), \
              mock.patch.object(fl, "matches_pinned_key", side_effect=lambda ip, port, saved: ip in matches), \
-             mock.patch("frame_connect.discover_devkit",
+             mock.patch("frame_discovery.discover_devkit",
                         return_value=[{"host": "frame.local", "ips": ["192.168.1.50"]}]):
             return fl.mdns_find(link)
 
@@ -159,7 +159,7 @@ class Probe(unittest.TestCase):
              mock.patch.object(fl.frame_network, "lan_ips", return_value=[]), \
              mock.patch.object(fl.frame_devices, "pinned_keys", return_value=[("ssh-ed25519", "SHA256:test")]), \
              mock.patch.object(fl, "matches_pinned_key", return_value=True), \
-             mock.patch("frame_connect.discover_devkit",
+             mock.patch("frame_discovery.discover_devkit",
                         return_value=[{"host": "frame.local", "ips": ["192.168.1.50"]}]):
             for wakes_during_the_scan in (False, True):
                 if wakes_during_the_scan:
@@ -1185,17 +1185,6 @@ class Connecting(unittest.TestCase):
         row = self.link.snapshot()["tests"][d["id"]]["rows"][0]
         self.assertEqual(row["ssh"], "ok", row)
         self.assertIn("jump host", row["detail"])
-
-    def test_setup_in_a_terminal_keeps_the_port(self):
-        for host, port, passed in (("192.168.1.50:2222", 2222, "192.168.1.50:2222"), ("fd00::50", 2222, "[fd00::50]:2222"),
-                                   ("fd00::50", 22, "fd00::50"), ("fd00::50", None, "fd00::50"), ("frame.local", 22, "frame.local")):
-            with self.subTest(host=host, port=port):
-                opened = []
-                fl.devices_action(self.link, {"action": "setup", "alias": "frame-9", "host": host, "port": port},
-                                  lambda alias, target: opened.append(target))
-                self.assertEqual(opened, [passed])
-        with self.assertRaises(fd.DeviceError):
-            fl.devices_action(self.link, {"action": "setup", "alias": "frame-9", "host": "fd00::50", "port": "x"}, mock.Mock())
 
     def test_devices_api_checks_everything(self):
         d = self.device("localhost")

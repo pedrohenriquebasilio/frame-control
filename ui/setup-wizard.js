@@ -218,13 +218,25 @@
         </div>
         <div class="sw-status" id="setupPairStatus" role="status" aria-live="polite" hidden></div>
         <div class="sw-fallback" id="setupFallback">
-          <span class="sub">Devkit pairing isn't turned on?</span>
+          <span class="sub">Devkit pairing isn't turned on?<span id="setupTerminalHint"> Without an address above, the terminal looks for your Frame itself.</span></span>
           <button type="button" class="small" id="setupTerminalBtn">Pair with SSH password in Terminal instead</button>
         </div>
       </section>
 
       <div class="sw-foot">
         <button type="button" class="small" id="setupDoneBtn">Later</button>
+      </div>
+    `;
+  }
+
+  function terminalQuestionMarkup() {
+    return `
+      <h2 id="setupTerminalTitle">Is this your Frame?</h2>
+      <p>The terminal will log in as <strong id="setupTerminalUser"></strong> at <strong id="setupTerminalHost"></strong>, port <strong id="setupTerminalPort"></strong>.</p>
+      <p class="sub">If pairing isn't possible, it asks for your Developer Mode password and sends it to this address.</p>
+      <div class="sw-foot">
+        <button type="button" id="setupTerminalCancel" autofocus>Cancel</button>
+        <button type="button" id="setupTerminalGo">Continue in Terminal</button>
       </div>
     `;
   }
@@ -273,6 +285,15 @@
       document.body.appendChild(dlg);
     }
     dlg.innerHTML = dialogMarkup();
+    let ask = get('setupTerminalDlg');
+    if (!ask) {
+      ask = document.createElement('dialog');
+      ask.id = 'setupTerminalDlg';
+      ask.className = 'dlg setup-dlg';
+      ask.setAttribute('aria-labelledby', 'setupTerminalTitle');
+      document.body.appendChild(ask);
+    }
+    ask.innerHTML = terminalQuestionMarkup();
 
     const state = {
       open: false,
@@ -286,6 +307,7 @@
       fallbackRecommended: false,
       firstRunHandled: false,
       openedReason: 'manual',
+      question: null,
     };
 
     function setPairStatus(text, tone = '') {
@@ -305,6 +327,7 @@
     function updateSteps() {
       const hostVal = get('setupHost').value.trim();
       const hostOk = validateHost(hostVal).ok;
+      get('setupTerminalHint').hidden = !!hostVal;
       const b1 = get('setupStep1Badge');
       b1.classList.toggle('done', hostOk);
       b1.textContent = hostOk ? '✓' : '1';
@@ -433,14 +456,14 @@
         if (runId !== state.discoverRunId) return res;
         state.candidates = Array.isArray(res.candidates) ? res.candidates : [];
         if (state.candidates.length) {
-          // A device only found by scanning could be anyone's: selecting it is up to the user.
-          const best = state.candidates.find(c => c.source !== 'scan');
+          // The server marks the one that may be filled in. Selecting any other is up to the user.
+          const best = state.candidates.find(c => c.prefill);
           if (best && !get('setupHost').value.trim() && (best.host || best.ip)) {
             get('setupHost').value = best.host || best.ip;
             get('setupPort').value = String(best.port || 22);
           }
           get('setupDiscoverMsg').textContent = !best
-            ? 'Found by searching this network. Select your headset below, or wake it and rescan.'
+            ? 'Select your headset below, or wake it and rescan.'
             : state.candidates.length === 1
             ? 'Found a Steam Frame on your network. Select it below or edit the IP.'
             : `Found ${state.candidates.length} candidates on your network.`;
@@ -460,6 +483,32 @@
           updateSteps();
         }
       }
+    }
+
+    // Shows where the terminal would send the password, and resolves to whether to open it. Only its
+    // Continue button is a yes: Cancel, Escape, closing the wizard and changing a field are all a no.
+    async function askTerminal(alias, host) {
+      if (state.question) return false;
+      const question = {};
+      const answered = new Promise(resolve => { question.answer = resolve; });
+      state.question = question;
+      try {
+        const target = await Promise.race([answered, api('/api/setup/terminal-target', { alias, host })]);
+        if (!target) return false;
+        get('setupTerminalUser').textContent = target.user;
+        get('setupTerminalHost').textContent = target.host;
+        get('setupTerminalPort').textContent = String(target.port);
+        ask.showModal();
+        get('setupTerminalCancel').focus();
+        return await answered;
+      } finally {
+        state.question = null;
+        if (ask.open) ask.close();
+      }
+    }
+
+    function answerTerminal(yes) {
+      state.question?.answer(yes);
     }
 
     function cancelPairing(silent = false) {
@@ -483,6 +532,7 @@
     }
 
     async function pair() {
+      answerTerminal(false);
       const hostCheck = validateHost(get('setupHost').value);
       if (!hostCheck.ok) {
         setPairStatus(hostCheck.error, 'err');
@@ -596,6 +646,7 @@
         if (state.firstRunHandled || state.open || readStorage(storage, DISMISSED_KEY) === '1') return false;
         state.firstRunHandled = true;
       }
+      answerTerminal(false);
       cancelDiscovery();
       cancelPairing(true);
       if (state.connection) onCloseKey();
@@ -630,6 +681,7 @@
     }
 
     function close() {
+      answerTerminal(false);
       cancelDiscovery();
       cancelPairing(true);
       if (state.openedReason === 'first-run' && !state.paired) {
@@ -672,7 +724,11 @@
     get('setupPairAgainBtn').onclick = pair;
     get('setupCheckKeyBtn').onclick = () => onCheckKey(state.connection.id);
     get('setupCancelPairBtn').onclick = () => cancelPairing(false);
+    get('setupTerminalCancel').onclick = () => answerTerminal(false);
+    get('setupTerminalGo').onclick = () => answerTerminal(true);
+    ask.addEventListener?.('close', () => { if (!ask.open) answerTerminal(false); });
     function targetChanged() {
+      answerTerminal(false);
       if (state.connection) onCloseKey();
       cancelPairing(true);
       state.pairRunId += 1;
@@ -718,9 +774,10 @@
           hostArg = `${hostArg}:${effectivePort}`;
         }
       }
-      cancelPairing(true);
-      state.pairRunId += 1;
       try {
+        if (hostArg && !await askTerminal(aliasCheck.alias, hostArg)) return;
+        cancelPairing(true);
+        state.pairRunId += 1;
         const res = await onTerminalFallback({
           alias: aliasCheck.alias,
           host: hostArg || undefined,
@@ -739,6 +796,7 @@
     };
     dlg.addEventListener?.('close', () => {
       if (dlg.open) return;
+      answerTerminal(false);
       if (state.connection) onCloseKey();
       cancelDiscovery();
       cancelPairing(true);

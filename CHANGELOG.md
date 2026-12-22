@@ -13,7 +13,8 @@
   up on another SSH port is looked for on that port too. A paired Frame found
   at a new IP must still show the SSH key you accepted. The iPhone app now asks
   you to confirm that key before it first connects. The desktop's setup wizard
-  also lists devices it finds by scanning, for you to choose from. See
+  also lists devices it finds by scanning, for you to choose from. Before it opens
+  a terminal for an address, it shows the user, address and port, and asks. See
   [How the apps find the Frame](docs/finding-the-frame.md).
 
 - **SteamVR stream check** in the Windows and Linux Wireless Adapter doctors

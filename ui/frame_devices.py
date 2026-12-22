@@ -476,19 +476,14 @@ def key_entry(line, name):
     return (f[1], f[2], fp) if fp else None
 
 
-def pinned_entries(device_id):
-    """[(type, blob, fingerprint)] of the keys saved for a headset (plain entries only)."""
+def pinned_keys(device_id):
+    """[(type, fingerprint)] of the keys saved for a headset (plain entries only)."""
     try:
         lines = known_hosts(device_id).read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeDecodeError):
         return []
     name = host_key_alias(device_id)
-    return [e for e in (key_entry(line, name) for line in lines) if e]
-
-
-def pinned_keys(device_id):
-    """[(type, fingerprint)] of the keys saved for a headset."""
-    return [(kind, fp) for kind, _, fp in pinned_entries(device_id)]
+    return [(e[0], e[2]) for e in (key_entry(line, name) for line in lines) if e]
 
 
 def pin_key(device_id, key_type, blob):

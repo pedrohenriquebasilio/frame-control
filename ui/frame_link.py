@@ -2038,9 +2038,6 @@ def devices_action(link, body, open_setup, busy=lambda: 0):
     elif action == "setup":
         alias = frame_devices.check_alias(body.get("alias"))
         host = frame_devices.check_host(body["host"]) if body.get("host") else None
-        if host and frame_network.valid_ip(host) and ":" in host and body.get("port"):
-            import frame_connect
-            host = frame_connect.join_port(host, frame_devices.check_port(body["port"]))
         link.reg.undismiss(alias)
         where = open_setup(alias, host)
         msg = f"Opened Set Up Connection for '{alias}' in {where}"
@@ -2138,9 +2135,9 @@ def mdns_find(link, device_id=None):
     """
     device = link.reg.get(device_id) if device_id else link.active_device()
     known = {a["host"].rstrip(".").lower() for a in device.get("addresses") or []}
-    import frame_connect
+    import frame_discovery
     try:
-        services = frame_connect.discover_devkit()
+        services = frame_discovery.discover_devkit()
     except (SystemExit, OSError):
         services = []
     found = [h for s in services for h in [s["host"], *s["ips"]] if h]

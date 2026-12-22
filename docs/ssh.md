@@ -37,9 +37,8 @@ unless your router's DNS registers DHCP client names.
   advertises `_steamos-devkit._tcp` with `frame.local`, its IPv4 address and port
   32000. A checked 0.5.6 beta build did not publish its addresses
   ([open questions](open-questions.md)).
-- `scripts/connect.sh` tries the address already in your SSH config, then looks for
-  the headset by service, name and IP: see [How the apps find the
-  Frame](finding-the-frame.md). If nothing answers, it asks you for the IP.
+- `scripts/connect.sh` tries `frame.local`, then `frame`, then an mDNS browse for
+  the devkit service (below). If none works, it tells you to re-run it with the IP.
   Once you have a working address, the `Host frame` alias means you just type
   `ssh frame`.
 - To check discovery yourself: `dns-sd -G v4 frame.local` (Ctrl-C to stop), or
@@ -99,12 +98,9 @@ what Valve's Devkit Client uses to pair. `scripts/connect.sh` and
   not running).
 - It only accepts **RSA** keys, hence the second key,
   `~/.ssh/id_rsa_frame_devkit` (3072-bit).
-- An address you typed or set up before counts as found if port 22 **or** 32000
-  answers, because pairing turns `sshd` on. So does one found automatically, unless
-  this alias is already paired: then it needs port 22 and the saved SSH key.
-- It browses `_steamos-devkit._tcp` with `dns-sd` (macOS, or Bonjour for Windows)
-  or `avahi-browse` (Linux). Without either, or if they find nothing, Frame Control
-  sends the mDNS query itself.
+- A host counts as found if port 22 **or** 32000 answers. With no host given,
+  and `frame.local`/`frame` unreachable, it browses `_steamos-devkit._tcp` with
+  `dns-sd` (macOS) or `avahi-browse` (Linux) for a few seconds if installed.
 - Port 32000 closed, a timeout, or an error: the script says why and falls back
   to copying the ed25519 key with the Developer Mode password, as before.
 

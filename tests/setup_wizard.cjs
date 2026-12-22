@@ -48,10 +48,10 @@ function makeDom() {
       showModal() { this.open = true; },
       close() {
         this.open = false;
-        if (listeners[id + "-close"]) listeners[id + "-close"]();
+        listeners[this.id + "-close"]?.();
       },
       focus() {},
-      addEventListener(k, fn) { listeners[id + "-" + k] = fn; },
+      addEventListener(k, fn) { listeners[this.id + "-" + k] = fn; },
       appendChild(node) { if (node && node.id) elements.set(node.id, node); return node; },
     };
     if (id) elements.set(id, el);
@@ -112,9 +112,9 @@ test("candidateRows escapes untrusted text and highlights selected candidate", (
 });
 
 // A search result, and what the user did with the address field between two searches.
-const found = (n, more = {}) => ({ host: `192.168.1.${n}`, ip: `192.168.1.${n}`, port: 22, source: "mdns", advertised: true, ssh_reachable: true, devkit_reachable: true, ...more });
+const found = (n, more = {}) => ({ host: `192.168.1.${n}`, ip: `192.168.1.${n}`, port: 22, source: "mdns", advertised: true, ssh_reachable: true, devkit_reachable: true, prefill: true, ...more });
 const asleep = { ssh_reachable: false, devkit_reachable: false };
-const scanned = { source: "scan", advertised: false };
+const scanned = { source: "scan", advertised: false, prefill: false };
 const between = {
   "nothing": () => {},
   "the headset named": get => { get("setupAlias").value = "second"; get("setupAlias").oninput(); },
@@ -139,7 +139,8 @@ async function searchTwice(first, action, second) {
 }
 
 // Pairing still has to be approved on the headset, so the first one is offered as selected.
-// This test passes on the wizard of v0.4.80 too.
+// The server marks what may be filled in, always the first here. This test passes on the wizard of
+// v0.4.80 too, which fills in the first.
 test("announced and saved devices: the first is filled in, and a rescan leaves the address alone", async () => {
   const one = "Found a Steam Frame on your network. Select it below or edit the IP.";
   const lists = {
@@ -169,27 +170,29 @@ test("announced and saved devices: the first is filled in, and a rescan leaves t
   }
 });
 
-test("a device only found by scanning is never filled in, and can be selected", async () => {
+test("a device the server doesn't mark is never filled in, and can be selected", async () => {
   const lists = {
     "one": [found(60, scanned)],
     "two": [found(60, scanned), found(70, scanned)],
     "one on a custom port": [found(60, { ...scanned, port: 2222 })],
     "one, SSH off": [found(60, { ...scanned, ssh_reachable: false })],
+    "a last IP": [found(60, { source: "saved", advertised: false, prefill: false })],
+    "an announced IPv6 address": [found(60, { host: "fd00::60", ip: "fd00::60", prefill: false })],
   };
   for (const [a, first] of Object.entries(lists)) {
     for (const action of Object.keys(between)) {
       for (const [b, second] of Object.entries(lists)) {
         const state = `${a}, then ${action}, then ${b}`;
         const { before, after, rows } = await searchTwice(first, action, second);
-        assert.deepEqual(before, ["", "22", true, "Found by searching this network. Select your headset below, or wake it and rescan."], state);
+        assert.deepEqual(before, ["", "22", true, "Select your headset below, or wake it and rescan."], state);
         const chosen = { "another address typed": ["10.0.0.9", "22"], "a row selected": ["192.168.1.60", "2222"] }[action] || ["", "22"];
         assert.deepEqual(after.slice(0, 3), [...chosen, !chosen[0]], state);
         for (const row of second) assert.ok(rows.includes(`data-sw-host="${row.host}" data-sw-port="${row.port}"`), state);
       }
     }
   }
-  // Beside a device that announced itself but sleeps, only that one is filled in.
-  const { before } = await searchTwice([found(60, scanned), found(50, asleep)], "nothing", []);
+  // Wherever it is in the list, only the marked one is filled in.
+  const { before } = await searchTwice([found(60, scanned), found(70, { prefill: false }), found(50, asleep)], "nothing", []);
   assert.deepEqual(before.slice(0, 2), ["192.168.1.50", "22"]);
 });
 
@@ -211,7 +214,7 @@ test("2-step wizard discovers headset, polls waiting_for_pairing_mode, and compl
     calls.push([endpoint, body]);
     if (endpoint === "/api/setup/discover") {
       return {
-        candidates: [{ host: "192.168.1.42", ip: "192.168.1.42", port: 22, devkit_reachable: true, ssh_reachable: true, rtt_ms: 4 }],
+        candidates: [{ prefill: true, host: "192.168.1.42", ip: "192.168.1.42", port: 22, devkit_reachable: true, ssh_reachable: true, rtt_ms: 4 }],
       };
     }
     if (endpoint === "/api/setup/pair-devkit") {
@@ -785,13 +788,28 @@ test("stopping between approval polls does not send another request when the tim
   assert.equal(requests, 2);
 });
 
+// The terminal's question. answer: what the user does once it's shown.
+const turn = () => new Promise(resolve => setImmediate(resolve));
+async function pressTerminal(document, answer = "setupTerminalGo") {
+  const get = id => document.getElementById(id);
+  const pressed = get("setupTerminalBtn").onclick();
+  await turn();
+  const shown = get("setupTerminalDlg").open && ["User", "Host", "Port"].map(id => get("setupTerminal" + id).textContent);
+  if (shown) typeof answer === "function" ? answer(get) : get(answer).onclick();
+  await pressed;
+  assert.equal(get("setupTerminalDlg").open, false);
+  return shown;
+}
+const target = body => ({ user: "steamos", host: body.host, port: 22 });
+
 test("unreachable devkit recommends terminal fallback and fallback button invokes callback", async () => {
   const { document } = makeDom();
   let fallbackArgs = null;
-  const api = async (endpoint) => {
+  const api = async (endpoint, body) => {
     if (endpoint === "/api/setup/pair-devkit") {
       return { ok: false, status: "unreachable", error: "Devkit not reachable", fallback_recommended: true };
     }
+    if (endpoint === "/api/setup/terminal-target") return target(body);
     return { candidates: [] };
   };
 
@@ -809,7 +827,7 @@ test("unreachable devkit recommends terminal fallback and fallback button invoke
   assert.equal(ctrl.state.fallbackRecommended, true);
   assert.equal(document.getElementById("setupTerminalBtn").classList.contains("highlight"), true);
 
-  await document.getElementById("setupTerminalBtn").onclick();
+  await pressTerminal(document);
   assert.deepEqual(fallbackArgs, { alias: "frame-2", host: "10.0.0.9:2222", port: 2222 });
   assert.equal(document.getElementById("setupPairStatus").className, "sw-status ok");
 });
@@ -856,7 +874,7 @@ test("terminal fallback never shows green success on falsy/failed callback and n
   const received = [];
   const ctrl = wizard.mount({
     document,
-    api: async () => ({ candidates: [] }),
+    api: async (endpoint, body) => endpoint === "/api/setup/terminal-target" ? target(body) : { candidates: [] },
     onTerminalFallback: async (args) => {
       received.push(args);
       if (mode === "undefined") return undefined;
@@ -869,23 +887,107 @@ test("terminal fallback never shows green success on falsy/failed callback and n
   });
 
   await ctrl.open({ alias: "frame", host: "[fe80::1]:2222", autoDiscover: false });
-  await document.getElementById("setupTerminalBtn").onclick();
+  await pressTerminal(document);
   assert.deepEqual(received[0], { alias: "frame", host: "fe80::1", port: 2222 });
   assert.equal(document.getElementById("setupPairStatus").className, "sw-status err");
 
   mode = "false";
-  await document.getElementById("setupTerminalBtn").onclick();
+  await pressTerminal(document);
   assert.equal(document.getElementById("setupPairStatus").className, "sw-status err");
 
   mode = "throw";
-  await document.getElementById("setupTerminalBtn").onclick();
+  await pressTerminal(document);
   assert.equal(document.getElementById("setupPairStatus").className, "sw-status err");
   assert.match(document.getElementById("setupPairStatus").textContent, /No terminal available/);
 
   mode = "ok";
-  await document.getElementById("setupTerminalBtn").onclick();
+  await pressTerminal(document);
   assert.equal(document.getElementById("setupPairStatus").className, "sw-status ok");
   assert.equal(document.getElementById("setupPairStatus").textContent, "Opened Terminal");
+});
+
+async function wizardWithTerminal(reply = target) {
+  const { document } = makeDom();
+  const get = id => document.getElementById(id), calls = [], opened = [];
+  const ctrl = wizard.mount({ document, storage: makeStorage(), sleep: async () => {},
+    api: async (path, body) => {
+      calls.push([path, body]);
+      return path === "/api/setup/terminal-target" ? reply(body) : { candidates: [] };
+    },
+    onTerminalFallback: args => { opened.push(args); return true; } });
+  await ctrl.open({ autoDiscover: false });
+  return { document, get, calls, opened, ctrl };
+}
+
+test("the terminal opens for an address only after a yes to that address", async () => {
+  const noes = {
+    "Cancel": "setupTerminalCancel",
+    "Escape": get => get("setupTerminalDlg").close(),
+    "closing the wizard": (get, ctrl) => ctrl.close(),
+    "Escape in the wizard": get => get("setupWizardDlg").close(),
+    "opening the wizard again": (get, ctrl) => { ctrl.open({ autoDiscover: false }); },
+    "another address typed": get => { get("setupHost").value = "192.168.1.99"; get("setupHost").oninput(); },
+    "another alias typed": get => { get("setupAlias").value = "second"; get("setupAlias").oninput(); },
+    "another row selected": get => get("setupCandidates").onclick({ target: { closest: () => ({ dataset: { swHost: "192.168.1.60" } }) } }),
+  };
+  for (const [what, no] of Object.entries(noes)) {
+    const { document, get, calls, opened, ctrl } = await wizardWithTerminal(() => ({ user: "deck", host: "192.168.1.50", port: 2222 }));
+    get("setupHost").value = "192.168.1.50:2222";
+    let focused = false;
+    get("setupTerminalCancel").focus = () => { focused = true; };
+    const before = ctrl.state.pairRunId;
+    const shown = await pressTerminal(document, typeof no === "function" ? g => no(g, ctrl) : no);
+    assert.deepEqual(shown, ["deck", "192.168.1.50", "2222"], what);
+    assert.equal(focused, true, what);
+    assert.deepEqual(opened, [], what);
+    assert.deepEqual(calls, [["/api/setup/terminal-target", { alias: "frame", host: "192.168.1.50:2222" }]], what);
+    if (no === "setupTerminalCancel") assert.equal(ctrl.state.pairRunId, before);
+  }
+});
+
+test("the question comes back every time, also after an edit, and a yes counts once", async () => {
+  const { document, get, opened } = await wizardWithTerminal();
+  for (const [host, answer] of [["192.168.1.50", "setupTerminalCancel"], ["192.168.1.50", "setupTerminalGo"], ["192.168.1.50", "setupTerminalCancel"],
+    ["192.168.1.60", "setupTerminalGo"], ["192.168.1.60", "setupTerminalGo"]]) {
+    get("setupHost").value = host;
+    get("setupHost").oninput();
+    const count = opened.length;
+    assert.deepEqual(await pressTerminal(document, answer), ["steamos", host, "22"]);
+    assert.equal(opened.length, count + (answer === "setupTerminalGo"));
+    if (opened.length > count) assert.equal(opened.at(-1).host, host);
+  }
+});
+
+test("closing or editing while the address is still being checked opens nothing", async () => {
+  for (const interrupt of [ctrl => ctrl.close(), (ctrl, get) => get("setupPort").oninput(), ctrl => { ctrl.pair(); }]) {
+    let reply;
+    const { get, opened, ctrl } = await wizardWithTerminal(() => new Promise(resolve => { reply = resolve; }));
+    get("setupHost").value = "192.168.1.50";
+    const pressed = get("setupTerminalBtn").onclick();
+    await turn();
+    await get("setupTerminalBtn").onclick();  // a second press while one is pending does nothing
+    interrupt(ctrl, get);
+    reply({ user: "steamos", host: "192.168.1.50", port: 22 });
+    await pressed;
+    await turn();
+    assert.deepEqual([opened, get("setupTerminalDlg").open], [[], false]);
+  }
+  // Nor does it open if the address can't be checked.
+  const { get, opened } = await wizardWithTerminal(() => { throw new Error("Offline"); });
+  get("setupHost").value = "192.168.1.50";
+  await get("setupTerminalBtn").onclick();
+  assert.deepEqual([opened, get("setupPairStatus").textContent, get("setupPairStatus").className], [[], "Offline", "sw-status err"]);
+});
+
+test("without an address the terminal opens at once and looks for the Frame itself", async () => {
+  const { document, get, calls, opened, ctrl } = await wizardWithTerminal();
+  assert.equal(get("setupTerminalHint").hidden, false);
+  assert.equal(await pressTerminal(document), false);
+  assert.deepEqual([opened, calls], [[{ alias: "frame", host: undefined, port: 22 }], []]);
+  get("setupHost").value = "192.168.1.50";
+  get("setupHost").oninput();
+  assert.equal(get("setupTerminalHint").hidden, true);
+  ctrl.close();
 });
 
 test("open resets stale fields/candidates, candidate click resets port, and close cancels in-flight discovery", async () => {
