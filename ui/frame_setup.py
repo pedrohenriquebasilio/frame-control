@@ -347,9 +347,8 @@ def probe_candidate(host, port=22, devkit_port=DEVKIT_PORT, timeout=DISCOVER_TIM
 
 def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=DISCOVER_TIMEOUT,
                       ssh_dir=None, link=None):
-    """Try every address the headset could be at (docs/finding-the-frame.md), scanning this
-    network only if none answers. Each address is a candidate of its own: which of them is the
-    user's headset isn't known yet."""
+    """Try every address the headset could be at (docs/finding-the-frame.md). Each is a candidate
+    of its own: which of them is the user's headset isn't known yet."""
     default_port = validate_port(port, default=22)
     devkit_port = validate_port(devkit_port, default=DEVKIT_PORT)
     timeout = _validate_duration(timeout, "timeout", allow_zero=False, maximum=30.0)
@@ -433,7 +432,8 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
 
     add_found("frame.local", source="mdns", prefill="known")
 
-    def probe_all(items):
+    rows, items = [], list(targets.items())
+    if items:
         rows = [None] * len(items)
         deadline = time.monotonic() + timeout + 1.5
         probe_deadline = deadline - 0.25
@@ -468,7 +468,7 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
             remaining = deadline - time.monotonic()
             if remaining > 0:
                 thread.join(remaining)
-        return [row for row in rows if row]
+    probed = [row for row in rows if row]  # a late thread can still write to rows
 
     def answers(row):
         return row["ssh_reachable"] or row["devkit_reachable"]
@@ -483,22 +483,12 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
             row["host"],
         )
 
-    rows = probe_all(list(targets.items()))
     # The one address the wizard fills in by itself: a saved, configured or announced one, or
-    # frame.local. Any other is only listed: a last IP or a scanned one may be another computer by now.
-    known = [{**row, "advertised": how == "announced"} for row in rows if (how := targets[row["host"], row["port"]]["prefill"])]
+    # frame.local. Any other is only listed: a last IP may be another computer by now.
+    known = [{**row, "advertised": how == "announced"} for row in probed if (how := targets[row["host"], row["port"]]["prefill"])]
     fill = min((row for row in known if row["advertised"] or row["source"] == "manual" or answers(row)), key=rank, default=None)
-    if not any(map(answers, rows)):
-        # Probed again even if tried before (it may have only just woken), as what it was then.
-        hits = [(ip, p) for ip in frame_discovery.scan_devkits(devkit_port) for p in (default_port, *other_ports)]
-        for ip, p in hits:
-            targets.setdefault((ip, p), {"source": "scan", "advertised": False, "guess": p != default_port, "prefill": None})
-        rows += probe_all([(at, targets[at]) for at in hits])
-
-    # The scan can repeat an address: its last answer counts. A guessed port is only listed if SSH
-    # answers there.
-    latest = {(row["host"], row["port"]): row for row in rows}
-    results = [row for at, row in latest.items() if row["ssh_reachable"] or not targets[at]["guess"] and
+    # A guessed port is only listed if SSH answers there.
+    results = [row for row in probed if row["ssh_reachable"] or not targets[row["host"], row["port"]]["guess"] and
                (row["advertised"] or row["source"] == "manual" or row["devkit_reachable"])]
     results.sort(key=rank)
     for row in results:

@@ -297,29 +297,11 @@ def _interfaces():
     return parse_interfaces(run(["ifconfig"] if frame_host.MAC else ["ip", "-d", "-4", "addr", "show"]))
 
 
-def _towards_router():
-    """(this computer's address on the network that Find on this network scans, the router's)."""
-    router = gateway()[0]
-    return (local_ip(router) if router else None) or local_ip(), router
-
-
-def setup_scan_candidates():
-    """What the setup wizard scans, which it does without being asked: the network that Find on this
-    network scans, but nothing behind a VPN or another tunnel. That can be other people's computers."""
-    local, router = _towards_router()
-    links = [tunnel for ip, _, tunnel in _interfaces() if ip == local]
-    if not links or any(links):
-        return []
-    # The network can be smaller than the /24, or a VPN can take a part of it. What leaves from another
-    # address than this one isn't on it.
-    return [ip for ip in local_scan_candidates(local, router, neighbour_cache()) if local_ip(ip) == local]
-
-
 def lan_ips():
     """This computer's private IPv4 addresses on its own links, where the built-in mDNS query is sent. The
-    one towards the router comes first. This only asks a question there: it's not what gets scanned."""
-    rows = _interfaces()
-    found = [_towards_router()[0], *(ip for ip, name, tunnel in rows if not tunnel and not CONTAINER.match(name))]
+    one towards the router comes first."""
+    rows, router = _interfaces(), gateway()[0]
+    found = [(local_ip(router) if router else None) or local_ip(), *(ip for ip, name, tunnel in rows if not tunnel and not CONTAINER.match(name))]
     if frame_host.WINDOWS:
         found += [ip for ip, _, _ in rows]
     out = []

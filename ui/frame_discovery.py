@@ -2,19 +2,15 @@
 order of docs/finding-the-frame.md. The system's own mDNS tool is asked first: dns-sd (macOS;
 Bonjour for Windows) or avahi-browse (Linux). Without one, or when it finds nothing, frame_mdns
 asks the network itself."""
-import http.client
 import ipaddress
-import json
 import os
 import shutil
-import socket
 from concurrent.futures import ThreadPoolExecutor
 
 import frame_connect
 import frame_host
 import frame_mdns
-import frame_network
-from frame_connect import DEVKIT_PORT, DEVKIT_SERVICE, HOST_RE, run_for
+from frame_connect import DEVKIT_SERVICE, HOST_RE, run_for
 
 
 def parse_dns_sd_addresses(text, host):
@@ -92,26 +88,3 @@ def discover_devkit():
     elif avahi:
         found = parse_avahi(run_for([avahi, "-rpt", DEVKIT_SERVICE], 5))
     return found or services_from(frame_mdns.browse(DEVKIT_SERVICE))
-
-
-def has_devkit(ip, port):
-    """frame_connect.is_devkit for a scan, which asks a whole network: it gives up sooner."""
-    try:
-        with socket.create_connection((ip, port), timeout=1):
-            pass
-        with frame_connect._opener.open(frame_connect.devkit_url(ip, port, "/properties.json"), timeout=2) as r:
-            props = json.loads(frame_connect._read_bounded(r))
-    except (OSError, http.client.HTTPException, ValueError, RecursionError):
-        return False
-    return isinstance(props, dict) and isinstance(props.get("login"), str)
-
-
-def scan_devkits(port=DEVKIT_PORT):
-    """The last resort: addresses on this computer's own private /24 where a SteamOS devkit
-    service answers."""
-    if on_the_frame():
-        return []
-    ips = frame_network.setup_scan_candidates()
-    with ThreadPoolExecutor(max_workers=64) as pool:
-        hits = pool.map(lambda ip: has_devkit(ip, port), ips)
-        return [ip for ip, hit in zip(ips, hits) if hit]

@@ -3,7 +3,6 @@
 Run: python3 -m unittest discover -s tests -p "test_discovery.py"
 """
 import sandbox  # noqa: F401  (first: keeps tests off real data and services)
-import io
 import socket
 import struct
 import sys
@@ -82,30 +81,10 @@ class Discovery(unittest.TestCase):
                 mock.patch.object(fm, "browse", return_value=[("frame.local", ["192.168.1.50"])]) as browse:
             self.assertEqual(find.discover_devkit(), [FRAME])
             browse.assert_called_once_with(fc.DEVKIT_SERVICE)
-            with mock.patch.dict(find.os.environ, {"FRAME_LOCAL": "1"}), \
-                    mock.patch.object(find, "has_devkit") as connect:
-                self.assertEqual((find.discover_devkit(), find.scan_devkits()), ([], []))
-                connect.assert_not_called()
+            with mock.patch.dict(find.os.environ, {"FRAME_LOCAL": "1"}):
+                self.assertEqual(find.discover_devkit(), [])
             browse.assert_called_once()
 
-    def test_scan_keeps_only_devkits(self):
-        ips = ["192.168.1.50", "192.168.1.51"]
-        with mock.patch.object(find.frame_network, "setup_scan_candidates", return_value=ips), \
-                mock.patch.object(find, "has_devkit", side_effect=lambda ip, port: ip == "192.168.1.50") as asked:
-            self.assertEqual(find.scan_devkits(), ["192.168.1.50"])
-            self.assertEqual(sorted(c.args[0] for c in asked.call_args_list), ips)
-
-    def test_a_scan_hit_must_be_a_devkit_service(self):
-        replies = {b'{"login": "steamos"}': True, b'{"login": "root"}': True, b"{}": False, b"[]": False, b"not json": False,
-                   b"[" * 30000 + b"]" * 30000: False, b" " * (fc.DEVKIT_MAX_BYTES + 1): False}
-        for body, expected in replies.items():
-            with self.subTest(body=body[:20]), mock.patch.object(find.socket, "create_connection"), \
-                    mock.patch.object(fc._opener, "open", return_value=io.BytesIO(body)):
-                self.assertIs(find.has_devkit("192.168.1.50", 32000), expected)
-        with mock.patch.object(find.socket, "create_connection", side_effect=ConnectionRefusedError), \
-                mock.patch.object(fc._opener, "open") as opened:
-            self.assertFalse(find.has_devkit("192.168.1.50", 32000))
-            opened.assert_not_called()
 
 
 def packet(*records, flags=0x8400, counts=None):

@@ -18,13 +18,9 @@ Service discovery matters because many Android phones and some computers can't
 look up `frame.local` even when the Frame is on the same Wi-Fi. The
 advertisement carries the IP, so the name isn't needed.
 
-The scan runs only when nothing else has answered, with one exception: see **Find on this
-network** [below](#where-the-desktop-differs). It covers at most the 254
-addresses of the local /24, never a public or Tailscale range. On the desktop that's the
-network your router is on. The setup wizard starts its scan by itself, so it leaves out what
-goes through a VPN or another tunnel. If the route to your router does, or if the desktop
-can't tell, the wizard scans nothing, and you can type the address. On Windows it only scans
-from a physical network adapter, so not from a Hyper-V switch.
+The scan runs only when nothing else has answered. It covers at most the 254 addresses of
+the local /24, never a public or Tailscale range. On the desktop only **Find on this
+network** scans, by rules of its own: see [below](#where-the-desktop-differs).
 
 ## Which address is used
 
@@ -69,10 +65,12 @@ Discovery only suggests an address. It never proves which headset is there.
 - The wizard fills in one address by itself: the best of the ones you typed or set up
   before, `frame.local`, and the names and IPv4 addresses that the system's mDNS tool
   reports (only the names with `dns-sd`). It lists everything else for you to pick: a
-  Frame's last IP, an IPv6 address, and whatever only the built-in query or the scan found.
-- **Find on this network** scans if the headset's SSH key is saved, unless an IPv4 address
-  has already shown that key. So it can scan even though the saved name answered over
-  IPv6. It tries the headset's SSH port at each address and lists the ones that show
+  Frame's last IP, an IPv6 address, and whatever only the built-in query found.
+- The wizard doesn't scan. If it finds nothing, type the IP that the headset shows in Quick
+  Settings (**Settings → Internet**).
+- **Find on this network** scans the network your router is on if the headset's SSH key is
+  saved, unless an IPv4 address has already shown that key. So it can scan even though the
+  saved name answered over IPv6. It tries the headset's SSH port at each address and lists the ones that show
   the saved key. They don't need to answer on port 32000.
 - If you choose **Pair with SSH password in Terminal instead** with an address in the field,
   the wizard first shows the address and port the terminal will connect to, and asks. The

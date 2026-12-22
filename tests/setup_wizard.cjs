@@ -114,7 +114,7 @@ test("candidateRows escapes untrusted text and highlights selected candidate", (
 // A search result, and what the user did with the address field between two searches.
 const found = (n, more = {}) => ({ host: `192.168.1.${n}`, ip: `192.168.1.${n}`, port: 22, source: "mdns", advertised: true, ssh_reachable: true, devkit_reachable: true, prefill: true, ...more });
 const asleep = { ssh_reachable: false, devkit_reachable: false };
-const scanned = { source: "scan", advertised: false, prefill: false };
+const unmarked = { source: "saved", advertised: false, prefill: false };  // such as a last IP
 const between = {
   "nothing": () => {},
   "the headset named": get => { get("setupAlias").value = "second"; get("setupAlias").oninput(); },
@@ -172,11 +172,10 @@ test("announced and saved devices: the first is filled in, and a rescan leaves t
 
 test("a device the server doesn't mark is never filled in, and can be selected", async () => {
   const lists = {
-    "one": [found(60, scanned)],
-    "two": [found(60, scanned), found(70, scanned)],
-    "one on a custom port": [found(60, { ...scanned, port: 2222 })],
-    "one, SSH off": [found(60, { ...scanned, ssh_reachable: false })],
-    "a last IP": [found(60, { source: "saved", advertised: false, prefill: false })],
+    "one": [found(60, unmarked)],
+    "two": [found(60, unmarked), found(70, unmarked)],
+    "one on a custom port": [found(60, { ...unmarked, port: 2222 })],
+    "one, SSH off": [found(60, { ...unmarked, ssh_reachable: false })],
     "an announced IPv6 address": [found(60, { host: "fd00::60", ip: "fd00::60", prefill: false })],
   };
   for (const [a, first] of Object.entries(lists)) {
@@ -192,7 +191,7 @@ test("a device the server doesn't mark is never filled in, and can be selected",
     }
   }
   // Wherever it is in the list, only the marked one is filled in.
-  const { before } = await searchTwice([found(60, scanned), found(70, { prefill: false }), found(50, asleep)], "nothing", []);
+  const { before } = await searchTwice([found(60, unmarked), found(70, { prefill: false }), found(50, asleep)], "nothing", []);
   assert.deepEqual(before.slice(0, 2), ["192.168.1.50", "22"]);
 });
 

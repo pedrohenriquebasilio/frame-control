@@ -90,7 +90,6 @@ class EveryAddress(unittest.TestCase):
             link.reg.devices.return_value = [] if frame.port == 22 else [
                 {"alias": "frame", "port": frame.port, "addresses": [{"host": "192.168.1.50"}]}]
             with mock.patch.object(discovery, "discover_devkit", return_value=[frame.service]), \
-                    mock.patch.object(discovery, "scan_devkits", return_value=[]), \
                     mock.patch.object(fs, "_resolve_ip", side_effect=lambda h, p: frame.ip(h)), \
                     mock.patch.object(fs, "_tcp_probe", side_effect=lambda ip, p, t: (bool(frame.open(ip, p)), 1)), \
                     mock.patch.object(fc, "fetch_login", return_value="steamos"), \
@@ -179,18 +178,14 @@ class EveryAddress(unittest.TestCase):
         link = mock.Mock(state={"network": {"id": "n"}})
         link.reg.devices.return_value = [{"alias": "frame", "port": 2222, "addresses": [{"host": "192.168.1.50"}]}]
         up = {(V4, 2222), (V4, DEVKIT), ("192.168.1.70", 22)}
-        for scanned in (False, True):
-            ips = [V4, "192.168.1.70"]
-            with self.subTest(scanned=scanned), \
-                    mock.patch.object(discovery, "discover_devkit", return_value=[] if scanned else [{"host": None, "ips": [ip], "prefill": []} for ip in ips]), \
-                    mock.patch.object(discovery, "scan_devkits", return_value=ips), \
-                    mock.patch.object(fs, "_resolve_ip", side_effect=lambda h, p: None if h == "frame.local" else h), \
-                    mock.patch.object(fs, "_tcp_probe", side_effect=lambda ip, p, t: ((ip, p) in up, 1)), \
-                    mock.patch.object(fc, "fetch_login", return_value="steamos"), \
-                    mock.patch.object(fs, "threading", types.SimpleNamespace(Thread=NoThread)), \
-                    tempfile.TemporaryDirectory() as d:
-                rows = fs.discover_headsets(port=2222, timeout=30, ssh_dir=Path(d) / "ssh", link=link)["candidates"]
-            self.assertEqual({(r["host"], r["port"]) for r in rows if r["ssh_reachable"]}, {(V4, 2222), ("192.168.1.70", 22)})
+        with mock.patch.object(discovery, "discover_devkit", return_value=[{"host": None, "ips": [ip], "prefill": []} for ip in (V4, "192.168.1.70")]), \
+                mock.patch.object(fs, "_resolve_ip", side_effect=lambda h, p: None if h == "frame.local" else h), \
+                mock.patch.object(fs, "_tcp_probe", side_effect=lambda ip, p, t: ((ip, p) in up, 1)), \
+                mock.patch.object(fc, "fetch_login", return_value="steamos"), \
+                mock.patch.object(fs, "threading", types.SimpleNamespace(Thread=NoThread)), \
+                tempfile.TemporaryDirectory() as d:
+            rows = fs.discover_headsets(port=2222, timeout=30, ssh_dir=Path(d) / "ssh", link=link)["candidates"]
+        self.assertEqual({(r["host"], r["port"]) for r in rows if r["ssh_reachable"]}, {(V4, 2222), ("192.168.1.70", 22)})
 
 
 # What a network tool prints for one headset: its name, IPv4 addresses and IPv6 addresses.
@@ -255,7 +250,6 @@ class WhatTheWizardFillsIn(unittest.TestCase):
                     mock.patch.object(fc, "run_for", side_effect=tool_output), mock.patch.object(discovery, "run_for", side_effect=tool_output), \
                     mock.patch.object(discovery.frame_mdns, "browse", return_value=[(f"{n}.local", [*a, *b]) for n, (a, b) in headsets.items()]), \
                     mock.patch.object(discovery.frame_mdns, "resolve", return_value=[]), \
-                    mock.patch.object(discovery, "scan_devkits", return_value=[i for i, what in open_.items() if what != "ssh" and ":" not in i]), \
                     mock.patch.object(fs, "_resolve_ip", side_effect=lambda h, p: ip(h)), \
                     mock.patch.object(fs, "_tcp_probe", side_effect=lambda i, p, t: (True, 1) if probe(i, p)[p == DEVKIT] else (False, None)), \
                     mock.patch.object(fc, "fetch_login", return_value="steamos"), \
@@ -266,7 +260,7 @@ class WhatTheWizardFillsIn(unittest.TestCase):
             self.assertEqual(marked, [expected] if expected else [], rows)
             count, filled, more = count + 1, filled + bool(marked), more + (len(rows) > len(marked))
             for r in rows:  # by itself, never one of these
-                if r["source"] == "scan" or ":" in r["host"] or (r["host"] == last and "last" in known and "two" not in ad):
+                if ":" in r["host"] or (r["host"] == last and "last" in known and "two" not in ad):
                     self.assertFalse(r["prefill"], r)
         self.assertEqual(count, 3 * 6 * 7 * 4 * 3)
         self.assertGreater(min(filled, more), 300)  # the table is about something
@@ -277,7 +271,7 @@ class WhatTheWizardFillsIn(unittest.TestCase):
         for config, typed, up, expected in ((block, [], {"192.168.1.51"}, ("192.168.1.51", 2200)), ("", ["192.168.1.52"], set(), ("192.168.1.52", 22)),
                                             (block, ["192.168.1.52"], {"192.168.1.51"}, ("192.168.1.51", 2200)), (block, [], set(), None)):
             with self.subTest(config=bool(config), typed=typed), tempfile.TemporaryDirectory() as d, \
-                    mock.patch.object(discovery, "discover_devkit", return_value=[]), mock.patch.object(discovery, "scan_devkits", return_value=[V4]), \
+                    mock.patch.object(discovery, "discover_devkit", return_value=[]), \
                     mock.patch.object(fs, "_resolve_ip", side_effect=lambda h, p: None if h[0].isalpha() else h), \
                     mock.patch.object(fs, "_tcp_probe", side_effect=lambda ip, p, t: (ip in up and p != DEVKIT, 1)):
                 (Path(d) / "config").write_text(config, encoding="utf-8")
