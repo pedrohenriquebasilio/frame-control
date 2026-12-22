@@ -301,7 +301,8 @@ def lan_ips():
     """This computer's private IPv4 addresses on its own links, where the built-in mDNS query is sent. The
     one towards the router comes first."""
     rows, router = _interfaces(), gateway()[0]
-    found = [(local_ip(router) if router else None) or local_ip(), *(ip for ip, name, tunnel in rows if not tunnel and not CONTAINER.match(name))]
+    found = [(local_ip(router) if router else None) or local_ip(),
+             *(ip for ip, name, tunnel in rows if not tunnel and not CONTAINER.match(name))]
     if frame_host.WINDOWS:
         found += [ip for ip, _, _ in rows]
     out = []

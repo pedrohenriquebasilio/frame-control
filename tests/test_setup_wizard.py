@@ -366,8 +366,10 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
             {"host": "192.168.1.51", "last_ip": "192.168.1.52", "last_ip_network": "n-home"}]}]
         frame = {"host": "frame.local", "ips": ["192.168.1.53"], "prefill": []}
         for up in ((), ("192.168.1.53",)):
-            self.discover([frame], up=up, names={"frame.local": "192.168.1.54"}, extra_hosts=["192.168.1.55"], link=link)
+            with mock.patch.object(socket, "create_connection", side_effect=OSError) as other:  # past the stand-ins
+                self.discover([frame], up=up, names={"frame.local": "192.168.1.54"}, extra_hosts=["192.168.1.55"], link=link)
             self.assertEqual(self.asked, {f"192.168.1.{n}" for n in (51, 52, 53, 54, 55)})
+            other.assert_not_called()
 
     def test_devkit_service_ranks_above_an_open_ssh_port(self):
         def probe(ip, port, timeout):

@@ -70,8 +70,8 @@ Discovery only suggests an address. It never proves which headset is there.
   Settings (**Settings → Internet**).
 - **Find on this network** scans the network your router is on if the headset's SSH key is
   saved, unless an IPv4 address has already shown that key. So it can scan even though the
-  saved name answered over IPv6. It tries the headset's SSH port at each address and lists the ones that show
-  the saved key. They don't need to answer on port 32000.
+  saved name answered over IPv6. It tries the headset's SSH port at each address and lists
+  the ones that show the saved key. They don't need to answer on port 32000.
 - If you choose **Pair with SSH password in Terminal instead** with an address in the field,
   the wizard first shows the address and port the terminal will connect to, and asks. The
   default is Cancel, which opens nothing. Without an address, the terminal looks for the

@@ -86,7 +86,6 @@ class Discovery(unittest.TestCase):
             browse.assert_called_once()
 
 
-
 def packet(*records, flags=0x8400, counts=None):
     """An mDNS reply holding (name, type, value) records, or bytes as they are."""
     def wire(name):
