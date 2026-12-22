@@ -31,7 +31,7 @@ const ctx = vm.createContext({
   $,
   confirm: () => { confirms++; return true; },
   onHeadset: () => '',
-  devGen: 0,
+  headsetSwitches: 0,
   api: (path, body) => {
     assert.equal(path, '/api/headset');
     if (!body) return new Promise((resolve, reject) => statusRequests.push({resolve, reject}));

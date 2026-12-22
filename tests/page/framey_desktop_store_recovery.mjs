@@ -38,7 +38,7 @@ function fixture(storage=new Map(),denied=false) {
       return new Promise((resolve,reject)=>requests.push({path,resolve,reject}));},
     confirm:message=>{confirms.push(message);return true;},
     setTimeout:callback=>setImmediate(callback),
-    devGen:0,installing:new Set(),queued:new Set(),jobsRunning:0,showJobs(){},log(){},toast(){},loadQueue(){}});
+    installing:new Set(),queued:new Set(),jobsRunning:0,showJobs(){},log(){},toast(){},loadQueue(){}});
   vm.runInContext(store+runJob,ctx);
   const call=expression=>vm.runInContext(expression,ctx);
   const take=path=>{const index=requests.findIndex(r=>r.path===path);assert.ok(index>=0,'missing '+path);return requests.splice(index,1)[0];};
@@ -137,7 +137,7 @@ assert.equal(denied.call('jobsRunning'),0);
 pending=denied.change();const switchingId=denied.posts.at(-1).body.requestId;
 denied.take('/api/decky/plugin').resolve({job:switchingId});
 const polling=await denied.next('/api/job?id='+switchingId);
-denied.ctx.window.connDevice='another-private-frame';denied.ctx.devGen++;polling.resolve({done:true,queued:false,result:{}});
+denied.ctx.window.connDevice='another-private-frame';denied.call('headsetSwitches++');polling.resolve({done:true,queued:false,result:{}});
 await pending;assert.equal(denied.requests.length,0);  // the other headset isn't this job's to read
 await denied.refresh();denied.assertLocked();
 assert.equal(denied.$('deckyPluginJobCheck').disabled,true);

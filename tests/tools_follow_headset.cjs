@@ -333,6 +333,21 @@ for (const title of ['Update a plugin', 'Update Decky', 'Update the VR panel']) 
     p.ui.destroy();
   });
 
+  test(`${title}: an edited address of the same headset doesn't stop it from being read again`, async () => {
+    const { p, button } = await ready(row);
+    button.onclick();
+    await p.heard; await settle();
+    for (const info of Object.values(p.info)) info.version = '2';
+    p.edited(); p.arrive('A');  // before the page asks how the job went
+    await settle();
+    p.timers.splice(0).forEach(run => run());
+    await settle();
+    assert.equal(count(p), 2);
+    assert.match(p.$(state).textContent, new RegExp(tool === 'decky' ? 'Decky 2' : '2'));
+    assert.equal(find(p).disabled, false);
+    p.ui.destroy();
+  });
+
   for (const end of ['is done', 'is refused']) for (const now of ['B', 'A']) {
     test(`${title}: one that ${end} after a switch ${now === 'B' ? 'to another headset' : 'there and back'} reads nothing`, async () => {
       const { p, button } = await ready(row);
