@@ -134,6 +134,29 @@ test('import-existing scan, selection, cancel, import, and filtering in Installe
   assert.match(f.el('andApps').innerHTML, /Nothing matches/);
 });
 
+test('failed and empty rescans clear the previous selection and guidance', async () => {
+  const { f, storeUI } = setup(async () => ({
+    scan_token: 'first', candidates: [{ id: 'one', name: 'Player', recommended: true }],
+  }));
+  await storeUI.openExistingImport();
+  assert.equal(f.el('existingImportGo').disabled, false);
+
+  f.context.api = async () => { throw new Error('Disconnected'); };
+  await storeUI.scanExistingApps();
+  assert.match(f.el('existingImportError').textContent, /Disconnected/);
+  assert.match(f.el('existingImportStatus').textContent, /Rescan/);
+  assert.equal(f.el('existingImportSelectionNote').textContent, '');
+  assert.equal(f.el('existingImportGo').disabled, true);
+  assert.equal(f.el('existingImportList').innerHTML, '');
+
+  f.context.api = async () => ({ scan_token: 'second', candidates: [] });
+  await storeUI.scanExistingApps();
+  assert.equal(f.el('existingImportError').hidden, true);
+  assert.match(f.el('existingImportStatus').textContent, /0 ready/);
+  assert.equal(f.el('existingImportSelectionNote').textContent, '');
+  assert.equal(f.el('existingImportGo').disabled, true);
+});
+
 test('headset switch mid-scan discards stale discovery results and closes modal', async () => {
   const pending = deferred();
   const { f, storeUI } = setup(async (path, body) => {

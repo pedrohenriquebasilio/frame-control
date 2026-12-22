@@ -507,7 +507,7 @@
 
   <div class="page" data-page="tools">
 <div class="workspace-heading"><div><a href="#tools" id="toolBack" class="workspace-link" hidden>← All tools</a><h1 id="toolTitle">Tools</h1><p id="toolSubtitle">Choose a task for your Frame.</p></div></div>
-<div id="toolDirectory"><section class="tool-group"><h2>Content & files</h2><div class="quick-routes"><a href="#transfer"><span>Send to Frame</span><small>Add files, APKs or your own games</small></a><a href="#media"><span>Media player</span><small>Play your own videos and media</small></a><a href="#linuxApps"><span>Linux apps</span><small>Install and manage desktop apps</small></a></div></section><section class="tool-group"><h2>Play & control</h2><div class="quick-routes"><a href="#capture"><span>Capture & Live</span><small>See and control the headset view</small></a><a href="#pad" title="Type on the headset (T)"><span>Type on the headset</span><small>Keyboard, trackpad and clipboard</small></a><a href="#panels"><span>Panel switcher</span><small>Bring an open panel into view</small></a><a href="#vrTools"><span>VR tools</span><small>Performance HUD and VR utilities</small></a><a href="#travel"><span>Travel mode</span><small>Steadier tracking on planes and trains</small></a><a href="#comfort"><span>Family & comfort</span><small>Session reminders and breaks</small></a><a href="#phone"><span>Phone notifications</span><small>Android notifications and calls in the headset</small></a><a href="#macview" id="macToolLink" hidden><span>Mac in the headset</span><small>Share Mac windows and displays</small></a><a href="#steamPipewire" id="steamPipewireLink" hidden><span>Steam desktop sharing</span><small>Linux: launch Steam or re-pick a screen</small></a><a href="#macview" id="pcToolLink" hidden><span>PC in the headset</span><small>Experimental: share this PC's screen</small></a></div></section><section class="tool-group" id="wirelessToolGroup" hidden><h2>This PC</h2><div class="quick-routes"><a href="#wireless"><span>Wireless Adapter doctor</span><small>Read-only Windows adapter and interference checks</small></a></div></section><section class="tool-group"><h2>Your Frame</h2><div class="quick-routes"><a href="#powerReport"><span>Power &amp; heat report</span><small>Read-only observation and offline downloads</small></a><a href="#storage"><span>Game storage</span><small>Free space and Steam install sizes</small></a><a href="#backup" id="backupToolLink"><span>Backup &amp; recovery</span><small>Save games and settings, restore after a reset</small></a></div><a class="workspace-link" href="#settings">Connection, display &amp; preferences →</a></section><section class="tool-group"><h2>Modding & extensions</h2><div class="quick-routes"><a href="#extensions"><span>Extensions</span><small>Add local tools to Frame Control</small></a><a href="#decky"><span>Decky Loader</span><small>Experimental Steam plugin loader</small></a><a href="#headsetPanel"><span>Frame Control in VR</span><small>Open tools inside the headset</small></a></div></section><section class="tool-group"><h2>Assistant</h2><a class="workspace-link" href="/assistant">Open assistant &amp; AI agents →</a><p class="sub">Use your own model endpoint or review a proposed MCP action.</p></section></div>
+<div id="toolDirectory"><section class="tool-group"><h2>Content & files</h2><div class="quick-routes"><a href="#transfer"><span>Send to Frame</span><small>Add files, APKs or your own games</small></a><a href="#media"><span>Media player</span><small>Play your own videos and media</small></a><a href="#linuxApps"><span>Linux apps</span><small>Install and manage desktop apps</small></a></div></section><section class="tool-group"><h2>Play & control</h2><div class="quick-routes"><a href="#capture"><span>Capture & Live</span><small>See and control the headset view</small></a><a href="#pad" title="Type on the headset (T)"><span>Type on the headset</span><small>Keyboard, trackpad and clipboard</small></a><a href="#panels"><span>Panel switcher</span><small>Bring an open panel into view</small></a><a href="#vrTools"><span>VR tools</span><small>Performance HUD and VR utilities</small></a><a href="#travel"><span>Travel mode</span><small>Steadier tracking on planes and trains</small></a><a href="#comfort"><span>Family & comfort</span><small>Session reminders and breaks</small></a><a href="#phone"><span>Phone notifications</span><small>Android notifications and calls in the headset</small></a><a href="#macview" id="macToolLink" hidden><span>Mac in the headset</span><small>Share Mac windows and displays</small></a><a href="#steamPipewire" id="steamPipewireLink" hidden><span>Steam desktop sharing</span><small>Linux: launch Steam or re-pick a screen</small></a><a href="#macview" id="pcToolLink" hidden><span>PC in the headset</span><small>Experimental: share this PC's screen</small></a></div></section><section class="tool-group" id="wirelessToolGroup" hidden><h2>This PC</h2><div class="quick-routes"><a href="#wireless"><span>Wireless Adapter doctor</span><small>Read-only Windows adapter and interference checks</small></a></div></section><section class="tool-group"><h2>Your Frame</h2><div class="quick-routes"><a href="#powerReport"><span>Power &amp; heat report</span><small>Read-only observation and offline downloads</small></a><a href="#storage"><span>Game storage</span><small>Free space and Steam install sizes</small></a><a href="#backup" id="backupToolLink"><span>Backup &amp; recovery</span><small>Back up saves, preview the desktop or return to VR</small></a></div><a class="workspace-link" href="#settings">Connection, display &amp; preferences →</a></section><section class="tool-group"><h2>Modding & extensions</h2><div class="quick-routes"><a href="#extensions"><span>Extensions</span><small>Add local tools to Frame Control</small></a><a href="#decky"><span>Decky Loader</span><small>Experimental Steam plugin loader</small></a><a href="#headsetPanel"><span>Frame Control in VR</span><small>Open tools inside the headset</small></a></div></section><section class="tool-group"><h2>Assistant</h2><a class="workspace-link" href="/assistant">Open assistant &amp; AI agents →</a><p class="sub">Use your own model endpoint or review a proposed MCP action.</p></section></div>
   <div class="grid-3" id="toolWorkspace">
   <section class="panel" id="extensions">
     <div class="shelf-head"><h2>Extensions</h2><span class="spacer"></span><button class="small" id="extensionsRefresh">Refresh</button></div>
@@ -923,7 +923,22 @@
     </section>
 
     <section class="panel" id="backup" hidden>
-      <div class="shelf-head"><h2>Back up the Frame</h2><span class="spacer"></span>
+      <div class="shelf-head"><h2>Desktop &amp; return to VR</h2><span class="spacer"></span>
+        <button class="small" id="sessionCheck">Check</button></div>
+      <div role="status" aria-live="polite">
+        <div id="sessionState">Check the current mode and what SteamOS will start next time.</div>
+        <div class="sub" id="sessionBoot"></div>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button class="small" id="sessionPreview" disabled>Preview desktop once · 3 min</button>
+        <button class="small" id="sessionRevert" hidden>Close preview now</button>
+        <span class="sub" id="sessionTimer"></span>
+        <button class="small action" id="sessionGame" disabled>Return to Game Mode</button>
+      </div>
+      <div class="hint"><span id="sessionHint">Preview opens a temporary desktop panel inside VR without changing startup.</span>
+        <a href="https://github.com/saphid/frame-control/blob/main/docs/backup-and-recovery.md#stuck-in-desktop-mode" target="_blank" rel="noopener">Recovery steps ↗</a></div>
+
+      <div class="shelf-head" style="margin-top:20px"><h2>Back up the Frame</h2><span class="spacer"></span>
         <button class="small" id="backupFolder">Open backups folder</button></div>
       <div class="sub" id="backupSource">Select a headset to back up to this computer.</div>
       <p class="sub">Copy supported saves and settings to a dated folder on this computer. Close games and apps first.
@@ -949,14 +964,6 @@
         your Android apps. Then restore. Unavailable items are skipped. Replaced files are
         kept on the headset in ~/.local/share/frame-control/restore-previous, and each Android app keeps its latest
         previous folder beside the restored data.</div>
-
-      <div class="shelf-head" style="margin-top:20px"><h2>Stuck in Desktop Mode?</h2><span class="spacer"></span>
-        <button class="small" id="sessionCheck">Check</button></div>
-      <div class="sub" id="sessionState">Check which mode the headset is in.</div>
-      <div class="row" style="margin-top:12px"><button class="small" id="sessionGame" disabled>Return to Game Mode</button></div>
-      <div class="hint">Uses Valve's supported Game Mode switch for this SteamOS build.
-        It closes the desktop and anything open in it. If the headset can't be reached, hold Power for 10 seconds to
-        restart it; <a href="https://github.com/saphid/frame-control/blob/main/docs/backup-and-recovery.md#stuck-in-desktop-mode" target="_blank">more ways back</a>.</div>
     </section>
 
     <section class="panel" id="macview" hidden>
@@ -3458,7 +3465,7 @@ function backupConnection() {
   }
   if (sessionTarget && !sameBackupTarget(target, sessionTarget)) {
     sessionTarget = null;
-    $("sessionGame").disabled = true;
+    resetSession();
     $("sessionState").textContent = "The connection changed. Check the selected headset again.";
   }
 }
@@ -3555,39 +3562,111 @@ $("restorePlan").onclick = async e => {
       (r.skipped?.length ? `<button class="small" data-backup-plan="${esc(name)}">Review again</button>` : "");
   } finally { backupBusy = false; $("backupProgress").textContent = ""; }
 };
-const SESSION_TEXT = {game: "Game Mode is running. Close a desktop panel from the Steam dashboard.",
-  desktop: "Desktop Mode is running. Save your work before switching.",
-  unknown: "Couldn’t identify the session. Check again or use the guide below."};
-$("sessionCheck").onclick = async e => {
-  const target = restoreTarget();
+const SESSION_TEXT = {
+  game: "Game Mode (VR) is running.",
+  desktop: "Full Desktop Mode is running.",
+  unknown: "Can’t identify the current mode. Check again or use the recovery steps."
+};
+function startupText(configured) {
+  switch (configured) {
+    case "gamescope-wayland.desktop": case "gamescope.desktop":
+      return "Next restart · Game Mode (VR) is selected.";
+    case "plasma.desktop": case "plasmawayland.desktop":
+      return "Next restart · Desktop Mode is selected. Restarting alone may bring you back to the desktop.";
+    case "plasma-steamos-oneshot.desktop": case "plasma-steamos-wayland-oneshot.desktop":
+      return "Next restart · Desktop Mode is selected for one login. Check again after signing in.";
+    default:
+      return "Next restart · Unknown. Don’t rely on restarting to get back to VR.";
+  }
+}
+let previewTimer, previewId;
+function resetSession() {
+  clearInterval(previewTimer);
+  previewId = null;
+  $("sessionBoot").textContent = $("sessionTimer").textContent = "";
+  $("sessionHint").textContent = "If disconnected, reconnect and check again. A timed preview still closes on its own.";
+  $("sessionPreview").disabled = $("sessionGame").disabled = true;
+  $("sessionPreview").hidden = $("sessionGame").hidden = false;
+  $("sessionRevert").hidden = true;
+}
+function showSession(s, target) {
+  let message = SESSION_TEXT[s.mode] || SESSION_TEXT.unknown;
+  $("sessionBoot").textContent = startupText(s.configured);
+  $("sessionGame").disabled = s.mode !== "desktop" || !s.selector;
+  $("sessionPreview").disabled = !s.can_preview;
+  $("sessionPreview").hidden = s.mode !== "game" || !!s.preview?.id;
+  $("sessionGame").hidden = s.mode === "game";
+  if (s.mode === "desktop") {
+    message += s.selector ? " Save your work before returning to VR." : " No supported switch found. Use the recovery steps.";
+    $("sessionHint").textContent = "Returning to Game Mode closes the desktop and its apps. Check again after switching to see what will start next time.";
+  }
+  if (s.preview?.id) {
+    previewId = s.preview.id;
+    $("sessionRevert").hidden = false;
+    message += " Save your work before the preview closes.";
+    $("sessionHint").textContent = "If the screen goes blank, wait. The headset closes this panel automatically, even if this computer disconnects. Startup stays unchanged.";
+    const end = Date.now() + s.preview.seconds * 1000;
+    const tick = () => {
+      const left = Math.ceil((end - Date.now()) / 1000);
+      if (left <= 0) {
+        clearInterval(previewTimer);
+        $("sessionRevert").hidden = true;
+        $("sessionTimer").textContent = "Time up. Check again to verify the panel closed.";
+        if (s.preview.seconds > 0) setTimeout(() => {
+          if (sessionTarget === target && sameBackupTarget(restoreTarget(), target) && previewId === s.preview.id)
+            sessionAction("session");
+        }, 2000);
+        return;
+      }
+      $("sessionTimer").textContent = `Closes in about ${left}s`;
+    };
+    previewTimer = setInterval(tick, 1000);
+    tick();
+  } else if (s.mode === "game") {
+    $("sessionHint").textContent = "Preview opens a desktop panel inside VR without changing startup. It closes after 3 minutes, even if this computer disconnects.";
+    if (s.plasma || s.nested_desktop) message += " Close the desktop panel from the Steam dashboard.";
+    else if (!s.can_preview) message += " Timed preview unavailable on this session.";
+  }
+  $("sessionState").textContent = `${target.destination} · ${message}`;
+}
+async function sessionAction(action, prompt) {
+  const target = action === "session" ? restoreTarget() : sessionTarget;
+  if ($("sessionCheck").disabled) return;
+  if (prompt) {
+    if (!sameBackupTarget(restoreTarget(), target) || backupBusy) return;
+    if (!await confirm(`${target.destination} · ${prompt}`)) return;
+    if (sessionTarget !== target || !sameBackupTarget(restoreTarget(), target) || backupBusy) return;
+  }
+  const body = {action};
+  if (prompt) Object.assign(body, {confirm:true, attempt:target.status});
+  if (action === "desktop-revert") body.preview = previewId;
   sessionTarget = target;
-  $("sessionGame").disabled = true;
+  resetSession();
   if (!target) {
     $("sessionState").textContent = "Connect the headset, then check again.";
     return;
   }
-  e.currentTarget.disabled = true;
+  $("sessionCheck").disabled = true;
   $("sessionState").textContent = `Checking ${target.destination}…`;
   try {
-    const s = await api("/api/backup", {action: "session"}, target.device);
-    if (sessionTarget !== target) return;
-    $("sessionState").textContent = `${target.destination} · ${SESSION_TEXT[s.mode] || SESSION_TEXT.unknown}` +
-      (s.mode === "desktop" && !s.selector ? " Use the manual steps below for this SteamOS version." : "");
-    $("sessionGame").disabled = s.mode !== "desktop" || !s.selector;
-  } catch {
-    if (sessionTarget === target) $("sessionState").textContent = `Couldn’t reach ${target.destination}. Reconnect and check again.`;
+    const s = await api("/api/backup", body, target.device);
+    if (sessionTarget !== target || !sameBackupTarget(restoreTarget(), target)) return;
+    if (action === "gamemode") {
+      $("sessionState").textContent = s.switched === false ? s.message :
+        "Return requested. Check again to verify VR and the next restart.";
+    } else showSession(s, target);
+  } catch (error) {
+    if (sessionTarget === target) $("sessionState").textContent =
+      `${target.destination} · ${backupMessage(error.message, "Couldn’t verify the mode.")} Reconnect and check again.`;
   } finally { $("sessionCheck").disabled = false; }
-};
-$("sessionGame").onclick = async () => {
-  const target = sessionTarget;
-  if (!sameBackupTarget(restoreTarget(), target) || backupBusy) return;
-  if (!confirm(`Return ${target.destination} to Game Mode?\n\nThis closes the desktop and any apps open in it.`)) return;
-  $("sessionGame").disabled = true;
-  const r = await act("Return to Game Mode", () => api("/api/backup", {
-    action: "gamemode", confirm: true, attempt: target.status
-  }, target.device));
-  if (sessionTarget === target) $("sessionState").textContent = r?.message || "Check the headset before trying again.";
-};
+}
+$("sessionCheck").onclick = () => sessionAction("session");
+$("sessionPreview").onclick = () => sessionAction("desktop-preview",
+  "Preview the desktop once? The panel and its apps close after 3 minutes. Unsaved work may be lost. Startup stays unchanged.");
+$("sessionRevert").onclick = () => sessionAction("desktop-revert",
+  "Close the preview and its apps now? Save your work first.");
+$("sessionGame").onclick = () => sessionAction("gamemode",
+  "Return to Game Mode? This closes the desktop and all its apps. Check the startup setting again after switching.");
 
 // ---- Mac in the headset: windows and displays as panels (ui/frame_macview.py) ----
 let mvSeq = 0, mvTimer = 0, mvPcAsked = false;

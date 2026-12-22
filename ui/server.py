@@ -2495,7 +2495,7 @@ def backup_action(body):
             frame_backup.backup_path(body.get("name"))  # refused before anything reads or runs
         except frame_backup.BackupError as e:
             raise Failure(str(e), 400)
-    if action in ("gamemode", "restore") and body.get("confirm") is not True:
+    if action in ("gamemode", "restore", "desktop-preview", "desktop-revert") and body.get("confirm") is not True:
         raise Failure("Confirm first: this changes the headset", 400)
     if action == "list":
         return frame_backup.list_backups()
@@ -2512,12 +2512,27 @@ def backup_action(body):
             if "attempt" in body and not _backup_connected(device, body["attempt"]):
                 raise Failure("The connection changed. Check the selected headset and try again.", 409)
 
-    if action == "gamemode":
-        check_target()
+    if action in ("gamemode", "desktop-preview", "desktop-revert"):
         if not _backup_lock.acquire(blocking=False):
             raise Failure("Wait for the backup or restore to finish.", 409)
         try:
-            return frame_backup.return_to_game_mode(confirmed=True, check_target=check_target)
+            if action == "gamemode":
+                check_target()
+                return frame_backup.return_to_game_mode(confirmed=True, check_target=check_target)
+            args = []
+            if action == "desktop-revert":
+                token = body.get("preview")
+                if not isinstance(token, str) or not re.fullmatch("[0-9a-f]{32}", token):
+                    raise Failure("Check the desktop preview again.", 400)
+                args.append(token)
+            route = LINK.status_route(agent_target()["id"], body.get("attempt")) if LINK else None
+            if not route:
+                raise Failure("The connection changed. Check the selected headset again.", 409)
+            alias, opts = route
+            command = (*MUX_BASE, "-o", "ControlPath=none", *opts, *SSH_TAIL, alias)
+            return _parse_remote_dict(ssh(frame_backup.remote_command(action, *args, via_stdin=True),
+                                          stdin=frame_backup.REMOTE.read_text(encoding="utf-8"),
+                                          route=command, timeout=60))
         finally:
             _backup_lock.release()
     if action == "open":
