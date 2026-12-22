@@ -214,6 +214,34 @@ extension FrameSettings {
     }
 }
 
+/// The link of a reconnect under way, from the login until the page is ready. A link that dies
+/// without an error, as when iOS suspends the app, would leave that reconnect waiting for good:
+/// copying and starting the server have no time limit. A pairing is never recorded here, so
+/// nothing here can interrupt one.
+@MainActor
+final class ReconnectWatch {
+    private var links = 0
+    private var link: (id: Int, answers: () async -> Bool, close: () async -> Void)?
+
+    func watch(answers: @escaping () async -> Bool, close: @escaping () async -> Void) {
+        links += 1
+        link = (links, answers, close)
+    }
+
+    func stop() { link = nil }
+
+    /// Asked when the app comes back. True once if the link is dead and still the one in use:
+    /// the reconnect must start again. A reconnect whose link answers is left to finish.
+    func mustRestart() async -> Bool {
+        guard let watched = link else { return false }
+        let answers = await watched.answers()
+        guard !answers, link?.id == watched.id else { return false }
+        link = nil
+        Task { await watched.close() }  // ends whatever still waits on it
+        return true
+    }
+}
+
 /// Address rules, kept free of sockets.
 enum FrameNetwork {
     struct Interface: Equatable {

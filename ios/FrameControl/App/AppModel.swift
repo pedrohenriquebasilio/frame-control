@@ -37,6 +37,7 @@ final class AppModel: ObservableObject {
     private var server: HeadsetServer?
     private var forwarder: PortForwarder?
     private var attempt = 0
+    private let reconnect = ReconnectWatch()
 
     private static let settingsKey = "frame.settings"
     private static let hostKeyKey = "frame.hostKey"
@@ -131,7 +132,7 @@ final class AppModel: ObservableObject {
                  needsPairing: failure?.needsPairing ?? false)
             return
         }
-        await connect()
+        await connect(pairing: true)
     }
 
     /// For someone who added this phone's key to the Frame themselves: no password.
@@ -168,7 +169,7 @@ final class AppModel: ObservableObject {
         }
         UserDefaults.standard.removeObject(forKey: Self.lastIPKey)
         save(target)
-        await connect()
+        await connect(pairing: true)
     }
 
     /// The user agreed that the headset with a different key is theirs.
@@ -225,12 +226,14 @@ final class AppModel: ObservableObject {
     /// attempt started (or the user went back to setup) closes what it made and stops.
     private func invalidate() {
         attempt += 1
+        reconnect.stop()
         retrying = false
         webRecoveryMessage = nil
     }
 
     /// quiet: a background retry, which leaves the failure screen up until it works.
-    func connect(quiet: Bool = false) async {
+    /// pairing: the last step of a pairing, which nothing but the user may start again.
+    func connect(quiet: Bool = false, pairing: Bool = false) async {
         guard let settings else {
             phase = .setup
             return
@@ -282,6 +285,7 @@ final class AppModel: ObservableObject {
                 throw notFound(outcome, settings: settings)
             }
             discovery.stop()
+            if !pairing { reconnect.watch(answers: { await l.answers() }, close: { await l.close() }) }
             remember(target, for: settings)
             let dir = try await HeadsetServer.deploy(bundle, over: l) { s in Task { @MainActor in step(s) } }
             guard current() else { throw CancellationError() }
@@ -296,6 +300,7 @@ final class AppModel: ObservableObject {
                 throw FrameFailure("Frame Control on the headset stopped. \(tail.suffix(200))")
             }
             // Only now does this attempt's connection become the app's.
+            reconnect.stop()
             self.link = l
             self.server = server
             self.forwarder = f
@@ -319,6 +324,7 @@ final class AppModel: ObservableObject {
             forwarder?.stop()
             if let link { await link.close() }  // ends its server too
             guard current(), !(error is CancellationError) else { return }
+            reconnect.stop()
             let failure = error as? FrameFailure
             let needsPairing = failure?.needsPairing ?? false
             let delay: Double?
@@ -404,7 +410,9 @@ final class AppModel: ObservableObject {
             // A changed identity or a refused login needs the user, not another try.
             // The one scan that may still be due (retrying) stays behind the failure screen.
             if settings != nil, !needsPairing || retrying { Task { await connect(quiet: needsPairing) } }
-        default:
+        case .connecting:
+            Task { if await reconnect.mustRestart() { await connect() } }
+        case .setup:
             break
         }
     }

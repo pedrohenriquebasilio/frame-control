@@ -101,6 +101,103 @@ final class NativeSessionTests: XCTestCase {
 
 }
 
+/// A connection attempt as AppModel runs one: a new attempt replaces the one before, and copying
+/// the server waits on the link with no time limit.
+@MainActor
+final class ReconnectWatchTests: XCTestCase {
+    private final class Link {
+        var alive = true, closed = false
+        var probe: CheckedContinuation<Void, Never>?
+        /// Like FrameLink.answers: a dead link says so only after a while.
+        func answers() async -> Bool {
+            if !alive { await withCheckedContinuation { probe = $0 } }
+            return alive
+        }
+    }
+
+    private let watch = ReconnectWatch()
+    private var attempts: [Link] = []
+
+    private func connect(pairing: Bool = false) -> Link {
+        watch.stop()  // as invalidate() does
+        let link = Link()
+        attempts.append(link)
+        if !pairing { watch.watch(answers: { await link.answers() }, close: { link.closed = true }) }
+        return link
+    }
+
+    /// The app comes back to the foreground.
+    private func resume() -> Task<Void, Never> {
+        Task { if await watch.mustRestart() { _ = connect() } }
+    }
+
+    private func settle() async { for _ in 0..<20 { await Task.yield() } }
+
+    func testAReconnectWhoseLinkDiedInTheBackgroundStartsAgain() async {
+        let first = connect()
+        first.alive = false  // the link dies while the app is suspended, without an error
+        await settle()
+        XCTAssertEqual(attempts.count, 1, "Nothing ends that attempt by itself")
+        let back = resume()
+        await settle()
+        first.probe?.resume()
+        await back.value
+        await settle()
+        XCTAssertEqual(attempts.count, 2)
+        XCTAssertTrue(first.closed, "What still waits on the dead link must end")
+        XCTAssertFalse(attempts[1].closed)
+        // The new one is healthy, so coming back again leaves it alone.
+        await resume().value
+        XCTAssertEqual(attempts.count, 2)
+    }
+
+    func testAReconnectWhoseLinkAnswersIsLeftToFinish() async {
+        let first = connect()
+        await resume().value
+        XCTAssertEqual(attempts.count, 1)
+        XCTAssertFalse(first.closed)
+        watch.stop()  // the page is ready
+        first.alive = false
+        await resume().value
+        XCTAssertEqual(attempts.count, 1)
+    }
+
+    func testComingBackTwiceQuicklyStartsOneAttempt() async {
+        let first = connect()
+        first.alive = false
+        let once = resume()
+        await settle()
+        let probe = first.probe
+        let twice = resume()
+        await settle()
+        XCTAssertNotNil(probe)
+        probe?.resume()
+        await once.value
+        if let second = first.probe { second.resume() }
+        await twice.value
+        XCTAssertEqual(attempts.count, 2)
+    }
+
+    func testAPairingIsNeverInterrupted() async {
+        // Its own link is dead, or it began while an old reconnect's link was being asked.
+        let pairing = connect(pairing: true)
+        pairing.alive = false
+        await resume().value
+        XCTAssertEqual(attempts.count, 1)
+        XCTAssertFalse(pairing.closed)
+
+        let old = connect()
+        old.alive = false
+        let back = resume()
+        await settle()
+        let chosen = connect(pairing: true)
+        old.probe?.resume()
+        await back.value
+        XCTAssertEqual(attempts.count, 3, "The pairing stays the last attempt")
+        XCTAssertFalse(chosen.closed)
+    }
+}
+
 /// The rules in docs/finding-the-frame.md, with the network replaced.
 @MainActor
 final class FrameSearchTests: XCTestCase {
