@@ -164,6 +164,83 @@ class EveryAddress(unittest.TestCase):
                 self.assertTrue(frame.answers(*found) or found[1] == 22 and frame.answers(found[0], DEVKIT), found)
         self.for_every_frame(check)
 
+    def test_an_announcement_that_still_lists_another_frames_address(self):
+        """B's announcement still has an address that A has now. Neither may hide the other."""
+        other = "192.168.1.70"
+        for a_does, b_does, a_ips, order in itertools.product(
+                ("both", "devkit", "ssh"), ("both", "devkit", "ssh"), ([V4], [V4, V6]), (1, -1)):
+            with self.subTest(a=a_does, b=b_does, a_ips=a_ips, a_first=order == 1):
+                at = {V4: a_does, V6: a_does if V6 in a_ips else None, other: b_does}
+
+                def is_open(ip, port):
+                    return port == DEVKIT and at.get(ip) in ("both", "devkit") or port == 22 and at.get(ip) in ("both", "ssh")
+                lines = [f"=;wlan0;IPv4;{name};_steamos-devkit._tcp;local;{name}.local;{ip};32000;"
+                         for name, ips in (("frame-a", a_ips), ("frame-b", [V4, other]))[::order] for ip in ips]
+                with mock.patch.object(fc, "run_for", return_value="\n".join(lines)), \
+                        mock.patch.object(fc.shutil, "which", side_effect=lambda tool: tool if "avahi" in tool else None), \
+                        mock.patch.object(fc.frame_host, "which", side_effect=lambda tool: tool if "avahi" in tool else None), \
+                        mock.patch.object(fc, "scan_devkits", return_value=[]), \
+                        mock.patch.object(fs, "_resolve_ip", side_effect=lambda h, p: None if h.endswith(".local") else h), \
+                        mock.patch.object(fs, "_tcp_probe", side_effect=lambda ip, p, t: (is_open(ip, p), 1)), \
+                        mock.patch.object(fc, "fetch_login", return_value="steamos"), \
+                        mock.patch.object(fc, "resolved_ips", side_effect=lambda h: [] if h.endswith(".local") else [h]), \
+                        mock.patch.object(fc, "port_open", side_effect=lambda h, p=22, timeout=3: is_open(h, p)), \
+                        mock.patch.object(fc, "is_devkit", side_effect=lambda h, *a, **k: is_open(h, DEVKIT)), \
+                        mock.patch.object(fc, "say"), tempfile.TemporaryDirectory() as d:
+                    link = mock.Mock(state={})
+                    link.reg.path, link.reg.devices.return_value = Path("/nonexistent/devices.json"), []
+                    rows = fs.discover_headsets(timeout=1.0, ssh_dir=Path(d) / "ssh", link=link)["candidates"]
+                    found = fc.advertised_addresses(False)
+                answering = {r["ip"] for r in rows if r["devkit_reachable"] or r["ssh_reachable"]}
+                self.assertIn(other, answering, rows)
+                self.assertTrue(answering & set(a_ips), rows)
+                # Setup in a terminal sees more than one too, so it asks instead of picking one.
+                self.assertIn((other, 22), found)
+                self.assertGreater(len(found), 1, found)
+
+    def test_one_frame_heard_on_two_network_cards_is_one(self):
+        def heard(*cards):
+            text = "\n".join(f"=;{card};IPv{6 if ':' in ip else 4};frame;_steamos-devkit._tcp;local;{name}.local;{ip};32000;"
+                             for card, name, ips in cards for ip in ips)
+            with mock.patch.object(fc, "run_for", return_value=text), \
+                    mock.patch.object(fc.shutil, "which", side_effect=lambda tool: tool if "avahi" in tool else None), \
+                    mock.patch.object(fc.frame_host, "which", side_effect=lambda tool: tool if "avahi" in tool else None):
+                return fc.discover_devkit()
+        one = [{"host": "frame.local", "ips": [V4, V6]}]
+        self.assertEqual(heard(("wlan0", "frame", [V4, V6]), ("eth0", "frame", [V4, V6])), one)
+        self.assertEqual(heard(("wlan0", "frame", [V4]), ("eth0", "frame", [V4, V6])), one)
+        self.assertEqual(heard(("wlan0", "frame", [V6, V4]), ("eth0", "frame", [V4])), one)
+        # The same name on two networks can be two Frames.
+        self.assertEqual(heard(("wlan0", "frame", [V4]), ("eth0", "frame", ["10.0.0.5"])),
+                         [{"host": "frame.local", "ips": [V4]}, {"host": "frame.local", "ips": ["10.0.0.5"]}])
+        # Two Frames that both announce an address: it's listed, but as neither's.
+        self.assertEqual(heard(("wlan0", "a", [V4, V6]), ("wlan0", "b", [V4, "10.0.0.5"])),
+                         [{"host": "a.local", "ips": [V6]}, {"host": "b.local", "ips": ["10.0.0.5"]}, {"host": None, "ips": [V4]}])
+
+    def test_one_devkit_answer_holds_for_every_port_of_an_ip(self):
+        # The devkit service is asked once for each row, and one of those can go unanswered.
+        for missed in (1, 2):
+            asked = []
+
+            def probe(ip, port, timeout):
+                if port == DEVKIT and ip == V4:
+                    asked.append(ip)
+                    return len(asked) != missed, 1
+                return (ip, port) == (V4, 2222), 1
+            link = mock.Mock(state={"network": {"id": "n"}})
+            link.reg.path = Path("/nonexistent/devices.json")
+            link.reg.devices.return_value = [{"alias": "frame", "port": 2222, "addresses": [{"host": "192.168.1.50"}]}]
+            with self.subTest(missed=missed), \
+                    mock.patch.object(fc, "discover_devkit", return_value=[{"host": None, "ips": [V4]}]), \
+                    mock.patch.object(fc, "scan_devkits", return_value=[]), \
+                    mock.patch.object(fs, "_resolve_ip", side_effect=lambda h, p: None if h == "frame.local" else h), \
+                    mock.patch.object(fs, "_tcp_probe", side_effect=probe), \
+                    mock.patch.object(fc, "fetch_login", return_value="steamos"), tempfile.TemporaryDirectory() as d:
+                rows = fs.discover_headsets(timeout=1.0, ssh_dir=Path(d) / "ssh", link=link)["candidates"]
+                row, = [r for r in rows if r["ip"] == V4]
+                self.assertEqual((row["port"], row["ssh_reachable"], row["devkit_reachable"], row["login"]),
+                                 (2222, True, True, "steamos"))
+
     @contextlib.contextmanager
     def ssh_folder(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(fc, "SSH_DIR", Path(d)), \

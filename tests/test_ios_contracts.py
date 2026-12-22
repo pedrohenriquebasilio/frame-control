@@ -173,7 +173,7 @@ actor Probes {
                    str(here / "ConnectionStates.swift"), "-o", "frame-connection-states")
             result = subprocess.run([str(Path(tmp) / "frame-connection-states")], capture_output=True, text=True, timeout=180)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("Connection states: 95 combinations of 19 states and 8 events, 0 failed", result.stdout)
+            self.assertIn("Connection states: 106 combinations of 21 states and 11 events, 0 failed", result.stdout)
 
     @unittest.skipUnless(shutil.which("node"), "Node executes the unmodified production bridge script")
     def test_bridge_preferences_and_document_acknowledgement(self):

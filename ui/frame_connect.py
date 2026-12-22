@@ -15,6 +15,7 @@ Env:   FRAME_USER (default steamos), FRAME_ALIAS (default frame; --alias wins, f
        terminals that don't pass the environment on, like Windows' `start`)
 """
 import base64
+import collections
 import contextlib
 import http.client
 import io
@@ -325,6 +326,25 @@ def on_the_frame():
     return os.environ.get("FRAME_LOCAL") == "1"
 
 
+def untangle(services):
+    """One entry per headset. This computer can hear a headset on several network cards: the same
+    name with an address in common is one. An address that different headsets announce is an old
+    one of all but one of them. It stays with a headset that has no other, else it's listed by
+    itself: guessing whose it is could hide a headset."""
+    out = []
+    for service in services:
+        same = next((s for s in out if s["host"] and s["host"] == service["host"] and set(s["ips"]) & set(service["ips"])), None)
+        if same:
+            same["ips"] = usable_ips([*same["ips"], *service["ips"]])
+        else:
+            out.append(dict(service))
+    count = collections.Counter(ip for s in out for ip in s["ips"])
+    for service in out:
+        service["ips"] = [ip for ip in service["ips"] if count[ip] == 1] or service["ips"]
+    kept = {ip for s in out for ip in s["ips"]}
+    return out + [{"host": None, "ips": [ip]} for ip in count if ip not in kept]
+
+
 def discover_devkit():
     """What advertises Valve's devkit service: [{"host": name or None, "ips": [...]}]."""
     if on_the_frame():
@@ -339,7 +359,7 @@ def discover_devkit():
                 found = services_from(pool.map(lambda name: _dns_sd_service(dns_sd, name), names))
     elif avahi:
         found = parse_avahi(run_for([avahi, "-rpt", DEVKIT_SERVICE], 5))
-    return found or services_from(frame_mdns.browse(DEVKIT_SERVICE))
+    return untangle(found or services_from(frame_mdns.browse(DEVKIT_SERVICE)))
 
 
 def scan_devkits(port=DEVKIT_PORT):

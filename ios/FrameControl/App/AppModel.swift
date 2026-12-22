@@ -39,6 +39,8 @@ final class AppModel: ObservableObject {
     private var attempt = 0
     /// Whether that attempt is still at work. Behind a failure screen, a retry may be waiting or at work.
     private var running = false
+    /// The app came back during this attempt's search, so iOS may have cut some of it off.
+    private var interrupted = false
     private let reconnect = ReconnectWatch()
 
     private static let settingsKey = "frame.settings"
@@ -236,6 +238,7 @@ final class AppModel: ObservableObject {
     private func begin() -> Int {
         invalidate()
         running = true
+        interrupted = false
         return attempt
     }
 
@@ -338,7 +341,13 @@ final class AppModel: ObservableObject {
             let failure = error as? FrameFailure
             let needsPairing = failure?.needsPairing ?? false
             let delay: Double?
-            if let unfound { delay = unfound.retryAfter(quiet: quiet) } else { delay = needsPairing ? nil : 10 }
+            if let unfound {
+                // Finding nothing isn't the last word then: search once more, with a scan of its own.
+                if interrupted { discovery.stop() }
+                delay = interrupted ? 3 : unfound.retryAfter(quiet: quiet)
+            } else {
+                delay = needsPairing ? nil : 10
+            }
             fail(failure?.message ?? FrameLink.describe(error, host: settings.host), retry: delay != nil,
                  needsPairing: needsPairing, after: delay ?? 10)
         }
@@ -428,6 +437,7 @@ final class AppModel: ObservableObject {
     /// already have found the Frame, unless its link has died. Otherwise a waiting retry starts now.
     private func continueAttempt() async {
         if running {
+            interrupted = true
             guard await reconnect.mustRestart() else { return }
         } else {
             guard case .failed = phase else { return }

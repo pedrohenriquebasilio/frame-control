@@ -1,5 +1,5 @@
-// Runs the app's own AppModel.swift through every state its connection can be in, against every
-// event that can reach it there. Only the network, the Frame, UIKit and
+// Runs the app's own AppModel.swift through the states its connection can be in, against the
+// events that can reach it there. Not covered: a task that is cancelled from outside. Only the network, the Frame, UIKit and
 // the saved settings are stand-ins.
 // tests/test_ios_contracts.py builds and runs it.
 import Citadel
@@ -27,7 +27,7 @@ enum Step: String { case search, scan, login, deploy, start, key, addKey }
     var held: Set<Step> = []
     var waiting: [(step: Step, link: FrameLink?, done: CheckedContinuation<Bool, Never>)] = []
     var frameAt = "192.168.1.60", scanFinds: [String] = [], others: Set<String> = []
-    var awake = true
+    var awake = true, scanCutOff = false
     var links: [FrameLink] = [], attempts = 0, passwords = 0, scans = 0
 
     func pass(_ step: Step, on link: FrameLink? = nil) async throws {
@@ -99,7 +99,8 @@ final class PinnedHostKey {
     struct Bundle { static func fromApp() throws -> Bundle { MainActor.assumeIsolated { World.now.attempts += 1 }; return Bundle() } }
     let port = 1234
     let exited: String? = nil
-    func whenExited(_ callback: @escaping @Sendable (String) -> Void) {}
+    private(set) static var stopped: ((String) -> Void)?
+    func whenExited(_ callback: @escaping @Sendable (String) -> Void) { Self.stopped = callback }
     static func deploy(_ bundle: Bundle, over link: FrameLink, progress: @escaping @Sendable (String) -> Void) async throws -> String {
         try await World.now.pass(.deploy, on: link)
         return "dir"
@@ -129,7 +130,8 @@ final class PinnedHostKey {
         try? await World.now.pass(.scan)
         guard isCurrent() else { return [] }
         scannedOnce = true
-        return World.now.scanFinds
+        defer { World.now.scanCutOff = false }
+        return World.now.scanCutOff ? [] : World.now.scanFinds
     }
 }
 
@@ -155,16 +157,17 @@ enum State: String, CaseIterable {
     case needsTheUser, retryWaiting, retryWaitingToScan
     case retrySearching, retryScanning, retryLoggingIn, retryCopying
     case pairingSignIn, pairingAddsKey, pairingLastLogin, pairingLastCopy, askingForTheKey
+    case savedWithoutAKey, keyQuestion
 
-    var isPairing: Bool { [.pairingSignIn, .pairingAddsKey, .pairingLastLogin, .pairingLastCopy, .askingForTheKey].contains(self) }
+    var isPairing: Bool { [.pairingSignIn, .pairingAddsKey, .pairingLastLogin, .pairingLastCopy, .askingForTheKey, .savedWithoutAKey].contains(self) }
     /// With a login done, so that there's a link that can die.
     var hasLink: Bool { [.copying, .starting, .ready, .retryCopying, .pairingAddsKey, .pairingLastCopy].contains(self) }
     var waitsToRetry: Bool { [.retryWaiting, .retryWaitingToScan].contains(self) }
-    var isRunning: Bool { ![.nothingSaved, .setupWithASavedFrame, .ready, .needsTheUser].contains(self) && !waitsToRetry }
 }
 
 enum Event: String, CaseIterable {
     case none, comesBack, comesBackTwice, linkDies, linkDiesThenBack, linkDiesThenBackTwice, tapsChangeHeadset, tapsTryAgain
+    case scanCutOffThenBack, serverStops, serverStopsThenBack
 }
 
 @MainActor func settle() async {
@@ -236,6 +239,12 @@ nonisolated(unsafe) var failures = 0
         let hold: Step = state == .pairingSignIn ? .login : state == .pairingAddsKey ? .addKey
             : state == .pairingLastLogin ? .search : .deploy
         return await start(hold) { await $0.pair(host: "192.168.1.60", user: "steamos", password: "secret", accepting: "ours") }
+    case .savedWithoutAKey:
+        save(world.frameAt)
+        defaults.removeObject(forKey: "frame.hostKey")
+        return await start(.key) { await $0.connect() }
+    case .keyQuestion:
+        return await start(nil) { await $0.pair(host: "192.168.1.60", user: "steamos", password: "secret") }
     case .askingForTheKey:
         defaults.set("ours", forKey: "frame.hostKey")
         return await start(.key) { await $0.useKey(host: "192.168.1.60", user: "steamos") }
@@ -249,14 +258,16 @@ nonisolated(unsafe) var failures = 0
     let name = "\(state) + \(event)"
     let dies = [.linkDies, .linkDiesThenBack, .linkDiesThenBackTwice].contains(event)
     if dies { world.links.last { !$0.closed }?.silent = true }
-    let back = [.comesBack, .linkDiesThenBack].contains(event) ? 1 : [.comesBackTwice, .linkDiesThenBackTwice].contains(event) ? 2 : 0
+    if event == .scanCutOffThenBack { world.scanCutOff = true }
+    if [.serverStops, .serverStopsThenBack].contains(event) { HeadsetServer.stopped?("stopped"); await settle() }
+    let back = [.comesBack, .linkDiesThenBack, .scanCutOffThenBack, .serverStopsThenBack].contains(event) ? 1 : [.comesBackTwice, .linkDiesThenBackTwice].contains(event) ? 2 : 0
     for _ in 0..<back { app.resume() }
     if event == .tapsChangeHeadset { app.showSetup() }
     if event == .tapsTryAgain { Task { await app.connect() } }
     await settle()
 
     // A new attempt starts only where nothing is at work any more, and only once.
-    let restarts = back > 0 && (state.waitsToRetry || dies && !state.isPairing) || event == .tapsTryAgain
+    let restarts = back > 0 && (state.waitsToRetry || dies && !state.isPairing) || [.tapsTryAgain, .serverStopsThenBack].contains(event)
     let begun = world.attempts - attempts
     if begun != (restarts ? 1 : 0) { fail("\(name): \(begun) new attempts, not \(restarts ? 1 : 0)") }
 
@@ -264,8 +275,13 @@ nonisolated(unsafe) var failures = 0
     await settle()
     world.letGo()
     await settle()
+    if event == .scanCutOffThenBack {
+        guard case .failed = app.phase, app.retrying else { return fail("\(name): no other search is due") }
+        try? await Task.sleep(nanoseconds: 3_200_000_000)
+        await settle()
+    }
     if world.live > 1 { fail("\(name): \(world.live) links open at once") }
-    if world.passwords > max(passwords, state.isPairing && state != .askingForTheKey ? 1 : 0) { fail("\(name): the password was sent again") }
+    if world.passwords > max(passwords, state.isPairing && ![.askingForTheKey, .savedWithoutAKey].contains(state) ? 1 : 0) { fail("\(name): the password was sent again") }
     if state == .retryLoggingIn || state == .retryCopying, event != .tapsTryAgain, world.scans != scans {
         fail("\(name): scanned again although the scan had found the Frame")
     }
@@ -280,6 +296,11 @@ nonisolated(unsafe) var failures = 0
     let expected: String
     switch (state, event) {
     case (_, .tapsChangeHeadset), (.nothingSaved, _), (.setupWithASavedFrame, _): expected = "setup"
+    case (.savedWithoutAKey, _), (.keyQuestion, _):
+        expected = "setup"  // where the question about the key is shown
+        if app.newIdentity == nil { fail("\(name): the question about the key is gone") }
+        if world.passwords > 0 || world.live > 0 { fail("\(name): signed in without an answer") }
+    case (_, .serverStops): expected = "failed"  // it had only just started
     case (.needsTheUser, _): expected = "failed"
     case (_, .tapsTryAgain): expected = "ready"
     case (.ready, .linkDies): expected = "ready"  // the 20 s check finds it
@@ -304,6 +325,8 @@ nonisolated(unsafe) var failures = 0
         for state in State.allCases {
             for event in Event.allCases {
                 if event.rawValue.hasPrefix("linkDies"), !state.hasLink { continue }
+                if event == .scanCutOffThenBack, state != .retryScanning { continue }
+                if event.rawValue.hasPrefix("serverStops"), state != .ready { continue }
                 // The other failure screens offer Pair again, or nothing but another Frame.
                 if event == .tapsTryAgain, state != .retryWaiting { continue }
                 await check(state, event)
