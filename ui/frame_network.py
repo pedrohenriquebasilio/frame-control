@@ -281,8 +281,13 @@ WINDOWS_LAN = ("Get-NetAdapter -Physical | Where-Object Status -eq Up | "
 
 
 def _lan():
-    """(this computer's address on the default route or None, [(IPv4, whether it's a network card's)])."""
-    default = local_ip()
+    """(this computer's address on the default route or None, [(IPv4, whether it's a network card's)]).
+    That's its address towards the router: a VPN usually takes the traffic to the internet with routes
+    of its own, and leaves the router's in place."""
+    router = gateway()[0]
+    default = local_ip(router) if router else None
+    if not default or is_tailscale(default):
+        default = local_ip()
     if frame_host.WINDOWS:
         cards = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_LAN], timeout=8).split()
         try:

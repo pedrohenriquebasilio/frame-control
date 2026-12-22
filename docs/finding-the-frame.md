@@ -21,9 +21,9 @@ advertisement carries the IP, so the name isn't needed.
 The scan runs only when nothing else has answered, with one exception: see **Find on this
 network** [below](#where-the-desktop-differs). It covers at most the 254
 addresses of a local /24, never a public or Tailscale range. The desktop scans the network
-of the default route, whatever its interface is called. If that isn't a network card's, a
-VPN may have taken the default route, so the desktop scans the first network card's /24
-too. It tells cards from tunnels by interface name on macOS and Linux, and with
+that your router is on, whatever its interface is called, also while a VPN is on. If that
+isn't a network card's, a VPN may have replaced the route to the router, so the desktop scans
+the first network card's /24 as well. It tells cards from tunnels by interface name on macOS and Linux, and with
 `Get-NetAdapter -Physical` on Windows.
 
 ## Which address is used

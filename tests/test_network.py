@@ -4,6 +4,7 @@ Run: python3 -m unittest discover -s tests
 """
 import sandbox  # noqa: F401  (first: keeps tests off real data and services)
 import json
+import itertools
 import sys
 import unittest
 from pathlib import Path
@@ -107,9 +108,13 @@ IP_ADDR = """1: lo    inet 127.0.0.1/8 scope host lo
 
 
 class LanAddresses(unittest.TestCase):
-    def lan(self, default, text, mac=False, windows=False, names=()):
-        """(lan_ips(), scan_ips()), for the default route's address and what the system's tool prints."""
-        with mock.patch.object(fn, "local_ip", return_value=default), mock.patch.object(fn, "run", return_value=text), \
+    def lan(self, default, text, mac=False, windows=False, names=(), internet=None):
+        """(lan_ips(), scan_ips()), for this computer's address towards its router, what the system's tool
+        prints, and its address towards the internet if a VPN makes that another one."""
+        def local_ip(towards="192.0.2.1"):
+            return default if towards == "router" else internet or default
+        with mock.patch.object(fn, "gateway", return_value=("router" if default else None, None)), \
+                mock.patch.object(fn, "local_ip", side_effect=local_ip), mock.patch.object(fn, "run", return_value=text), \
                 mock.patch.object(fn.socket, "gethostbyname_ex", return_value=("pc", [], list(names))), \
                 mock.patch.object(fn.frame_host, "MAC", mac), mock.patch.object(fn.frame_host, "WINDOWS", windows):
             return fn.lan_ips(), fn.scan_ips()
@@ -131,6 +136,17 @@ class LanAddresses(unittest.TestCase):
         for docker in ("docker0", "br-3f2a91c0de11", "virbr0"):  # next to it
             text = f"2: eth0    inet 192.168.1.5/24 scope global eth0\n3: {docker}    inet 172.17.0.1/16 scope global {docker}\n"
             self.assertEqual(self.lan("192.168.1.5", text), (["192.168.1.5"], ["192.168.1.5"]))
+
+    def test_a_vpn_beside_the_routers_route_changes_nothing(self):
+        """WireGuard, OpenVPN's 0/1 and 128/1, and a Tailscale exit node leave the route to the router alone."""
+        two = "2: eth0    inet 10.10.10.2/24 scope global eth0\n3: {lan}    inet 192.168.1.2/24 scope global {lan}\n4: {vpn}    inet {ip}/24 scope global {vpn}\n"
+        for lan, (vpn, ip) in itertools.product(("wlan0", "br-lan", "br0", "bridge0"), (("wg0", "10.8.0.2"), ("tun0", "10.9.0.2"), ("tailscale0", "100.64.0.5"))):
+            with self.subTest(lan=lan, vpn=vpn):
+                self.assertEqual(self.lan("192.168.1.2", two.format(lan=lan, vpn=vpn, ip=ip), internet=ip)[1][0], "192.168.1.2")
+                self.assertNotIn(ip, self.lan("192.168.1.2", two.format(lan=lan, vpn=vpn, ip=ip), internet=ip)[1])
+                alone = "\n".join(two.format(lan=lan, vpn=vpn, ip=ip).splitlines()[1:]) + "\n"
+                self.assertEqual(self.lan("192.168.1.2", alone, internet=ip)[1], ["192.168.1.2"])
+        self.assertEqual(self.lan("192.168.1.20", "192.168.1.20\r\n", windows=True, names=["10.8.0.6", "192.168.1.20"], internet="10.8.0.6")[1], ["192.168.1.20"])
 
     def test_a_vpn_on_the_default_route_does_not_hide_the_lan(self):
         # Its network comes first and the card's is scanned as well. A Tailscale address isn't a LAN's.
