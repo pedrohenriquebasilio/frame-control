@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Your SSH config** keeps every other entry when Frame Control saves a headset in it.
+  Before, a character in an old encoding, such as an accent in a comment, made the app
+  take the whole file for empty, and pairing in **Set Up Connection** then replaced your
+  other entries. If the file can't be read, or something else is between the marks of
+  Frame Control's own block, nothing is changed in it now, and setup says why.
+
 - **Decky**, the **VR panel** and **Optional VR software** follow you when you
   switch headsets. They used to keep the old headset's details and the box you
   had ticked, so **Remove**, **Install** and the other buttons could then act on

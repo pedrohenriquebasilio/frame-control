@@ -28,6 +28,7 @@ from pathlib import Path
 
 # The app runs this with python -I, which leaves the script's folder off sys.path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import frame_devices  # noqa: E402
 import frame_host  # noqa: E402
 
 FRAME_USER = os.environ.get("FRAME_USER", "steamos")
@@ -393,25 +394,30 @@ def write_config(host, port=22, user=FRAME_USER):
 def _write_config(host, port, user):
     """Replace our managed block and put it first: ssh uses the first value it sees per
     option. The trailing "Host *" returns the rest of the file to global scope."""
-    old = CONFIG.read_text(encoding="utf-8") if CONFIG.exists() else ""
-    kept, skip = [], False
-    for line in old.splitlines():
-        if line == BEGIN:
-            skip = True
-        elif line == END:
-            skip = False
-        elif not skip:
-            kept.append(line)
+    def read():
+        try:
+            return frame_devices.read_config(CONFIG, to_edit=True)
+        except OSError as e:
+            raise SystemExit(f"{e}. Repair that, then run the setup again.") from e
+    old = read()
+    lines = frame_devices.config_lines(old)
+    try:
+        at = frame_devices.find_block(lines, FRAME_ALIAS)
+    except frame_devices.BrokenBlock as e:
+        raise SystemExit(f"{e}. Nothing was changed in it.") from e
+    kept = lines[:at[0]] + lines[at[1] + 1:] if at else lines
     block = config_block(host, port, user)
     tmp = CONFIG.with_name(f"config.frame-control.{os.getpid()}.tmp")
     try:
-        tmp.write_text("\n".join(block + kept) + "\n", encoding="utf-8")
+        tmp.write_bytes(frame_devices.config_bytes(frame_devices.config_text(block + kept, old)))
         if not frame_host.make_private(tmp):
             say("    couldn't make ~/.ssh/config private; if ssh says \"Bad owner or permissions\", "
                 "Frame Control repairs it when it next connects")
         # On Windows a running ssh.exe (Frame Control's own, say) keeps the config open
         # and locked, so the swap can fail for a moment; keep trying for a while.
         for attempt in range(60):
+            if read() != old:  # someone else wrote it meanwhile
+                return _write_config(host, port, user)
             try:
                 os.replace(tmp, CONFIG)
                 return
@@ -421,9 +427,8 @@ def _write_config(host, port, user):
                 time.sleep(0.5)
         raise SystemExit("~/.ssh/config stayed locked by another program. Quit Frame Control "
                          "and any ssh windows, then run the setup again.")
-    except BaseException:
+    finally:
         tmp.unlink(missing_ok=True)
-        raise
 
 
 def key_login_works():
@@ -436,19 +441,20 @@ def key_login_works():
         return False
 
 
+def our_block():
+    """The lines of our managed block, if there is one."""
+    lines = frame_devices.config_lines(frame_devices.read_config(CONFIG))
+    try:
+        at = frame_devices.find_block(lines, FRAME_ALIAS)
+    except frame_devices.BrokenBlock:
+        return []
+    return lines[at[0]:at[1]] if at else []
+
+
 def configured_user():
     """The User in our managed block, so a re-run keeps one the headset named earlier."""
-    if not CONFIG.exists():
-        return None
-    try:
-        lines = CONFIG.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
-        return None
-    inside = False
-    for line in lines:
-        if line in (BEGIN, END):
-            inside = line == BEGIN
-        elif inside and line.startswith("  User "):
+    for line in our_block():
+        if line.startswith("  User "):
             name = line[7:].strip()
             return name if NAME_RE.fullmatch(name) else None
     return None
@@ -456,21 +462,13 @@ def configured_user():
 
 def configured_host():
     """Reuse the last configured route (including custom port) before trying .local."""
-    if not CONFIG.exists():
-        return None
-    try:
-        lines = CONFIG.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
-        return None
-    inside, host, port = False, None, None
-    for line in lines:
-        if line in (BEGIN, END):
-            inside = line == BEGIN
-        elif inside and line.startswith("  HostName "):
+    host, port = None, None
+    for line in our_block():
+        if line.startswith("  HostName "):
             cand = line[11:].strip().replace("%%", "%")
             if HOST_RE.fullmatch(cand):
                 host = cand
-        elif inside and line.startswith("  Port "):
+        elif line.startswith("  Port "):
             cand = line[7:].strip()
             if cand.isascii() and cand.isdigit() and 1 <= int(cand) <= 65535:
                 port = int(cand)
