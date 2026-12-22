@@ -603,7 +603,8 @@ class OnTheFrame(unittest.TestCase):
                 mock.patch.object(phone, "spawn_worker") as spawn:
             out = phone.command({"action": "enable", "privacy": "app", "folder": "~/in/x", "packages": [["a", "b"]]},
                                 call=FakeBus().call)
-            self.assertEqual(calls, [("~/in/x", [("a", "b")]), ("tidy", "~/in/x")])
+            folder = os.path.expanduser("~/in/x")
+            self.assertEqual(calls, [(folder, [("a", "b")]), ("tidy", folder)])
             self.assertEqual((out["enabled"], out["privacy"]), (True, "app"))
             spawn.assert_called_once()
             phone.command({"action": "disable"}, call=FakeBus().call)
@@ -612,6 +613,22 @@ class OnTheFrame(unittest.TestCase):
                 mock.patch.object(self.agent, "tidy_incoming"), self.assertRaisesRegex(RuntimeError, "isn't on"):
             phone.command({"action": "enable", "privacy": "full"}, call=FakeBus().call)
         self.assertFalse(phone.read_config()["enabled"])
+
+    def test_enable_unpacks_kde_connect_on_a_frame_that_never_had_it(self):
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home)
+        base = home / ".local/share/frame-control/kdeconnect"
+        (base / "incoming/ab12").mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"HOME": str(home)}), \
+                mock.patch.multiple(self.agent, BASE=base, ROOT=base / "root", SYSTEM_DAEMON=home / "none"), \
+                mock.patch.object(self.agent, "listening", return_value=False), \
+                mock.patch.object(self.agent, "start_daemon"), mock.patch.object(self.agent, "install") as install, \
+                mock.patch.object(phone, "spawn_worker"):
+            out = phone.command({"action": "enable", "privacy": "full", "packages": [["a", "b"]],
+                                 "folder": "~/.local/share/frame-control/kdeconnect/incoming/ab12"}, call=FakeBus().call)
+        install.assert_called_once_with(str(base / "incoming/ab12"), [("a", "b")])
+        self.assertTrue(out["enabled"])
+        self.assertFalse((base / "incoming/ab12").exists(), "the copied packages are cleaned up")
 
     def test_phone_actions_need_it_on(self):
         with self.assertRaisesRegex(ValueError, "Turn on"):
