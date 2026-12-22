@@ -18,6 +18,12 @@ Center), on desktop, iPhone and Android.
 3. Back on solid ground, tap **Turn travel mode off**. Restarting the headset
    also always turns it off.
 
+The card says **Off** only once SteamVR confirms it. If SteamVR doesn't answer after
+you turn travel mode off, choose **Try again** to check its status. While Frame Control
+is keeping it on, or SteamVR says it's still on, the button says **Turn travel mode
+off**. An old error clears the next time the card reads the status and SteamVR says
+travel mode is off.
+
 If screens still drift, hold the recenter button. Travel mode doesn't change
 your boundary, your games or any settings file.
 
@@ -98,6 +104,9 @@ Left behind: `"internal": {"enableTravelMode": false}` in
 the default.
 
 ## Not tested
+
+Waiting for SteamVR to confirm **Off** was tested with simulated Steam replies, not on
+a headset.
 
 Travel mode was tested on a real Frame **sitting still on a desk**, not worn
 and **not in a moving plane, train or car**. How well Valve's preset tracks

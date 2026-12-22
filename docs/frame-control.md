@@ -186,9 +186,13 @@ The check reads the Frame’s PulseAudio-compatible service with `pactl`.
 It shows reported defaults, endpoints, attached app streams, ports, mute
 and activity state. Playback monitors are labeled separately from microphones.
 The meters show the highest configured channel volume or input gain.
+Volume and mute are read for outputs and microphones, not for each app: apps are
+listed by name under the device they're attached to.
 A running stream can still be silent. Routes outside this service, including
 PC-side routing, may be invisible. Unavailable readings are unknown.
 The check opens no audio streams and keeps the comparison only in page memory.
+Two single readings worked on a real Frame. Comparing across a real app switch,
+dashboard, call or reconnect hasn't been tried.
 
 Other settings link to the existing forms and their validation, progress,
 confirmations and reset behavior: per-instance Android resolution/density/text,
