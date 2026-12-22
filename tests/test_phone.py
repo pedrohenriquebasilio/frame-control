@@ -6,6 +6,8 @@ MONITOR_FIXTURE is real dbus-monitor output from it with a simulated phone.
 Run: python3 -m unittest discover -s tests -p test_phone.py
 """
 import sandbox  # noqa: F401  (first: keeps tests off real data and services)
+import contextlib
+import io
 import json
 import os
 import re
@@ -613,6 +615,51 @@ class OnTheFrame(unittest.TestCase):
                 mock.patch.object(self.agent, "tidy_incoming"), self.assertRaisesRegex(RuntimeError, "isn't on"):
             phone.command({"action": "enable", "privacy": "full"}, call=FakeBus().call)
         self.assertFalse(phone.read_config()["enabled"])
+
+    def test_enable_unpacks_a_package_under_tilde_and_tidies_it(self):
+        if not shutil.which("tar"):
+            self.skipTest("tar unavailable")
+        src = self.dir / "src"
+        (src / "usr/lib").mkdir(parents=True)
+        (src / "usr/lib/kdeconnectd").write_text("#!/bin/sh\n")
+        incoming = self.agent.BASE / "incoming/ab12"
+        incoming.mkdir(parents=True)
+        pkg = incoming / "kdeconnect-24.02.2-1-aarch64.pkg.tar.zst"
+        env = {"HOME": str(self.home)}
+        if subprocess.run(["tar", "--zstd", "-cf", str(pkg), "-C", str(src), "usr"], capture_output=True).returncode:
+            subprocess.run(["tar", "-cf", str(pkg), "-C", str(src), "usr"], check=True, capture_output=True)
+            if not shutil.which("bsdtar"):
+                bindir = self.dir / "bin"
+                bindir.mkdir()
+                bsdtar = bindir / "bsdtar"
+                bsdtar.write_text('#!/bin/sh\nexec tar "$@"\n')
+                bsdtar.chmod(0o755)
+                env["PATH"] = os.pathsep.join(p for p in (str(bindir), os.environ.get("PATH", "")) if p)
+        packages = [[pkg.name, self.agent.sha256(pkg)]]
+        bad_incoming = self.agent.BASE / "incoming/cd34"
+        bad_incoming.mkdir(parents=True)
+        shutil.copyfile(pkg, bad_incoming / pkg.name)
+        self.up[0] = False
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(self.agent, "SYSTEM_DAEMON", self.dir / "no-system-kdeconnectd"), \
+                mock.patch.object(self.agent, "our_daemons", return_value=[]), \
+                mock.patch.object(phone, "spawn_worker") as spawn, \
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            with self.assertRaisesRegex(RuntimeError, "damaged"):
+                phone.command({"action": "enable", "privacy": "full", "folder": "~/kdeconnect/incoming/cd34",
+                               "packages": [[pkg.name, "0" * 64]]}, call=FakeBus().call)
+            self.assertFalse(bad_incoming.exists())
+            self.assertFalse(phone.read_config()["enabled"])
+            out = phone.command({"action": "enable", "privacy": "app", "folder": "~/kdeconnect/incoming/ab12",
+                                 "packages": packages}, call=FakeBus().call)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual((out["enabled"], out["privacy"]), (True, "app"))
+        self.assertTrue(self.up[0])
+        self.assertTrue((self.agent.ROOT / "usr/lib/kdeconnectd").is_file())
+        self.assertTrue(self.agent.installed([tuple(p) for p in packages]))
+        self.assertFalse(incoming.exists())
+        spawn.assert_called_once()
 
     def test_phone_actions_need_it_on(self):
         with self.assertRaisesRegex(ValueError, "Turn on"):
