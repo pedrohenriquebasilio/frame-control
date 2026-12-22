@@ -386,6 +386,39 @@ public final class FrameFinderTest {
                 () -> FrameFinder.connect(saved, true, null, true, custom, theirs)).otherFrame);
     }
 
+    /** The same table as the iPhone's testEveryKindOfAddressIsFoundSavedAndReadBack. */
+    @Test public void everyKindOfAddressIsFoundSavedAndReadBack() throws Exception {
+        String v4 = "192.168.1.60", v6 = "fd00::60";
+        int cases = 0;
+        for (int port : new int[]{22, 2222}) {
+            for (String[] ssh : new String[][]{{}, {v4}, {v6}, {v4, v6}}) {
+                for (String saved : new String[]{"192.168.1.50", "fd00::50"}) {
+                    for (String source : new String[]{"advertised", "last IP", "saved"}) {
+                        String at = Arrays.asList(ssh) + " port " + port + " saved " + saved + ", " + source;
+                        FakeNetwork network = new FakeNetwork();
+                        for (String ip : ssh) network.up.put(port == 22 ? ip : ip + ":" + port, ip);
+                        if (source.equals("advertised")) network.advertised = Collections.singletonList(found("frame", v4, v6));
+                        String host = !source.equals("saved") ? saved : ssh.length > 0 ? ssh[0] : v4;
+                        // Saved as text, and read back.
+                        FrameAddress address = FrameAddress.parse(
+                                new FrameAddress(host, port, "steamos").displayAddress(), "steamos");
+                        assertEquals(at, host + " " + port, address.host + " " + address.port);
+                        FakeSession session = new FakeSession();
+                        String last = source.equals("last IP") && ssh.length > 0 ? ssh[0] : null;
+                        try {
+                            FrameFinder.connect(address, true, last, true, network, session);
+                        } catch (FrameFinder.NotFound e) { /* Checked below. */ }
+                        // Where SSH answers, on the port it was set up on, IPv4 first.
+                        assertEquals(at, ssh.length == 0 ? Collections.emptyList()
+                                : Collections.singletonList(ssh[0] + ":" + port), session.opened);
+                        cases++;
+                    }
+                }
+            }
+        }
+        assertEquals(48, cases);
+    }
+
     @Test public void onlyAnAddressTheUserGaveMayBeThisPhoneOrLinkLocal() throws Exception {
         InetAddress tunnel = InetAddress.getByName("127.0.0.1"), linkLocal = InetAddress.getByName("fe80::1");
         InetAddress lan = InetAddress.getByName("192.168.1.237");

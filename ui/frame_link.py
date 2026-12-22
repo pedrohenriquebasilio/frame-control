@@ -2038,6 +2038,9 @@ def devices_action(link, body, open_setup, busy=lambda: 0):
     elif action == "setup":
         alias = frame_devices.check_alias(body.get("alias"))
         host = frame_devices.check_host(body["host"]) if body.get("host") else None
+        if host and frame_network.valid_ip(host) and ":" in host and body.get("port"):
+            import frame_connect
+            host = frame_connect.join_port(host, frame_devices.check_port(body["port"]))
         link.reg.undismiss(alias)
         where = open_setup(alias, host)
         msg = f"Opened Set Up Connection for '{alias}' in {where}"

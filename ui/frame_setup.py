@@ -509,17 +509,29 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
     def open_ips(some):
         return {row["ip"] for row in some if row["ssh_reachable"]}
 
+    # Every row for an IP was asked about the same devkit service: one answer holds for all.
+    devkits = {row["ip"]: row["login"] for row in rows if row["devkit_reachable"]}
+    for row in rows:
+        if row["ip"] in devkits:
+            row["devkit_reachable"], row["login"] = True, row["login"] or devkits[row["ip"]]
+
     # A guessed port is listed only if SSH answers there and not on the usual one.
     guesses = {at for at, meta in targets.items() if meta["guess"]}
     usual = open_ips(row for row in rows if (row["host"], row["port"]) not in guesses)
     rows = [row for row in rows if (row["host"], row["port"]) not in guesses
             or row["ssh_reachable"] and row["ip"] not in usual]
+    # Pairing needs the devkit service, and approving it turns SSH on: an address with only SSH
+    # doesn't replace one that can pair.
     results = [row for row in frame_connect.one_row_per_headset(
-        rows, services, rank=lambda r: (not r["ssh_reachable"], not r["devkit_reachable"], r["ip"] is None))
+        rows, services, rank=lambda r: (not r["devkit_reachable"], not r["ssh_reachable"], r["ip"] is None))
         if row["advertised"] or row["source"] == "manual" or answers(row)]
-    # One IP on two ports is one headset if SSH answers on only one of them.
+    # One IP on two ports is one headset if SSH answers on only one of them. So are the addresses
+    # of one announcement: one that both pairs and takes SSH stands for those that can't do both.
+    headset = {ip: n for n, service in enumerate(services) for ip in service["ips"]}
     reached = open_ips(results)
-    results = [row for row in results if row["ssh_reachable"] or row["source"] == "manual" or row["ip"] not in reached]
+    complete = {headset.get(row["ip"]) for row in results if row["ssh_reachable"] and row["devkit_reachable"]} - {None}
+    results = [row for row in results if row["ssh_reachable"] or row["source"] == "manual"
+               or not (row["ip"] in reached or headset.get(row["ip"]) in complete)]
 
     results.sort(key=lambda r: (
         not r["devkit_reachable"],  # anything can have SSH open

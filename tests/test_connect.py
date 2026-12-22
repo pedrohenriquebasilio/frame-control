@@ -522,6 +522,18 @@ class MacOSParityAndRecovery(unittest.TestCase):
             "python3": 'case "$*" in *--find*) echo 192.168.1.50;; esac'})
         self.assertEqual(found, "192.168.1.50")
 
+    def test_connect_sh_saves_the_key_for_what_the_finder_found(self):
+        config = "Host frame\n  HostName 10.0.0.5\n"
+        away = {"ssh": '[ "$1" = -G ] && echo "hostname 10.0.0.5"; exit 1'}
+        finder = 'echo "$*" >> "$HOME/finder"; case "$*" in *--find*) echo 192.168.1.50;; *--expect*) exit %d;; esac'
+        # --find only looks, so the key must be held to that address before anything logs in.
+        found, err = self.run_connect_sh({**away, "python3": finder % 0}, config)
+        self.assertEqual(found, "192.168.1.50", err)
+        found, err = self.run_connect_sh({**away, "python3": finder % 2}, config)
+        self.assertIsNone(found)
+        self.assertEqual((self.logins, self.config), ([], config))
+        self.assertNotIn("Type the Frame's IP", err)
+
     # What the shell's own search sees: a headset whose name doesn't resolve, but whose IP answers.
     SHELL_FRAME = {
         "dns-sd": 'case "$1" in\n'
@@ -993,6 +1005,29 @@ class FindingTheFrame(unittest.TestCase):
                 with mock.patch.object(fc.frame_network, "lan_ips", return_value=ips):
                     self.assertEqual(fc.scan_devkits(), [])
             opened.assert_not_called()
+
+    def test_find_only_looks_and_expect_saves_the_key(self):
+        import contextlib
+        import io
+        import tempfile
+        old, new, key = "192.168.1.50", "192.168.1.60", ("ssh-ed25519", "AAAAC3NzaC1lZDI1NTE5AAAAIGFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(fc, "SSH_DIR", Path(d)), \
+                mock.patch.object(fc, "CONFIG", Path(d) / "config"), \
+                mock.patch.object(fc, "paired_headset", return_value=([key], [])), \
+                mock.patch.object(fc, "discover_devkit", return_value=[{"host": None, "ips": [new]}]), \
+                mock.patch.object(fc, "port_open", side_effect=lambda h, *a, **k: h == new), \
+                mock.patch.object(fc, "has_key", return_value=True), contextlib.redirect_stderr(io.StringIO()):
+            fc.write_config(old)
+            (Path(d) / "known_hosts").write_text(f"{old} {' '.join(key)}\n", encoding="utf-8")
+
+            def folder():
+                return {p.name: p.read_bytes() for p in Path(d).iterdir()}
+            before, out = folder(), io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(fc.main(["--find"]), 0)
+            self.assertEqual((out.getvalue(), folder()), (f"{new}\n", before))
+            self.assertEqual(fc.main(["--expect", new]), 0)
+            self.assertIn(f"{new} {' '.join(key)}", (Path(d) / "known_hosts").read_text(encoding="utf-8"))
 
     def test_find_prints_only_the_address(self):
         import contextlib

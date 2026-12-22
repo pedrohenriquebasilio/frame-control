@@ -166,7 +166,10 @@ pick_host() {
   fi
   [[ -n "$host_arg" ]] && return 1
   if python_ready; then
-    python3 "$finder" --alias "$FRAME_ALIAS" --find
+    local found
+    found=$(python3 "$finder" --alias "$FRAME_ALIAS" --find) || return $?
+    expect_paired "$found" || return 2
+    print -r -- "$found"
   else
     [[ -z "$saved" ]] || ! needs_python "$saved" || return 2
     find_frame "$saved"

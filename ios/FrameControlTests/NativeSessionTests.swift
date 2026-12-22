@@ -391,6 +391,32 @@ final class FrameSearchTests: XCTestCase {
         XCTAssertEqual(scanned.frames.map(\.address), ["192.168.1.77:2222"])
     }
 
+    /// The same table as Android's everyKindOfAddressIsFoundSavedAndReadBack.
+    func testEveryKindOfAddressIsFoundSavedAndReadBack() async throws {
+        let v4 = "192.168.1.60", v6 = "fd00::60"
+        var cases = 0
+        for port in [22, 2222] {
+            for ssh in [[], [v4], [v6], [v4, v6]] {
+                for old in ["192.168.1.50", "fd00::50"] {
+                    for source in ["advertised", "last IP", "saved"] {
+                        let at = "\(ssh) port \(port) saved \(old), \(source)"
+                        let up = Set(ssh.map { FrameSettings(host: $0, port: port).address })
+                        // Saved as text, and read back.
+                        let target = FrameSettings(host: source == "saved" ? ssh.first ?? v4 : old, port: port)
+                        XCTAssertEqual(FrameSettings.parse(host: target.address, user: target.user), target, at)
+                        let found = try await search(saved: target.address, lastIP: source == "last IP" ? ssh.first : nil,
+                                                     adverts: source == "advertised" ? [FrameAdvert(name: "frame", hosts: [v4, v6])] : [],
+                                                     up: up).run(all: false) { _ in .accepted }
+                        // Where SSH answers, on the port it was set up on, IPv4 first.
+                        XCTAssertEqual(found.frames.map(\.target), ssh.first.map { [FrameSettings(host: $0, port: port)] } ?? [], at)
+                        cases += 1
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(cases, 48)
+    }
+
     func testOnlyStaleLANAddressesAreReplaced() {
         let now = FrameSettings(host: "192.168.1.237")
         XCTAssertEqual(FrameSettings(host: "192.168.1.50").afterConnecting(to: now), now)

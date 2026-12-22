@@ -156,6 +156,25 @@ actor Probes {
             result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    @unittest.skipUnless(shutil.which("swiftc"), "Swift runs the unmodified AppModel through every connection state")
+    def test_every_connection_state(self):
+        app, here = ROOT / "ios/FrameControl/App", ROOT / "tests/ios"
+        # macOS has its own SwiftUI and CryptoKit.
+        modules = ["Citadel", "UIKit"] + ([] if sys.platform == "darwin" else ["SwiftUI", "CryptoKit"])
+        with tempfile.TemporaryDirectory() as tmp:
+            def swiftc(*args):
+                result = subprocess.run(["swiftc", *args], cwd=tmp, capture_output=True, text=True, timeout=180)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for name in modules:
+                swiftc("-parse-as-library", "-emit-library", "-static", "-emit-module", "-module-name", name,
+                       str(here / f"stand-ins/{name}.swift"), "-o", f"lib{name}.a")
+            swiftc("-swift-version", "5", "-parse-as-library", "-I", ".", "-L", ".", *(f"-l{name}" for name in modules),
+                   *(str(app / f"{name}.swift") for name in ("AppModel", "NativeSessionState", "InstallLink")),
+                   str(here / "ConnectionStates.swift"), "-o", "frame-connection-states")
+            result = subprocess.run([str(Path(tmp) / "frame-connection-states")], capture_output=True, text=True, timeout=180)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("Connection states: 95 combinations of 19 states and 8 events, 0 failed", result.stdout)
+
     @unittest.skipUnless(shutil.which("node"), "Node executes the unmodified production bridge script")
     def test_bridge_preferences_and_document_acknowledgement(self):
         source = (ROOT / "ios/FrameControl/Web/WebShell.swift").read_text()

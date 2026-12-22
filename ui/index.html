@@ -4502,10 +4502,10 @@ window.frameSetupWizard = FrameSetupWizard.mount({
     log(res.message || "Saved paired headset", "ok");
     await loadDevices();
   },
-  onTerminalFallback: async ({ alias, host }) => {
+  onTerminalFallback: async ({ alias, host, port }) => {
     log(`Set Up Connection for ${alias}…`);
     try {
-      const res = await api("/api/devices", { action: "setup", alias, ...(host ? { host } : {}) });
+      const res = await api("/api/devices", { action: "setup", alias, ...(host ? { host, port } : {}) });
       const msg = (res && res.message) || "Done";
       log(msg, "ok"); toast(msg);
       return res;

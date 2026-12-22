@@ -6,7 +6,7 @@ asking for the Developer Mode password once. Cross-platform setup used on
 macOS, Linux, and Windows (same config block as scripts/connect.sh, so either
 can re-run over the other). Idempotent.
 
-Usage: python3 ui/frame_connect.py [--alias NAME] [HOST_OR_IP[:PORT]]
+Usage: python3 ui/frame_connect.py [--alias NAME] [HOST_OR_IP[:PORT] or [IPV6]:PORT]
        python3 ui/frame_connect.py [--alias NAME] --find
            only look for the Frame: prints its address and changes nothing
        python3 ui/frame_connect.py [--alias NAME] --expect HOST
@@ -196,10 +196,23 @@ def devkit_pair(host, pub, comment, port=DEVKIT_PORT, on_login=None):
     return None if ok else f"devkit pairing failed: {msg}"
 
 
+def join_port(host, port):
+    """One text for an address, which split_port reads back: "host", "host:2222" or "[fd00::5]:2222"."""
+    if port == 22:
+        return host
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
 def split_port(arg):
-    """"host:2222" -> ("host", 2222); anything else (IPv6 too) keeps port 22."""
+    """"host:2222" -> ("host", 2222), "[fd00::5]:2222" -> ("fd00::5", 2222); anything else, a
+    plain IPv6 address too, keeps port 22."""
+    if arg.startswith("[") and arg.endswith("]"):
+        return arg[1:-1], 22
     host, sep, port = arg.rpartition(":")
-    if sep and host and port.isascii() and port.isdigit() and ":" not in host:
+    bracketed = host.startswith("[") and host.endswith("]")
+    if bracketed:
+        host = host[1:-1]
+    if sep and host and port.isascii() and port.isdigit() and (bracketed or ":" not in host):
         num = int(port)
         if 1 <= num <= 65535:
             return host, num
@@ -602,9 +615,6 @@ def expect_paired(host, port, configured):
 
 
 def pick_host(arg):
-    if arg and not HOST_RE.fullmatch(arg):
-        say(f"  - {arg!r} isn't a host name or IP address")
-        return None
     configured = None if arg else configured_host()
     known = arg or configured
     if known:
@@ -613,6 +623,9 @@ def pick_host(arg):
         except ValueError as e:
             say(f"  - {known}: {e}")
         else:
+            if not HOST_RE.fullmatch(host):
+                say(f"  - {known!r} isn't a host name or IP address")
+                return None
             if reachable(host, port):
                 return host, port
             say(f"  - {known}: not resolvable, or ports {port} and {DEVKIT_PORT} closed")
@@ -777,9 +790,7 @@ def configured_host():
                 port = int(cand)
     if not host:
         return None
-    if port and port != 22 and ":" not in host:
-        return f"{host}:{port}"
-    return host
+    return join_port(host, port or 22)
 
 
 def pair_with_devkit(host, port, user):
@@ -830,10 +841,7 @@ def main(argv):
         argv = argv[2:]
     if argv == ["--find"]:
         with contextlib.redirect_stdout(sys.stderr):
-            configured = configured_host()
-            found = find_address(configured, (22,))  # scripts/connect.sh sets up port 22 only
-            if found and not expect_paired(*found, configured):
-                return KEY_PROBLEM
+            found = find_address(configured_host(), (22,))  # scripts/connect.sh sets up port 22 only
         if found:
             print(found[0])
         return 0 if found else 1

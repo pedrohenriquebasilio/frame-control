@@ -37,6 +37,8 @@ final class AppModel: ObservableObject {
     private var server: HeadsetServer?
     private var forwarder: PortForwarder?
     private var attempt = 0
+    /// Whether that attempt is still at work. Behind a failure screen, a retry may be waiting or at work.
+    private var running = false
     private let reconnect = ReconnectWatch()
 
     private static let settingsKey = "frame.settings"
@@ -96,8 +98,7 @@ final class AppModel: ObservableObject {
             fail("Enter the headset's address and user name.", retry: false)
             return
         }
-        invalidate()
-        let mine = attempt
+        let mine = begin()
         await teardown()
         guard mine == attempt else { return }
         phase = .connecting("Signing in to \(target.host)")
@@ -146,9 +147,8 @@ final class AppModel: ObservableObject {
             UserDefaults.standard.set(accepting, forKey: Self.hostKeyKey)
         } else {
             let waiting = retrying
-            invalidate()
+            let mine = begin()
             retrying = quiet && waiting  // as in connect
-            let mine = attempt
             await teardown()
             guard mine == attempt else { return }
             if !quiet { phase = .connecting("Connecting to \(target.host)") }
@@ -226,9 +226,17 @@ final class AppModel: ObservableObject {
     /// attempt started (or the user went back to setup) closes what it made and stops.
     private func invalidate() {
         attempt += 1
+        running = false
         reconnect.stop()
         retrying = false
         webRecoveryMessage = nil
+    }
+
+    /// Starts an attempt in place of any other.
+    private func begin() -> Int {
+        invalidate()
+        running = true
+        return attempt
     }
 
     /// quiet: a background retry, which leaves the failure screen up until it works.
@@ -244,9 +252,8 @@ final class AppModel: ObservableObject {
             return
         }
         let waiting = retrying
-        invalidate()
+        let mine = begin()
         retrying = quiet && waiting  // keep the waiting screen up during a background retry
-        let mine = attempt
         await teardown()
         func current() -> Bool { mine == attempt }
         func step(_ s: String) { if current() && !quiet { phase = .connecting(s) } }
@@ -301,6 +308,7 @@ final class AppModel: ObservableObject {
             }
             // Only now does this attempt's connection become the app's.
             reconnect.stop()
+            running = false
             self.link = l
             self.server = server
             self.forwarder = f
@@ -323,8 +331,10 @@ final class AppModel: ObservableObject {
         } catch {
             forwarder?.stop()
             if let link { await link.close() }  // ends its server too
-            guard current(), !(error is CancellationError) else { return }
+            guard current() else { return }
+            running = false
             reconnect.stop()
+            guard !(error is CancellationError) else { return }
             let failure = error as? FrameFailure
             let needsPairing = failure?.needsPairing ?? false
             let delay: Double?
@@ -365,6 +375,7 @@ final class AppModel: ObservableObject {
 
     private func fail(_ message: String, retry: Bool, needsPairing: Bool = false, after delay: Double = 10) {
         self.needsPairing = needsPairing
+        running = false
         phase = .failed(message)
         retrying = retry && settings != nil
         guard retrying else { return }
@@ -406,15 +417,25 @@ final class AppModel: ObservableObject {
                 let ok = await link?.answers() ?? false
                 if (!ok || server?.exited != nil), mine == attempt { await connect() }
             }
-        case .failed:
-            // A changed identity or a refused login needs the user, not another try.
-            // The one scan that may still be due (retrying) stays behind the failure screen.
-            if settings != nil, !needsPairing || retrying { Task { await connect(quiet: needsPairing) } }
-        case .connecting:
-            Task { if await reconnect.mustRestart() { await connect() } }
+        case .connecting, .failed:
+            Task { await continueAttempt() }
         case .setup:
             break
         }
+    }
+
+    /// Back in the foreground without a page. An attempt at work is left to finish, since it may
+    /// already have found the Frame, unless its link has died. Otherwise a waiting retry starts now.
+    private func continueAttempt() async {
+        if running {
+            guard await reconnect.mustRestart() else { return }
+        } else {
+            guard case .failed = phase else { return }
+        }
+        guard case .failed = phase else { return await connect() }
+        // A changed identity or a refused login needs the user, not another try.
+        // The one scan that may still be due (retrying) stays behind the failure screen.
+        if settings != nil, !needsPairing || retrying { await connect(quiet: needsPairing) }
     }
 
     private var readySince = Date.distantPast
