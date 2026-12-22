@@ -21,9 +21,10 @@ advertisement carries the IP, so the name isn't needed.
 The scan runs only when nothing else has answered, with one exception: see **Find on this
 network** [below](#where-the-desktop-differs). It covers at most the 254
 addresses of the local /24, never a public or Tailscale range. On the desktop that's the
-network your router is on. The setup wizard starts its scan by itself, so it never scans a
-network behind a VPN or another tunnel: if the route to your router goes through one, it
-scans nothing, and you can type the address.
+network your router is on. The setup wizard starts its scan by itself, so it leaves out what
+goes through a VPN or another tunnel. If the route to your router does, or if the desktop
+can't tell, the wizard scans nothing, and you can type the address. On Windows it only scans
+from a physical network adapter, so not from a Hyper-V switch.
 
 ## Which address is used
 

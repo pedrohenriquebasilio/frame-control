@@ -8,6 +8,7 @@ import itertools
 import json
 import sys
 import unittest
+from concurrent.futures import Future
 from pathlib import Path
 from unittest import mock
 
@@ -136,15 +137,33 @@ NETWORKS = {
 }
 
 
+class AtOnce:
+    """A ThreadPoolExecutor without threads: thousands of them take minutes on a busy computer."""
+
+    def __init__(self, max_workers):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+    def submit(self, call, *args):
+        future = Future()
+        future.set_result(call(*args))
+        return future
+
+
 class LanAddresses(unittest.TestCase):
-    def on(self, links, router, internet, system="Linux"):
-        """The simulated computer."""
+    def on(self, links, router, internet, system="Linux", route=None):
+        """The simulated computer. route: its address towards another one."""
         names = [ip for _, ip, _ in links]
         cards = [ip for name, ip, flags in links if name in ("wlan0", "eth0")]
         text = {"Linux": linux(*links), "macOS": macos(*links), "Windows": "\r\n".join(cards) + "\r\n"}[system]
         stack = contextlib.ExitStack()
         for patch in (mock.patch.object(fn, "gateway", return_value=(ROUTER if router else None, None)),
-                      mock.patch.object(fn, "local_ip", side_effect=lambda towards="192.0.2.1": router if towards == ROUTER else internet),
+                      mock.patch.object(fn, "local_ip", side_effect=route or (lambda towards="192.0.2.1": internet if towards == "192.0.2.1" else router or internet)),
                       mock.patch.object(fn, "run", return_value=text), mock.patch.object(fn, "neighbour_cache", return_value=""),
                       mock.patch.object(fn.socket, "gethostbyname_ex", return_value=("pc", [], names)),
                       mock.patch.object(fn.frame_host, "MAC", system == "macOS"), mock.patch.object(fn.frame_host, "WINDOWS", system == "Windows")):
@@ -163,6 +182,7 @@ class LanAddresses(unittest.TestCase):
                     asked.append(host)
                     return {"state": "unresolved", "detail": ""}
                 with mock.patch.object(frame_link, "probe", probe), mock.patch("frame_discovery.discover_devkit", return_value=[]), \
+                        mock.patch.object(frame_link, "ThreadPoolExecutor", AtOnce), mock.patch.object(frame_link, "as_completed", list), \
                         mock.patch.object(frame_link.frame_devices, "pinned_keys", return_value=[("ssh-ed25519", "SHA256:x")]):
                     frame_link.mdns_find(link)
                 nets = {host.rsplit(".", 1)[0] for host in asked if host[0].isdigit()}
@@ -178,11 +198,26 @@ class LanAddresses(unittest.TestCase):
             with self.on([WIFI], HOME, HOME, system), mock.patch.object(fn, "run", return_value=""):
                 self.assertEqual(fn.setup_scan_candidates(), [])
 
+    def test_the_wizard_leaves_out_what_a_vpn_takes_from_the_lan(self):
+        """A phone's hotspot is a /28, and a work VPN can have the rest of that /24. Or it takes half of a /24."""
+        for local, on_the_lan in (("172.20.10.5", range(1, 15)), ("192.168.1.5", range(1, 128))):
+            net = local.rsplit(".", 1)[0]
+
+            def route(towards="192.0.2.1", local=local, net=net, on_the_lan=on_the_lan):
+                return local if towards in (ROUTER, "192.0.2.1") or towards.startswith(net) and int(towards.rsplit(".", 1)[1]) in on_the_lan else VPN
+            with self.subTest(local), self.on([("wlan0", local, CARD), ("utun3", VPN, TUNNEL)], local, local, route=route):
+                self.assertEqual(sorted(int(ip.rsplit(".", 1)[1]) for ip in fn.setup_scan_candidates()),
+                                 [n for n in on_the_lan if f"{net}.{n}" not in (local, ROUTER)])
+
     def test_an_ethernet_like_tunnel_is_told_apart(self):
-        with self.on([("corp0", VPN, CARD)], VPN, VPN):
-            self.assertTrue(fn.setup_scan_candidates())
-            with mock.patch.object(fn.os.path, "exists", side_effect=lambda path: path == "/sys/class/net/corp0/tun_flags"):
-                self.assertEqual(fn.setup_scan_candidates(), [])
+        card = linux(("corp", VPN, CARD))
+        for kind in ("tun type tap pi off vnet_hdr off", "vxlan id 42 remote 10.0.0.1", "gretap remote 10.0.0.1", "geneve id 1", "bridge forward_delay 1500", "vlan protocol 802.1Q id 10 <REORDER_HDR>", "bond mode 802.3ad"):
+            text = card.replace("    altname xcorp\n", f"    link/ether 02:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff promiscuity 0\n    {kind} numtxqueues 1\n")
+            with self.subTest(kind), self.on([("corp", VPN, CARD)], VPN, VPN), mock.patch.object(fn, "run", return_value=text):
+                self.assertEqual(bool(fn.setup_scan_candidates()), kind.split()[0] in ("bridge", "vlan", "bond"))
+        # Nor if a tunnel has the card's own address too.
+        with self.on([WIFI, ("wg0", HOME, TUNNEL)], HOME, HOME):
+            self.assertEqual(fn.setup_scan_candidates(), [])
 
     def test_parse_interfaces(self):
         self.assertEqual(fn.parse_interfaces(IFCONFIG), [("127.0.0.1", "lo0", False), ("192.168.1.211", "en0", False), ("100.64.0.5", "utun4", True),

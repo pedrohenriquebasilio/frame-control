@@ -258,20 +258,25 @@ def local_ip(towards="192.0.2.1"):
 
 # Interfaces of tunnels and VPNs that go by a usual name, and of virtual machines and containers.
 TUNNEL = re.compile(r"(utun|tun|tap|wg|tailscale|zt|feth|ppp|ipsec|gif|stf)")
+TUNNEL_KIND = re.compile(r"\s+(tun|wireguard|ppp|vxlan|geneve|\w*gre|\w*gretap|\w*erspan|ipip|sit|ip6tnl|ip6?_?vti6?|xfrm)\s")
 CONTAINER = re.compile(r"(lo|docker|veth|br-|virbr|vmnet|vmenet|bridge\d|awdl|llw)")
 
 
 def parse_interfaces(text):
-    """[(IPv4, interface, whether it's a tunnel)] from macOS `ifconfig` or Linux `ip -4 addr show`. Both
-    print an interface's flags. A tunnel, whatever its name, is point to point or has no neighbours."""
-    out, name, flags = [], "", set()
+    """[(IPv4, interface, whether it's a tunnel)] from macOS `ifconfig` or Linux `ip -d -4 addr show`. Both
+    print an interface's flags, and Linux what kind it is. A tunnel, whatever its name, is point to point or
+    has no neighbours, or it's one of the kinds that carry Ethernet."""
+    out, name, tunnel = [], "", False
     for line in text.splitlines():
         m = re.match(r"(?:\d+: )?([^\s:@]+)[^\s:]*: .*?<([^>]*)>", line)
         if m:
-            name, flags = m.group(1), set(m.group(2).split(","))
+            name = m.group(1)
+            tunnel = bool({"POINTOPOINT", "NOARP"} & set(m.group(2).split(",")) or TUNNEL.match(name))
+        elif TUNNEL_KIND.match(line):
+            tunnel = True
         m = re.match(r"\s+inet (\d+\.\d+\.\d+\.\d+)", line)
         if m:
-            out.append((m.group(1), name, bool(flags & {"POINTOPOINT", "NOARP"} or TUNNEL.match(name))))
+            out.append((m.group(1), name, tunnel))
     return out
 
 
@@ -289,9 +294,7 @@ def _interfaces():
         except OSError:
             found = []
         return [(ip, "", False) for ip in cards] + [(ip, "", True) for ip in found if ip not in cards]
-    rows = parse_interfaces(run(["ifconfig"] if frame_host.MAC else ["ip", "-4", "addr", "show"]))
-    # Linux tells a VPN's Ethernet-like tap interface apart too.
-    return [(ip, name, tunnel or os.path.exists(f"/sys/class/net/{name}/tun_flags")) for ip, name, tunnel in rows]
+    return parse_interfaces(run(["ifconfig"] if frame_host.MAC else ["ip", "-d", "-4", "addr", "show"]))
 
 
 def _towards_router():
@@ -302,11 +305,14 @@ def _towards_router():
 
 def setup_scan_candidates():
     """What the setup wizard scans, which it does without being asked: the network that Find on this
-    network scans, but never one behind a VPN or another tunnel. That can be other people's computers."""
+    network scans, but nothing behind a VPN or another tunnel. That can be other people's computers."""
     local, router = _towards_router()
-    if not any(ip == local and not tunnel for ip, _, tunnel in _interfaces()):
+    links = [tunnel for ip, _, tunnel in _interfaces() if ip == local]
+    if not links or any(links):
         return []
-    return local_scan_candidates(local, router, neighbour_cache())
+    # The network can be smaller than the /24, or a VPN can take a part of it. What leaves from another
+    # address than this one isn't on it.
+    return [ip for ip in local_scan_candidates(local, router, neighbour_cache()) if local_ip(ip) == local]
 
 
 def lan_ips():

@@ -347,7 +347,7 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
                 mock.patch.object(fs, "_resolve_ip", side_effect=resolve), \
                 mock.patch.object(fs, "_tcp_probe", side_effect=probe), \
                 mock.patch.object(fc, "fetch_login", return_value="steamos"):
-            return fs.discover_headsets(extra_hosts=extra_hosts, timeout=1.0, ssh_dir=Path(d) / "ssh",
+            return fs.discover_headsets(extra_hosts=extra_hosts, timeout=30, ssh_dir=Path(d) / "ssh",
                                         link=link)["candidates"]
 
     def test_every_address_is_a_candidate_of_its_own(self):
@@ -429,7 +429,7 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
                 mock.patch.object(fc, "fetch_login", return_value="steamos"), \
                 mock.patch.object(fs, "_resolve_ip", side_effect=lambda h, p: None if h[0].isalpha() else h), \
                 tempfile.TemporaryDirectory() as d:
-            rows = fs.discover_headsets(timeout=1.0, ssh_dir=Path(d) / "ssh", link=link)["candidates"]
+            rows = fs.discover_headsets(timeout=30, ssh_dir=Path(d) / "ssh", link=link)["candidates"]
         self.assertEqual((rows[0]["host"], rows[0]["port"], rows[0]["ssh_reachable"]), (new, 2222, True))
         # A port that was only guessed is listed where SSH answers there, and nowhere else.
         self.assertEqual({row[:3] for row in found(services=[frame], up={(new, 22), *custom})},
