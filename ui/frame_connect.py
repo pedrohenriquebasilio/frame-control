@@ -504,10 +504,7 @@ def paired_headset(configured):
         return pins, usable_ips(a["last_ip"] for a in device.get("addresses") or [] if a.get("last_ip"))
     if not configured:
         return [], []
-    try:
-        return known_keys(*split_port(configured)), []
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return [], []
+    return known_keys(*split_port(configured)), []
 
 
 def has_key(host, keys):
@@ -521,7 +518,12 @@ def has_key(host, keys):
 def find_address(configured=None):
     """Look for the Frame without being told where it is. -> address or None. An already
     paired headset is only accepted elsewhere if it shows the SSH key saved for it."""
-    keys, last_ips = paired_headset(configured)
+    try:
+        keys, last_ips = paired_headset(configured)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        # Not the same as having no saved key, which would allow a first pairing.
+        say(f"  - couldn't read the SSH key saved for '{FRAME_ALIAS}': {e}. Type the Frame's address")
+        return None
 
     def last_addresses(paired):
         return [ip for ip, ok in zip(last_ips, together(lambda ip: usable(ip, paired), last_ips)) if ok]
