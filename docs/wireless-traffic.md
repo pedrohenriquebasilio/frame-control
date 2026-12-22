@@ -46,10 +46,17 @@ Each click reads four sets of counters about one second apart from Linux
 sysfs or Windows .NET network interfaces. Rates use actual elapsed time.
 Idle counts intervals with zero outbound bytes. Linux includes wireless and
 device-backed Ethernet interfaces. Windows includes Wireless80211 and Ethernet,
-which may include virtual devices. Names can identify a PC. Review before
+which may include virtual devices. VPN and VLAN connections may not be listed.
+Their traffic usually counts towards the Wi-Fi or Ethernet connection they use.
+Names can identify a PC. Review before
 sharing a screenshot.
 
 No packet capture, Steam logs, SSH, polling, elevation or network changes.
 The page holds up to four event samples and three comparison runs. **Clear
 session** or reload to forget them. Samples and manual entries stay out of
 the inventory export and telemetry.
+
+## Testing status
+
+Real counters were read on a Linux PC and on a Windows test machine. It hasn't
+been tried with a Steam Wireless Adapter or during a SteamVR session.
