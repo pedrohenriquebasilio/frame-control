@@ -62,7 +62,7 @@ Discovery only suggests an address. It never proves which headset is there.
   because approving a pairing there turns SSH on.
 - An address chosen in the setup wizard counts as typed. Setup in a terminal applies the
   first-connection check to it, even when the alias is already paired, unless it's the
-  address already set up. That one must show the paired Frame's saved key.
+  address already set up. That one is checked against the paired Frame's saved key.
 - When a paired headset is found at a new address, its saved keys are added to
   `~/.ssh/known_hosts` for that address before the login, which then runs with
   `StrictHostKeyChecking=yes`.

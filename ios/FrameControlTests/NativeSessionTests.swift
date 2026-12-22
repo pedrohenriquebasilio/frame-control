@@ -195,6 +195,33 @@ final class FrameSearchTests: XCTestCase {
         XCTAssertEqual(HostKeyVerdict.of(expected: "", presented: "first"), .refused, "With none pinned, the user is asked")
     }
 
+    func testAnotherHostAtTheOldIPLeadsToOneScan() async throws {
+        // As AppModel does: the first search leaves the scan to a quiet retry.
+        func pass(quiet: Bool, frameAwake: Bool) async throws -> FrameSearch.Outcome {
+            var one = search(saved: "192.168.1.50", lastIP: "192.168.1.50", scan: ["192.168.1.77"],
+                             up: frameAwake ? ["192.168.1.50", "192.168.1.77"] : ["192.168.1.50"])
+            let scan = one.scan
+            one.scan = { quiet ? await scan() : [] }
+            return try await one.run(all: false, attempt: holding(["192.168.1.50": "other", "192.168.1.77": "ours"], pinned: "ours"))
+        }
+        scans = 0
+        let first = try await pass(quiet: false, frameAwake: true)
+        XCTAssertEqual(first.frames, [])
+        XCTAssertEqual(scans, 0)
+        XCTAssertEqual(first.retryAfter(quiet: false), 3)
+        let found = try await pass(quiet: true, frameAwake: true)
+        XCTAssertEqual(found.frames.map(\.address), ["192.168.1.77"])
+        XCTAssertEqual(scans, 1)
+        let missed = try await pass(quiet: true, frameAwake: false)
+        XCTAssertEqual(missed.frames, [])
+        XCTAssertNil(missed.retryAfter(quiet: true), "One scan, then the user decides")
+    }
+
+    func testAFrameThatIsOnlyAsleepIsRetriedForever() {
+        XCTAssertEqual(FrameSearch.Outcome().retryAfter(quiet: true), 3)
+        XCTAssertEqual(FrameSearch.Outcome(problem: "no key").retryAfter(quiet: true), 10)
+    }
+
     func testSeveralFramesAreAllOffered() async throws {
         let two = [frame, FrameAdvert(name: "frame #2", hosts: ["192.168.1.40"])]
         let found = try await search(adverts: two, up: ["192.168.1.237", "192.168.1.40"]).run(all: true) { _ in .accepted }

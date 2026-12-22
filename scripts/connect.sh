@@ -148,6 +148,7 @@ find_frame() {
   (( $#found )) && print -r -- "$found[1]"
 }
 
+# Fails with 2 if a paired Frame's saved key can't be used (KEY_PROBLEM in the finder).
 pick_host() {
   if [[ -n "$host_arg" && ! "$host_arg" =~ $HOST_RE ]]; then
     print -u2 "  - $host_arg: isn't a host name or IP address"
@@ -158,7 +159,7 @@ pick_host() {
   local known="${host_arg:-$saved}"
   if [[ -n "$known" ]]; then
     if reachable "$known"; then
-      [[ "${known:l}" != "${saved:l}" ]] || expect_paired "$known" || return 1
+      [[ "${known:l}" != "${saved:l}" ]] || expect_paired "$known" || return 2
       print -r -- "$known"; return 0
     fi
     print -u2 "  - $known: not resolvable, or ports 22 and $DEVKIT_PORT closed"
@@ -167,7 +168,7 @@ pick_host() {
   if python_ready; then
     python3 "$finder" --alias "$FRAME_ALIAS" --find
   else
-    [[ -z "$saved" ]] || ! needs_python "$saved" || return 1
+    [[ -z "$saved" ]] || ! needs_python "$saved" || return 2
     find_frame "$saved"
   fi
 }
@@ -300,7 +301,9 @@ pair_with_devkit() {
 }
 
 print "==> Looking for the Steam Frame"
-while ! HOST=$(pick_host); do
+while true; do
+  HOST=$(pick_host) && break
+  [[ $? != 2 ]] || exit 1  # the saved key can't be used, and another address won't help
   print -u2 "Could not reach the Frame on port 22 or $DEVKIT_PORT."
   print -u2 "Check: headset awake; Developer Mode on + user password set; same Wi-Fi; no client isolation."
   printf "Type the Frame's IP address (Quick Settings shows it), or press Enter to quit: " >&2
@@ -334,7 +337,9 @@ elif pair_with_devkit; then
 else
   print "    $devkit_why; falling back to the password"
   print "    copying key (enter the Developer Mode password once)"
-  ssh-copy-id -i "$KEY.pub" -o IdentitiesOnly=yes -o StrictHostKeyChecking=$(host_key_check) "$FRAME_USER@$HOST"
+  # No key is saved yet if SSH came on only after the check above: ask, showing its fingerprint.
+  check=$(host_key_check); [[ "$check" == yes ]] || check=ask
+  ssh-copy-id -i "$KEY.pub" -o IdentitiesOnly=yes -o StrictHostKeyChecking=$check "$FRAME_USER@$HOST"
   key_login_works || { print -u2 "Key login still failing after ssh-copy-id."; exit 1; }
   print "    key login OK"
 fi

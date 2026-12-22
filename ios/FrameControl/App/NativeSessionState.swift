@@ -115,6 +115,14 @@ struct FrameSearch {
         var frames: [FrameCandidate] = []
         var refused: [FrameCandidate] = []
         var problem: String?
+
+        /// Seconds until a search that found no Frame should run again, or nil to wait for the
+        /// user. If another host has the saved address, one more search still scans the network.
+        /// quiet: this was already a background retry, the only kind that scans.
+        func retryAfter(quiet: Bool) -> Double? {
+            if refused.contains(where: { $0.source == .saved }) { return quiet ? nil : 3 }
+            return refused.isEmpty && problem == nil ? 3 : 10
+        }
     }
 
     func run(all: Bool, attempt: @MainActor (FrameCandidate) async throws -> FrameAttempt) async throws -> Outcome {

@@ -110,7 +110,7 @@ struct FailedView: View {
                     .font(.system(size: 44)).foregroundStyle(.orange)
                 Text(needsPairing ? "Pair with the Frame again" : "Can't reach the Frame").font(.title3.bold())
                 Text(message).multilineTextAlignment(.center).foregroundStyle(Color.frameMuted)
-                if retrying { Text("Trying again every few seconds.").font(.footnote).foregroundStyle(Color.frameMuted) }
+                if retrying { Text(needsPairing ? "Still looking for it on this network." : "Trying again every few seconds.").font(.footnote).foregroundStyle(Color.frameMuted) }
                 if needsPairing {
                     Button("Pair again", action: change).buttonStyle(.borderedProminent).controlSize(.large)
                 } else if canRetry {

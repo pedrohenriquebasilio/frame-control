@@ -562,14 +562,23 @@ class MacOSParityAndRecovery(unittest.TestCase):
         self.assertTrue(self.logins)
         self.assertTrue(all("StrictHostKeyChecking=yes" in line for line in self.logins), self.logins)
         # It couldn't, or there's no Python to do it: nothing logs in, wherever the Frame answers.
-        broken = {"python3": 'case "$*" in *--expect*) exit 1;; esac'}
+        broken = {"python3": 'case "$*" in *--expect*) exit 2;; esac'}
         elsewhere = {"ssh": '[ "$1" = -G ] && echo "hostname 10.0.0.5"; exit 1'}
         for extra, pins in ((broken, ()), ({}, ("d1",)), (elsewhere, ("d1",))):
             with self.subTest(extra=extra):
                 found, err = self.run_connect_sh({**base, **extra}, config, pins)
                 self.assertIsNone(found)
                 self.assertEqual((self.logins, self.config), ([], config))
+                self.assertNotIn("Type the Frame's IP", err)
         self.assertIn("needs Python", err)
+
+    def test_connect_sh_asks_about_a_key_nothing_has_saved(self):
+        for saved, check in (("exit 1", "ask"), ("echo '192.168.1.50 ssh-ed25519 AAAA'", "yes")):
+            with self.subTest(check):
+                self.run_connect_sh({**self.SHELL_FRAME, "ssh-keygen": f'[ "$1" = -F ] || exit 0; {saved}'})
+                copies = [line for line in self.logins if line.startswith("ssh-copy-id")]
+                self.assertEqual(len(copies), 1, self.logins)
+                self.assertIn(f"StrictHostKeyChecking={check} ", copies[0])
 
     def test_connect_sh_changes_nothing_when_the_python_finder_refuses(self):
         config = "Host frame\n  HostName 10.0.0.5\n"
@@ -870,7 +879,10 @@ class FindingTheFrame(unittest.TestCase):
             real_run = fc.subprocess.run
             stack.enter_context(mock.patch.object(
                 fc.subprocess, "run", side_effect=lambda a, **k: (run if a[0] == "ssh" else real_run)(a, **k)))
-            code = fc.main(list(argv))
+            try:
+                code = fc.main(list(argv))
+            except SystemExit as e:
+                code = e.code
             (home / "known_hosts").chmod(0o600)
             self.known = (home / "known_hosts").read_text(encoding="utf-8")
             return code, before, fc.CONFIG.read_text(encoding="utf-8"), logins
@@ -921,7 +933,7 @@ class FindingTheFrame(unittest.TestCase):
                     damage(home)
                 with self.subTest(name, away=away):
                     code, before, after, logins = self.setup_paired(None, moved_by_app=True, damage=broken)
-                    self.assertEqual((code, after, logins), (1, before, []))
+                    self.assertEqual((code, after, logins), (fc.KEY_PROBLEM, before, []))
                     self.assertTrue(any("SSH key saved for" in line for line in self.said), self.said)
 
     def test_setup_stops_when_the_saved_key_cannot_be_read(self):
@@ -933,7 +945,7 @@ class FindingTheFrame(unittest.TestCase):
                 raise failures.pop()
             return read(*args)
         code, before, after, logins = self.setup_paired(None, known_keys=known_keys)
-        self.assertEqual((code, after, logins), (1, before, []))
+        self.assertEqual((code, after, logins), (fc.KEY_PROBLEM, before, []))
         self.assertTrue(any("couldn't read the SSH key" in line for line in self.said), self.said)
 
     def test_scan_keeps_only_devkits_on_the_bounded_list(self):

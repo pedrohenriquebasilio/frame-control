@@ -456,6 +456,11 @@ def scanned_addresses(paired):
     return out
 
 
+# Exit code when a paired headset's saved key can't be used. Another address won't help, so
+# neither main nor scripts/connect.sh asks for one.
+KEY_PROBLEM = 2
+
+
 def known_name(host, port=22):
     """host as ssh writes it in known_hosts."""
     return host.lower() if port == 22 else f"[{host.lower()}]:{port}"
@@ -511,7 +516,11 @@ def paired_headset(configured):
     import frame_devices
     registry = frame_devices.Registry()
     with contextlib.suppress(FileNotFoundError):  # Registry takes a damaged list for an empty one
-        json.loads(registry.path.read_text(encoding="utf-8"))
+        try:
+            json.loads(registry.path.read_text(encoding="utf-8"))
+        except ValueError as e:
+            raise ValueError(f"Frame Control's list of headsets is damaged. Restore {registry.path}, "
+                             f"or move it away and set up your headsets again ({e})") from e
     device = registry.by_alias(FRAME_ALIAS)
     pins = [(kind, blob) for kind, blob, _ in frame_devices.pinned_entries(device["id"])] if device else []
     if pins:
@@ -538,7 +547,7 @@ def find_address(configured=None):
     except (OSError, ValueError, subprocess.TimeoutExpired) as e:
         # Not the same as having no saved key, which would allow a first pairing.
         say(f"  - couldn't read the SSH key saved for '{FRAME_ALIAS}': {e}")
-        return None
+        raise SystemExit(KEY_PROBLEM) from e
 
     def last_addresses(paired):
         return [ip for ip, ok in zip(last_ips, together(lambda ip: usable(ip, paired), last_ips)) if ok]
@@ -808,13 +817,13 @@ def main(argv):
             configured = configured_host()
             host = find_address(configured)
             if host and not expect_paired(host, 22, configured):
-                host = None
+                return KEY_PROBLEM
         if host:
             print(host)
         return 0 if host else 1
     if len(argv) == 2 and argv[0] == "--expect":
         with contextlib.redirect_stdout(sys.stderr):
-            return 0 if expect_paired(argv[1], 22, configured_host()) else 1
+            return 0 if expect_paired(argv[1], 22, configured_host()) else KEY_PROBLEM
     say("==> Looking for the Steam Frame")
     arg, configured = (argv[0] if argv else None), configured_host()
     found = pick_host(arg)
@@ -833,7 +842,7 @@ def main(argv):
         found = pick_host(typed)
     host, port = found
     if (not arg or is_configured(host, port, configured)) and not expect_paired(host, port, configured):
-        return 1
+        return KEY_PROBLEM
     say(f"    found: {host}" + (f" port {port}" if port != 22 else ""))
 
     say("==> SSH keys")

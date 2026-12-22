@@ -248,8 +248,7 @@ final class AppModel: ObservableObject {
         func current() -> Bool { mine == attempt }
         func step(_ s: String) { if current() && !quiet { phase = .connecting(s) } }
         step("Looking for your Frame")
-        var retryAfter = 10.0
-        var scanNext = false
+        var unfound: FrameSearch.Outcome?
         var link: FrameLink?
         var forwarder: PortForwarder?
         do {
@@ -279,9 +278,7 @@ final class AppModel: ObservableObject {
                 return .accepted
             }
             guard let l = link, let target = outcome.frames.first?.target else {
-                // Something else may have the Frame's old address now: scan before giving up on it.
-                scanNext = !quiet && outcome.refused.contains { $0.source == .saved }
-                if scanNext || (outcome.refused.isEmpty && outcome.problem == nil) { retryAfter = 3 }
+                unfound = outcome
                 throw notFound(outcome, settings: settings)
             }
             discovery.stop()
@@ -323,8 +320,11 @@ final class AppModel: ObservableObject {
             if let link { await link.close() }  // ends its server too
             guard current(), !(error is CancellationError) else { return }
             let failure = error as? FrameFailure
-            fail(failure?.message ?? FrameLink.describe(error, host: settings.host), retry: scanNext || !(failure?.needsPairing ?? false),
-                 needsPairing: failure?.needsPairing ?? false, after: retryAfter)
+            let needsPairing = failure?.needsPairing ?? false
+            let delay: Double?
+            if let unfound { delay = unfound.retryAfter(quiet: quiet) } else { delay = needsPairing ? nil : 10 }
+            fail(failure?.message ?? FrameLink.describe(error, host: settings.host), retry: delay != nil,
+                 needsPairing: needsPairing, after: delay ?? 10)
         }
     }
 
@@ -402,7 +402,8 @@ final class AppModel: ObservableObject {
             }
         case .failed:
             // A changed identity or a refused login needs the user, not another try.
-            if settings != nil, !needsPairing { Task { await connect() } }
+            // The one scan that may still be due (retrying) stays behind the failure screen.
+            if settings != nil, !needsPairing || retrying { Task { await connect(quiet: needsPairing) } }
         default:
             break
         }
