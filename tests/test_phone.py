@@ -598,12 +598,13 @@ class OnTheFrame(unittest.TestCase):
 
     def test_enable_installs_then_turns_on_and_failures_leave_it_off(self):
         calls = []
+        expected = os.path.expanduser("~/in/x")
         with mock.patch.object(self.agent, "ensure_daemon", side_effect=lambda f, p: calls.append((f, p))), \
                 mock.patch.object(self.agent, "tidy_incoming", side_effect=lambda f: calls.append(("tidy", f))), \
                 mock.patch.object(phone, "spawn_worker") as spawn:
             out = phone.command({"action": "enable", "privacy": "app", "folder": "~/in/x", "packages": [["a", "b"]]},
                                 call=FakeBus().call)
-            self.assertEqual(calls, [("~/in/x", [("a", "b")]), ("tidy", "~/in/x")])
+            self.assertEqual(calls, [(expected, [("a", "b")]), ("tidy", expected)])
             self.assertEqual((out["enabled"], out["privacy"]), (True, "app"))
             spawn.assert_called_once()
             phone.command({"action": "disable"}, call=FakeBus().call)
