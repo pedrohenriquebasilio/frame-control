@@ -432,8 +432,8 @@
         state.candidates = Array.isArray(res.candidates) ? res.candidates : [];
         if (state.candidates.length) {
           const best = state.candidates[0];
-          // With several headsets answering, which one to pair is the user's choice.
-          const several = state.candidates.filter(c => c.devkit_reachable).length > 1;
+          // With several devices answering, which one to pair is the user's choice.
+          const several = state.candidates.filter(c => c.devkit_reachable || c.ssh_reachable).length > 1;
           // So is a scanned device, unless the server says no Frame is paired here yet.
           const unsure = best.source === 'scan' && res.prefill_scan !== true;
           if (!several && !unsure && !get('setupHost').value.trim() && (best.host || best.ip)) {

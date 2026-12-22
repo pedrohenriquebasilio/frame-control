@@ -121,6 +121,16 @@ test("with several headsets answering, the user chooses which one to pair", asyn
   assert.match(document.getElementById("setupDiscoverMsg").textContent, /Select yours/);
 });
 
+test("a Frame that answers beside another computer with SSH open is left for the user to choose", async () => {
+  const { document } = makeDom();
+  const frame = { host: "192.168.1.60", ip: "192.168.1.60", port: 22, devkit_reachable: true, ssh_reachable: false, source: "mdns" };
+  const nas = { host: "192.168.1.50", ip: "192.168.1.50", port: 22, devkit_reachable: false, ssh_reachable: true, source: "saved" };
+  const ctrl = wizard.mount({ document, api: async () => ({ candidates: [frame, nas] }), storage: makeStorage() });
+  await ctrl.open({ reason: "menu", autoDiscover: false });
+  await ctrl.discover();
+  assert.equal(document.getElementById("setupHost").value, "");
+});
+
 test("a scanned device is only filled in when the server says no Frame is paired yet", async () => {
   const scanned = { host: "192.168.1.60", ip: "192.168.1.60", port: 22, devkit_reachable: true, ssh_reachable: true, source: "scan" };
   const discovered = async (res, row = scanned) => {

@@ -232,6 +232,24 @@ final class FrameSearchTests: XCTestCase {
         XCTAssertEqual(ours.frames.map(\.name), ["frame #2"])
     }
 
+    /// Leaving and reopening the app replaces the attempt whose one scan is still running.
+    @MainActor
+    func testAReplacedAttemptsScanLeavesTheNextOneItsOwn() async {
+        let discovery = FrameDiscovery()
+        func scan(current: Bool) async -> [String] {
+            await discovery.scan(hosts: ["192.168.1.9", "192.168.1.10"], isCurrent: { current },
+                                 isFrame: { $0 == "192.168.1.9" })
+        }
+        let replaced = await scan(current: false)
+        XCTAssertEqual(replaced, [])
+        let scanned = discovery.scanned
+        XCTAssertNil(scanned)
+        let next = await scan(current: true)
+        XCTAssertEqual(next, ["192.168.1.9"])
+        let soonAfter = await scan(current: true)
+        XCTAssertEqual(soonAfter, [], "At most once a minute")
+    }
+
     func testReplacedSearchStopsBeforeUsingItsAnswer() async {
         var state = FrameSearchState()
         let mine = state.start()

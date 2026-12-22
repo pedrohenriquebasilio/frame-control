@@ -368,7 +368,7 @@ def may_be_paired(link, ssh_dir=None, default_alias=DEFAULT_ALIAS):
             config = (directory / "config").read_text(encoding="utf-8")
         except FileNotFoundError:
             return False
-        return (bool(frame_devices.parse_blocks(config))
+        return (bool(frame_devices.BLOCK_RE.search(config))  # even a damaged block
                 or alias_configured(default_alias, directory / "config", unknown=True))
     except (OSError, ValueError):
         return True
@@ -489,18 +489,17 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
 
     rows = probe_all(list(targets.items()))
     if not any(map(answers, rows)):
-        for ip in frame_connect.scan_devkits(devkit_port):
-            targets.setdefault((ip, default_port), {"source": "scan", "advertised": False})
-        # Probed again even if tried before: it may have only just woken.
-        rows += probe_all([item for item in targets.items() if item[1]["source"] == "scan"])
+        # Probed again even if tried before (it may have only just woken), as what it was then.
+        rows += probe_all([((ip, default_port), targets.get((ip, default_port), {"source": "scan", "advertised": False}))
+                           for ip in frame_connect.scan_devkits(devkit_port)])
 
     results = [row for row in frame_connect.one_row_per_headset(
         rows, services, rank=lambda r: (not r["ssh_reachable"], not r["devkit_reachable"], r["ip"] is None))
         if row["advertised"] or row["source"] == "manual" or answers(row)]
 
     results.sort(key=lambda r: (
+        not r["devkit_reachable"],  # anything can have SSH open
         not r["ssh_reachable"],
-        not r["devkit_reachable"],
         not r["advertised"],
         r["source"] != "manual",
         r["rtt_ms"] if r["rtt_ms"] is not None else 999999,

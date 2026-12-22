@@ -372,6 +372,32 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
         self.discover(scan=["192.168.1.60"], up=["192.168.1.55"], extra_hosts=["192.168.1.55"])
         self.scan.assert_not_called()
 
+    def test_devkit_service_ranks_above_an_open_ssh_port(self):
+        def probe(ip, port, timeout):
+            return (ip, port) in {("192.168.1.50", 22), ("192.168.1.60", fs.DEVKIT_PORT)}, 1
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(fc, "discover_devkit", return_value=[{"host": None, "ips": ["192.168.1.60"]}]), \
+                mock.patch.object(fs, "_resolve_ip", side_effect=lambda host, port: None if host[0].isalpha() else host), \
+                mock.patch.object(fs, "_tcp_probe", side_effect=probe), \
+                mock.patch.object(fc, "fetch_login", return_value="steamos"):
+            found = fs.discover_headsets(extra_hosts=["192.168.1.50"], ssh_dir=Path(d) / "ssh")["candidates"]
+        self.assertEqual([c["host"] for c in found], ["192.168.1.60", "192.168.1.50"])
+
+    def test_headset_that_wakes_during_the_scan_is_found_at_its_saved_address(self):
+        up = set()
+
+        def scan(port):
+            up.add("192.168.1.50")
+            return ["192.168.1.50"]
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(fc, "discover_devkit", return_value=[]), \
+                mock.patch.object(fc, "scan_devkits", side_effect=scan), \
+                mock.patch.object(fs, "_resolve_ip", side_effect=lambda host, port: None if host[0].isalpha() else host), \
+                mock.patch.object(fs, "_tcp_probe", side_effect=lambda ip, port, timeout: (ip in up, 1)), \
+                mock.patch.object(fc, "fetch_login", return_value="steamos"):
+            found = fs.discover_headsets(extra_hosts=["192.168.1.50"], ssh_dir=Path(d) / "ssh")["candidates"]
+        self.assertEqual([(c["host"], c["source"], c["ssh_reachable"]) for c in found], [("192.168.1.50", "manual", True)])
+
     def test_last_ip_is_tried_on_the_network_it_worked_on(self):
         device = {"alias": "frame", "port": 22, "addresses": [
             {"host": "frame.local", "last_ip": "192.168.1.70", "last_ip_network": "n-home"}]}
@@ -1167,6 +1193,7 @@ class SetupServerEndpointsTests(unittest.TestCase):
             "a paired Frame, asleep": (paired, False),
             "another paired Frame, asleep": (other_paired, False),
             "a managed SSH entry": (lambda: config.write_text(block), False),
+            "a managed SSH entry cut short": (lambda: config.write_text(block.rsplit("# <<<", 1)[0]), False),
             "a hand-written SSH entry": (lambda: config.write_text("Host frame\n  HostName 192.168.1.50\n"), False),
             "a saved key": (lambda: (pins.mkdir(), (pins / "d1").write_text("")), False),
             "a list that can't be read": (lambda: unreadable(devices), False),

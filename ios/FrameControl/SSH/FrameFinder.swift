@@ -185,15 +185,16 @@ final class FrameDiscovery {
     /// Addresses on this device's own /24 that serve Valve's devkit properties.
     /// At most once a minute, 32 at a time. A scan whose attempt was replaced meanwhile
     /// doesn't count, so the attempt that replaced it can still run its own.
-    func scan(isCurrent: () -> Bool = { true }) async -> [String] {
+    func scan(hosts: [String]? = nil, isCurrent: () -> Bool = { true },
+              isFrame: @escaping @Sendable (String) async -> Bool = { await LANConnection.isFrame($0) }) async -> [String] {
         guard Date() >= nextScan else { return [] }
-        let hosts = FrameNetwork.scanHosts(Self.interfaces())
+        let hosts = hosts ?? FrameNetwork.scanHosts(Self.interfaces())
         var found: [String] = []
         await withTaskGroup(of: String?.self) { group in
             var waiting = hosts.makeIterator()
             func next() {
                 guard !Task.isCancelled, let host = waiting.next() else { return }
-                group.addTask { await LANConnection.isFrame(host) ? host : nil }
+                group.addTask { await isFrame(host) ? host : nil }
             }
             for _ in 0..<32 { next() }
             for await host in group {
