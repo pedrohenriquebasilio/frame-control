@@ -235,6 +235,7 @@ class ConfigBlock(unittest.TestCase):
                 mock.patch.object(fc, "port_open", return_value=True), \
                 mock.patch.object(fc, "discover_devkit", return_value=[]), \
                 mock.patch.object(fc, "scan_devkits", return_value=[]), \
+                mock.patch.object(fc, "resolved_ips", return_value=[]), \
                 mock.patch.object(fc, "say", side_effect=said.append):
             # Nothing on the devkit port, some other JSON service there, or a reply too deeply
             # nested to read: none of them is a Frame, and setup carries on to mDNS.
@@ -823,6 +824,7 @@ class FindingTheFrame(unittest.TestCase):
                     mock.patch.object(fc, "KEY", Path(d) / "key"), \
                     mock.patch.object(fc, "key_login_works", return_value=False), \
                     mock.patch("builtins.input", return_value="y"), \
+                    mock.patch.object(fc.frame_host, "make_private", return_value=True), \
                     mock.patch.object(fc.subprocess, "run") as run:
                 (Path(d) / "key.pub").write_text("ssh-ed25519 AAAA me", encoding="utf-8")
                 run.return_value.returncode = 255
@@ -935,6 +937,7 @@ class FindingTheFrame(unittest.TestCase):
                         mock.patch.object(fc, "key_login_works", return_value=False), \
                         mock.patch.object(fc, "pair_with_devkit", return_value=("steamos", "off")), \
                         mock.patch.object(fc, "host_key_check", return_value="accept-new"), mock.patch.object(fc, "say"), \
+                        mock.patch.object(fc.frame_host, "make_private", return_value=True), \
                         mock.patch("builtins.input", return_value=answer), mock.patch.object(fc.subprocess, "run") as run:
                     run.return_value.returncode = 255
                     (Path(d) / "key.pub").write_text("ssh-ed25519 AAAA me", encoding="utf-8")
@@ -957,6 +960,7 @@ class FindingTheFrame(unittest.TestCase):
                         mock.patch.object(fc, "key_login_works", return_value=False), \
                         mock.patch.object(fc, "pair_with_devkit", return_value=("deck", "off")), \
                         mock.patch.object(fc, "host_key_check", return_value="accept-new"), mock.patch.object(fc, "say"), \
+                        mock.patch.object(fc.frame_host, "make_private", return_value=True), \
                         mock.patch("builtins.input", side_effect=[answer]) as asked, \
                         mock.patch.object(fc.subprocess, "run") as run:
                     (Path(d) / "key.pub").write_text("ssh-ed25519 AAAA me", encoding="utf-8")
