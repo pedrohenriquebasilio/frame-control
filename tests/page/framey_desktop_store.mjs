@@ -18,7 +18,7 @@ class Element {
 const elements=new Map();
 const $=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
 const requests=[];let posts=0,confirms=0;
-const ctx=vm.createContext({$,document:{createElement:tag=>new Element(tag)},crypto:webcrypto,
+const ctx=vm.createContext({devGen:0,$,document:{createElement:tag=>new Element(tag)},crypto:webcrypto,
   api:path=>{assert.ok(['/api/decky','/api/decky/store'].includes(path));
     return new Promise((resolve,reject)=>requests.push({path,resolve,reject}));},
   confirm:()=>{confirms++;return true;},runJob:()=>{posts++;throw Error('No mutation expected');}});
@@ -213,7 +213,7 @@ class Element {
 }
 const elements=new Map(),bodies=[];
 const el=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
-const context=vm.createContext({$:el,document:{createElement:()=>new Element()},confirm:()=>true,crypto:webcrypto,
+const context=vm.createContext({devGen:0,$:el,document:{createElement:()=>new Element()},confirm:()=>true,crypto:webcrypto,
   deckyButtons(){},runJob:async (_name,_kind,submit,_progress,onError)=>{try{await submit();}catch(error){onError(error);}},
   api:async (path,body)=>{
     if(path==='/api/decky')return {managed:true,running:true,plugins:[
@@ -258,7 +258,7 @@ class Element {
 const elements=new Map(),statusQueue=[],serviceJobs=[];
 let servicePosts=0,pluginPosts=0,confirms=0;
 const el=id=>{if(!elements.has(id))elements.set(id,new Element('button'));return elements.get(id);};
-const ctx=vm.createContext({$:el,document:{createElement:tag=>new Element(tag)},crypto:webcrypto,
+const ctx=vm.createContext({devGen:0,$:el,document:{createElement:tag=>new Element(tag)},crypto:webcrypto,
   confirm:()=>{confirms++;return true;},
   runJob:(_title,kind,send)=>{
     if(kind==='decky'){servicePosts++;return new Promise((resolve,reject)=>serviceJobs.push({resolve,reject,send}));}

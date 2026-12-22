@@ -20,7 +20,7 @@ const requests=[], posts=[], confirmations=[];
 const $=id=>document.getElementById(id);
 const originalTimer=window.setTimeout.bind(window);
 const setTimeout=(callback,delay)=>originalTimer(callback,0);
-const installing=new Set(),queued=new Set();let jobsRunning=0;
+const installing=new Set(),queued=new Set();let jobsRunning=0,devGen=0;
 const showJobs=()=>{},log=()=>{},toast=()=>{},loadQueue=()=>{};
 const confirm=message=>{confirmations.push(message);return true;};
 const api=(path,body)=>{

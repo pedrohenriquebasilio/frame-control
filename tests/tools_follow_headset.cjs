@@ -333,8 +333,8 @@ for (const title of ['Update a plugin', 'Update Decky', 'Update the VR panel']) 
     p.ui.destroy();
   });
 
-  for (const end of ['is done', 'is refused']) {
-    test(`${title}: one that ${end} after a switch leaves the new headset's answer alone`, async () => {
+  for (const end of ['is done', 'is refused']) for (const now of ['B', 'A']) {
+    test(`${title}: one that ${end} after a switch ${now === 'B' ? 'to another headset' : 'there and back'} reads nothing`, async () => {
       const { p, button } = await ready(row);
       let release;
       p.holdJob = p.refusals = new Promise(resolve => { release = resolve; });
@@ -344,17 +344,19 @@ for (const title of ['Update a plugin', 'Update Decky', 'Update the VR panel']) 
       if (end === 'is done') { p.timers.splice(0).forEach(run => run()); await settle(); }  // the page asks how the job went
       p.switchTo('B');
       await settle();
+      if (now === 'A') { p.switchTo('A'); await settle(); }
       p.store();
       p.tick();
-      assert.match(p.$(state).textContent, /SteamOS of B/);
+      const shown = new RegExp('SteamOS of ' + now), before = count(p);
+      assert.match(p.$(state).textContent, shown);
       p.fail = true;  // another read now would lose it
       release();
       await settle();
-      assert.equal(count(p), 2, 'A once, B once');
-      assert.match(p.$(state).textContent, /SteamOS of B/);
+      assert.equal(count(p), before);
+      assert.match(p.$(state).textContent, shown);
       assert.equal(p.$(ack).checked, true);
       // Decky keeps an accepted plugin change until its result has been seen on its own headset.
-      const kept = title === 'Update a plugin' && end === 'is done';
+      const kept = title === 'Update a plugin' && end === 'is done' && now === 'B';
       assert.equal(find(p).disabled, kept);
       if (kept) assert.match(p.$('deckyPluginJobState').textContent, /Return to the original headset/);
       p.ui.destroy();

@@ -1549,6 +1549,7 @@ async function changeDeckyPlugin(action, plugin) {
       installedSha256:plugin.installedSha256,acknowledged:true,requestId}, saved.device));
 }
 async function runDesktopDeckyJob(saved, start) {
+  const began = devGen;
   deckyPluginBusy = true;
   $('deckyPluginJobState').textContent = `${saved.action} ${saved.name}…`;
   deckyButtons(); showDeckyStore();
@@ -1583,7 +1584,7 @@ async function runDesktopDeckyJob(saved, start) {
       $('deckyPluginJobState').textContent += deckyPluginRequest.unknown
         ? ' The server has no recoverable result. Use Refresh to review installed plugins before another change.'
         : ' Result unconfirmed. Use Check result before another change.';
-    if (desktopDeckyDevice() === saved.device) await loadDecky();  // another headset isn't this job's to read
+    if (began === devGen) await loadDecky();  // not after a switch, even there and back
     deckyPluginBusy = false; deckyButtons(); showDeckyStore();
   }
 }
@@ -1621,11 +1622,12 @@ for (const action of ['Install', 'Update', 'Remove']) {
         (verb === 'remove' && !deckyInfo.managed)) return;
     const device = globalThis.window?.connDevice;
     if (verb === 'remove' && !confirm(`Remove the Frame Control managed Decky service and binary${onHeadset()}? Plugin files will stay.`)) return;
+    const began = devGen;
     deckyPluginBusy = true; deckyButtons(); showDeckyStore();
     try {
       await runJob(`${action} Decky Loader`, 'decky', () => api('/api/decky', {action:verb, acknowledged:true}, device));
     } finally {
-      if (device === globalThis.window?.connDevice) await loadDecky();
+      if (began === devGen) await loadDecky();
       deckyPluginBusy = false; deckyButtons(); showDeckyStore();
     }
   };
@@ -1694,12 +1696,13 @@ for (const action of ['Install', 'Update', 'Open', 'Close', 'Remove']) {
         (verb === 'remove' && (!headsetInfo.managed || !ack))) return;
     const device = globalThis.window?.connDevice;
     if (verb === 'remove' && !confirm(`Remove the Frame Control headset user service and app bundle${onHeadset()}? Your extensions and browser profile will stay.`)) return;
+    const began = devGen;
     headsetBusy = true; headsetButtons();
     try {
       await runJob(`${action} Frame Control in VR`, 'headset-panel',
         () => api('/api/headset', {action:verb, acknowledged:ack}, device));
     } finally {
-      if (device === globalThis.window?.connDevice) await loadHeadsetPanel();
+      if (began === devGen) await loadHeadsetPanel();
       headsetBusy = false; headsetButtons();
     }
   };
