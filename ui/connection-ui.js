@@ -1056,6 +1056,8 @@
         win.frameCustomArtwork?.close();
         if (hooks.resetShots) hooks.resetShots();
         if (hooks.resetClips) hooks.resetClips();
+        if (hooks.forgetHeadsetTools) hooks.forgetHeadsetTools();
+        link.readTool = true;  // once, when the new headset is connected
         renderHome();
         shared.titlesSeq++;
         shared.runningSeq++;
@@ -1085,6 +1087,8 @@
           if ($("offline")) $("offline").hidden = true;
           const reload = link.reload;
           link.reload = false;
+          if (link.readTool && hooks.readHeadsetTool) hooks.readHeadsetTool(workspace.tool);
+          link.readTool = false;
           const generation = shared.devGen;
           refresh().then(() => {
             if (generation !== shared.devGen) return;

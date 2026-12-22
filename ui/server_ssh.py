@@ -275,6 +275,23 @@ def working(meant=None):
             work[0] -= 1
 
 
+@contextlib.contextmanager
+def reading(meant=None):
+    """For an answer the page then acts on: refused unless it comes from headset `meant`, the one the page shows, and
+    the app stayed on it while it was read. It never holds up a switch."""
+    link = _get("LINK")
+
+    def route():
+        with _get("_work_lock"):
+            return link.active_device()["id"], link.gen
+    before = route() if link and meant else None
+    if before and before[0] != meant:
+        raise Failure("Frame Control switched headsets; try again on this one", 409)
+    yield
+    if before and route() != before:  # also there and back
+        raise Failure("Frame Control switched headsets; try again on this one", 409)
+
+
 def busy_thread(fn, *args):
     """A thread that counts as work from before it starts until it ends."""
     work_lock = _get("_work_lock")

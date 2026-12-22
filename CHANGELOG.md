@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Decky**, the **VR panel** and **Optional VR software** follow you when you
+  switch headsets. They used to keep the old headset's details and the box you
+  had ticked, so **Remove**, **Install** and the other buttons could then act on
+  the new headset. Now they start again, and Decky and the VR panel read the new
+  headset by themselves. The questions name the headset they're about. If another
+  window switches while one is open, answering yes does nothing on the new
+  headset. Tested with simulated headsets.
+
 - **Finding the Frame** follows the same rules in the desktop, iPhone and Android
   apps, and no longer depends on `frame.local`. If the address you typed or last
   used doesn't answer, the app looks for the Frame's own announcement, the last
