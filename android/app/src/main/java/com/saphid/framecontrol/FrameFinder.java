@@ -5,6 +5,7 @@ import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -43,7 +44,8 @@ final class FrameFinder {
 
     interface Session {
         /** Throws {@link Unreachable} or {@link WrongFrame} to move on; anything else ends the search. */
-        void open(String host, int port) throws Exception;
+        /** requested: host is the address asked for, not one found instead of it. */
+        void open(String host, int port, boolean requested) throws Exception;
         /** One of several unpaired Frames, or null if the user cancelled. */
         Found choose(List<Found> frames);
         void searching();
@@ -65,6 +67,19 @@ final class FrameFinder {
 
     static final class Cancelled extends IOException {
         Cancelled() { super("Search cancelled"); }
+    }
+
+    enum Trust { YES, CHANGED, ASK, ASK_KNOWN }
+
+    /**
+     * Whether to trust a host key. saved is the key pinned for the address asked for, or null, and
+     * pinned is every key pinned so far. A Frame that's already known needs no question at the
+     * address asked for. Found somewhere else it may not be the Frame the user meant, so they're asked.
+     */
+    static Trust trust(String key, String saved, Collection<?> pinned, boolean requested) {
+        if (saved != null) return saved.equals(key) ? Trust.YES : Trust.CHANGED;
+        if (!pinned.contains(key)) return Trust.ASK;
+        return requested ? Trust.YES : Trust.ASK_KNOWN;
     }
 
     private FrameFinder() {}
@@ -93,7 +108,7 @@ final class FrameFinder {
                 String host = frame.hosts.get(0);
                 if (network.cancelled()) throw new Cancelled();
                 try {
-                    session.open(host, source == 0 ? requested.port : SSH_PORT);
+                    session.open(host, source == 0 ? requested.port : SSH_PORT, source == 0);
                     return;
                 } catch (WrongFrame e) {
                     if (source == 0) changed = e;

@@ -136,7 +136,7 @@ final class AppModel: ObservableObject {
 
     /// For someone who added this phone's key to the Frame themselves: no password.
     /// With no host key pinned, the user is asked about the one shown before it's trusted.
-    func useKey(host: String, user: String, accepting: String? = nil) async {
+    func useKey(host: String, user: String, accepting: String? = nil, quiet: Bool = false) async {
         guard let target = Self.parse(host: host, user: user) else {
             fail("Enter the headset's address and user name.", retry: false)
             return
@@ -144,15 +144,20 @@ final class AppModel: ObservableObject {
         if let accepting {
             UserDefaults.standard.set(accepting, forKey: Self.hostKeyKey)
         } else {
+            let waiting = retrying
             invalidate()
+            retrying = quiet && waiting  // as in connect
             let mine = attempt
             await teardown()
             guard mine == attempt else { return }
-            phase = .connecting("Connecting to \(target.host)")
+            if !quiet { phase = .connecting("Connecting to \(target.host)") }
             let seen = await FrameLink.presentedKey(target)
             guard mine == attempt else { return }
             guard let seen else {
-                fail("The Frame isn't answering at \(target.host). It may be asleep, switched off, or on another network.", retry: false)
+                // Kept so the retries have an address. With no key saved they come back here, and ask.
+                if hostKey == nil { save(target) }
+                fail("The Frame isn't answering at \(target.host). It may be asleep, switched off, or on another network.",
+                     retry: settings == target)
                 return
             }
             if HostKeyVerdict.of(expected: hostKey ?? "", presented: seen) == .refused {
@@ -232,7 +237,7 @@ final class AppModel: ObservableObject {
         }
         guard let expected = hostKey else {
             // An address saved without a key, by an earlier version: ask about the key first.
-            await useKey(host: settings.address, user: settings.user)
+            await useKey(host: settings.address, user: settings.user, quiet: quiet)
             return
         }
         let waiting = retrying

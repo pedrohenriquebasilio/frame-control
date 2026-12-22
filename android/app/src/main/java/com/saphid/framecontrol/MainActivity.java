@@ -353,9 +353,9 @@ public final class MainActivity extends Activity {
                 try (PhoneNetwork network = new PhoneNetwork(this, () -> mine != generation)) {
                     FrameFinder.connect(address, lastIp, SshFrame.isPinned(this, address.hostKeyId()), network,
                             new FrameFinder.Session() {
-                                @Override public void open(String host, int port) throws Exception {
+                                @Override public void open(String host, int port, boolean requested) throws Exception {
                                     opened[0] = openAt(new FrameAddress(host, port, address.user),
-                                            address.hostKeyId(), password);
+                                            address, requested, password);
                                     openedHost[0] = host;
                                 }
                                 @Override public FrameFinder.Found choose(List<FrameFinder.Found> frames) {
@@ -406,8 +406,10 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private SshFrame openAt(FrameAddress at, String pinId, String password) throws Exception {
-        SshFrame next = new SshFrame(this, at, pinId, this::approveHostKey);
+    private SshFrame openAt(FrameAddress at, FrameAddress asked, boolean requested, String password) throws Exception {
+        SshFrame next = new SshFrame(this, at, asked.hostKeyId(), requested, (host, fingerprint, otherAddress) ->
+                approveHostKey(ConnectionMessages.approval(host, fingerprint,
+                        otherAddress ? asked.displayAddress() : null)));
         try {
             if (password == null) next.connect(null);
             else next.pair(password);
@@ -440,12 +442,11 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private boolean approveHostKey(String host, String fingerprint) {
+    private boolean approveHostKey(String message) {
         CountDownLatch decision = new CountDownLatch(1);
         AtomicBoolean accepted = new AtomicBoolean(false);
         runOnUiThread(() -> new AlertDialog.Builder(this).setTitle("Confirm your Frame")
-                .setMessage("The Frame at " + host + " presented this SSH key:\n\n" + fingerprint
-                        + "\n\nConfirm it on the headset or through another trusted connection before continuing.")
+                .setMessage(message)
                 .setPositiveButton("Trust this key", (dialog, which) -> { accepted.set(true); decision.countDown(); })
                 .setNegativeButton("Cancel", (dialog, which) -> decision.countDown())
                 .setOnCancelListener(dialog -> decision.countDown()).show());

@@ -47,10 +47,12 @@ public final class FrameFinderTest {
     private static final class FakeSession implements FrameFinder.Session {
         final List<String> opened = new ArrayList<>();
         final Set<String> wrongKey = new HashSet<>(), gone = new HashSet<>();
+        final List<String> requested = new ArrayList<>();
         Exception fatal;
         int choices;
         int choice;
-        @Override public void open(String host, int port) throws Exception {
+        @Override public void open(String host, int port, boolean requested) throws Exception {
+            if (requested) this.requested.add(host);
             opened.add(host + ":" + port);
             if (wrongKey.contains(host)) throw new FrameFinder.WrongFrame(new Exception("HostKey has been changed"));
             if (gone.contains(host)) throw new FrameFinder.Unreachable(new Exception("timeout"));
@@ -70,6 +72,29 @@ public final class FrameFinderTest {
         FrameFinder.connect(NAME, null, false, network, session);
         assertEquals(Collections.singletonList("192.168.1.237:22"), session.opened);
         assertEquals(0, network.scans);
+    }
+
+    @Test public void aKnownFrameFoundInsteadOfTheAddressAskedForIsAQuestion() throws Exception {
+        // Paired with a Frame at frame.local; now setting up another one, which is asleep.
+        FakeNetwork network = new FakeNetwork().up("192.168.1.10");
+        network.advertised = Collections.singletonList(found("known", "192.168.1.10"));
+        FakeSession session = new FakeSession();
+        FrameFinder.connect(FrameAddress.parse("192.168.1.20", "steamos"), null, false, network, session);
+        assertEquals(Collections.singletonList("192.168.1.10:22"), session.opened);
+        assertEquals(Collections.emptyList(), session.requested);
+
+        List<String> pinned = Collections.singletonList("known");
+        assertEquals(FrameFinder.Trust.ASK_KNOWN, FrameFinder.trust("known", null, pinned, false));
+        assertEquals(FrameFinder.Trust.YES, FrameFinder.trust("known", null, pinned, true));
+        assertEquals(FrameFinder.Trust.ASK, FrameFinder.trust("new", null, pinned, true));
+        assertEquals(FrameFinder.Trust.ASK, FrameFinder.trust("new", null, pinned, false));
+        assertEquals(FrameFinder.Trust.YES, FrameFinder.trust("known", "known", pinned, false));
+        assertEquals(FrameFinder.Trust.CHANGED, FrameFinder.trust("new", "known", pinned, true));
+
+        network.up("192.168.1.20");
+        session = new FakeSession();
+        FrameFinder.connect(FrameAddress.parse("192.168.1.20", "steamos"), null, false, network, session);
+        assertEquals(Collections.singletonList("192.168.1.20"), session.requested);
     }
 
     @Test public void checksEveryAdvertisedAddressTogether() throws Exception {

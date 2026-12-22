@@ -44,6 +44,16 @@ final class ConnectionMessages {
 
     private ConnectionMessages() {}
 
+    /** The question before a Frame's SSH key is trusted. missing: the address asked for, when a Frame
+     * this device already knows was found somewhere else instead. */
+    static String approval(String host, String fingerprint, String missing) {
+        String question = "The Frame at " + host + " presented this SSH key:\n\n" + fingerprint;
+        return missing == null
+                ? question + "\n\nConfirm it on the headset or through another trusted connection before continuing."
+                : "Nothing answered at " + missing + ". " + question + "\n\nThis device has already connected to that "
+                        + "Frame. Continue only if it's the one you mean to use at " + missing + ".";
+    }
+
     static FailureInfo describeFailure(Throwable error, String host) {
         String target = (host == null || host.trim().isEmpty()) ? "your Frame" : host.trim();
         String diagnostic = collectDiagnostics(error);

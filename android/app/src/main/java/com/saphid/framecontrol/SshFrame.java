@@ -25,7 +25,10 @@ import java.util.regex.Pattern;
 
 /** An SSH session, private SFTP deployment, and loopback-only tunnel to the shared server. */
 final class SshFrame implements AutoCloseable {
-    interface HostApproval { boolean approve(String host, String fingerprint); }
+    interface HostApproval {
+        /** otherAddress: known, but found somewhere other than the address asked for. */
+        boolean approve(String host, String fingerprint, boolean otherAddress);
+    }
     private static final Pattern PORT = Pattern.compile("Frame Control on http://127\\.0\\.0\\.1:(\\d+)\\s");
     private final Context context;
     private final FrameAddress address;
@@ -41,12 +44,13 @@ final class SshFrame implements AutoCloseable {
     /**
      * @param address where to connect
      * @param pinId   which Frame this must be: the key pinned under this name is required at any address
+     * @param requested whether address is the one asked for, not one found instead of it
      */
-    SshFrame(Context context, FrameAddress address, String pinId, HostApproval approval) {
+    SshFrame(Context context, FrameAddress address, String pinId, boolean requested, HostApproval approval) {
         this.context = context.getApplicationContext();
         this.address = address;
         this.pinId = pinId;
-        this.pins = new PinnedHosts(context, address.displayAddress(), approval);
+        this.pins = new PinnedHosts(context, address.displayAddress(), requested, approval);
         this.identity = new SecureIdentity(context);
     }
 
@@ -232,9 +236,11 @@ final class SshFrame implements AutoCloseable {
     private static final class PinnedHosts implements HostKeyRepository {
         private final SharedPreferences prefs;
         private final String shownAddress;
+        private final boolean requested;
         private final HostApproval approval;
         volatile Integer result;
-        PinnedHosts(Context context, String shownAddress, HostApproval approval) {
+        PinnedHosts(Context context, String shownAddress, boolean requested, HostApproval approval) {
+            this.requested = requested;
             this.shownAddress = shownAddress;
             prefs = context.getSharedPreferences("frame-hosts", Context.MODE_PRIVATE);
             this.approval = approval;
@@ -245,18 +251,14 @@ final class SshFrame implements AutoCloseable {
             return checked;
         }
         private int compare(String host, byte[] key) {
-            String saved = prefs.getString(host, null);
-            if (saved != null) return MessageDigest.isEqual(Base64.decode(saved, Base64.DEFAULT), key) ? OK : CHANGED;
-            // The same key under another address is the same Frame, already approved.
-            for (Object pinned : prefs.getAll().values()) {
-                if (pinned instanceof String && MessageDigest.isEqual(Base64.decode((String) pinned, Base64.DEFAULT), key)) {
-                    return save(host, key);
-                }
-            }
+            FrameFinder.Trust trust = FrameFinder.trust(Base64.encodeToString(key, Base64.NO_WRAP),
+                    prefs.getString(host, null), prefs.getAll().values(), requested);
+            if (trust == FrameFinder.Trust.CHANGED) return CHANGED;
+            if (trust == FrameFinder.Trust.YES) return prefs.contains(host) ? OK : save(host, key);
             try {
                 byte[] digest = MessageDigest.getInstance("SHA-256").digest(key);
                 String fingerprint = "SHA256:" + Base64.encodeToString(digest, Base64.NO_WRAP | Base64.NO_PADDING);
-                if (!approval.approve(shownAddress, fingerprint)) return NOT_INCLUDED;
+                if (!approval.approve(shownAddress, fingerprint, trust == FrameFinder.Trust.ASK_KNOWN)) return NOT_INCLUDED;
                 return save(host, key);
             } catch (Exception e) { return NOT_INCLUDED; }
         }

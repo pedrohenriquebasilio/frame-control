@@ -50,6 +50,8 @@ Discovery only suggests an address. It never proves which headset is there.
   - The iPhone and Android apps show its SSH fingerprint and ask. The Developer
     Mode password isn't sent until you accept. The iPhone app's "Connect with the
     key" asks the same way.
+  - The Android app can know several Frames. If the address you typed is new and doesn't
+    answer, and it finds a Frame it already knows somewhere else, it asks before using it.
   - The desktop app and `scripts/connect.sh` save the first key they see without
     asking (`StrictHostKeyChecking=accept-new`), and refuse a different one later.
 
@@ -58,6 +60,8 @@ Discovery only suggests an address. It never proves which headset is there.
 - A typed or saved address, a headset listed in the setup wizard, and a headset
   found by a first setup in a terminal also count when only port 32000 answers,
   because approving a pairing there turns SSH on.
+- An address chosen in the setup wizard counts as typed, so setup in a terminal applies
+  the first-connection check to it even when the alias is already paired.
 - When a paired headset is found at a new address, its saved keys are added to
   `~/.ssh/known_hosts` for that address before the login, which then runs with
   `StrictHostKeyChecking=yes`.
