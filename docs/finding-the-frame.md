@@ -20,10 +20,11 @@ advertisement carries the IP, so the name isn't needed.
 
 The scan runs only when nothing else has answered, with one exception: see **Find on this
 network** [below](#where-the-desktop-differs). It covers at most the 254
-addresses of the local /24, never a public or Tailscale range. A VPN or Tailscale
-exit node that owns the default route doesn't stop it: the address of a real network
-card is used first. The desktop tells cards from tunnels by interface name on macOS
-and Linux, and with `Get-NetAdapter -Physical` on Windows.
+addresses of a local /24, never a public or Tailscale range. The desktop scans the network
+of the default route, whatever its interface is called. If that isn't a network card's, a
+VPN may have taken the default route, so the desktop scans the first network card's /24
+too. It tells cards from tunnels by interface name on macOS and Linux, and with
+`Get-NetAdapter -Physical` on Windows.
 
 ## Which address is used
 
@@ -74,7 +75,7 @@ Discovery only suggests an address. It never proves which headset is there.
   IPv6. It tries the headset's SSH port at each address and lists the ones that show
   the saved key. They don't need to answer on port 32000.
 - If you choose **Pair with SSH password in Terminal instead** with an address in the field,
-  the wizard first shows the user, address and port the terminal will use, and asks. The
+  the wizard first shows the address and port the terminal will connect to, and asks. The
   default is Cancel, which opens nothing. Without an address, the terminal looks for the
   Frame itself.
 

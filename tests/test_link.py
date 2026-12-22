@@ -102,7 +102,7 @@ class Probe(unittest.TestCase):
         with mock.patch.object(fl, "probe", side_effect=answer), \
              mock.patch.object(fl.frame_network, "local_scan_candidates", return_value=["192.168.1.40", "192.168.1.41"]), \
              mock.patch.object(fl.frame_network, "neighbour_cache", return_value=""), \
-             mock.patch.object(fl.frame_network, "lan_ips", return_value=[]), \
+             mock.patch.object(fl.frame_network, "scan_ips", return_value=[]), \
              mock.patch.object(fl.frame_devices, "pinned_keys", return_value=[("ssh-ed25519", "SHA256:test")]), \
              mock.patch.object(fl, "matches_pinned_key", side_effect=lambda ip, port, saved: ip == "192.168.1.41"), \
              mock.patch.object(fl.frame_host, "which", return_value=None), \
@@ -125,7 +125,7 @@ class Probe(unittest.TestCase):
         with mock.patch.object(fl, "probe", side_effect=answer), \
              mock.patch.object(fl.frame_network, "local_scan_candidates", return_value=["192.168.1.60"]), \
              mock.patch.object(fl.frame_network, "neighbour_cache", return_value=""), \
-             mock.patch.object(fl.frame_network, "lan_ips", return_value=[]), \
+             mock.patch.object(fl.frame_network, "scan_ips", return_value=[]), \
              mock.patch.object(fl.frame_devices, "pinned_keys", return_value=[("ssh-ed25519", "SHA256:test")]), \
              mock.patch.object(fl, "matches_pinned_key", side_effect=lambda ip, port, saved: ip in matches), \
              mock.patch("frame_discovery.discover_devkit",
@@ -156,7 +156,7 @@ class Probe(unittest.TestCase):
         with mock.patch.object(fl, "probe", side_effect=answer), \
              mock.patch.object(fl.frame_network, "local_scan_candidates", side_effect=scan), \
              mock.patch.object(fl.frame_network, "neighbour_cache", return_value=""), \
-             mock.patch.object(fl.frame_network, "lan_ips", return_value=[]), \
+             mock.patch.object(fl.frame_network, "scan_ips", return_value=[]), \
              mock.patch.object(fl.frame_devices, "pinned_keys", return_value=[("ssh-ed25519", "SHA256:test")]), \
              mock.patch.object(fl, "matches_pinned_key", return_value=True), \
              mock.patch("frame_discovery.discover_devkit",

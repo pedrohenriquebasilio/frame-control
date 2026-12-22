@@ -83,6 +83,13 @@
     return { ok: true, host, embeddedPort, error: null };
   }
 
+  // What setup in a terminal is given for an address, and the host and port it then connects to. It
+  // takes a port after a name or an IPv4 address, not after an IPv6 one.
+  function terminalTarget(host, port) {
+    const v6 = host.includes(':');
+    return { arg: v6 || port === 22 ? host : `${host}:${port}`, host, port: v6 ? 22 : port };
+  }
+
   function candidateRows(candidates, selectedHost, selectedPort) {
     if (!Array.isArray(candidates) || !candidates.length) return '';
     const parsedSel = selectedHost ? validateHost(selectedHost) : null;
@@ -232,8 +239,8 @@
   function terminalQuestionMarkup() {
     return `
       <h2 id="setupTerminalTitle">Is this your Frame?</h2>
-      <p style="overflow-wrap: anywhere">The terminal will log in as <strong id="setupTerminalUser"></strong> at <strong id="setupTerminalHost"></strong>, port <strong id="setupTerminalPort"></strong>.</p>
-      <p class="sub">If pairing isn't possible, it asks for your Developer Mode password and sends it to this address.</p>
+      <p style="overflow-wrap: anywhere">The terminal will connect to <strong id="setupTerminalHost"></strong>, port <strong id="setupTerminalPort"></strong>.</p>
+      <p class="sub">If pairing isn't possible, it asks for your Developer Mode password and sends it to this address. It shows which user it signs in as.</p>
       <div class="sw-foot">
         <button type="button" id="setupTerminalCancel" autofocus>Cancel</button>
         <button type="button" id="setupTerminalGo">Continue in Terminal</button>
@@ -487,25 +494,18 @@
 
     // Shows where the terminal would send the password, and resolves to whether to open it. Only its
     // Continue button is a yes: Cancel, Escape, closing the wizard and changing a field are all a no.
-    async function askTerminal(alias, host) {
+    async function askTerminal(target) {
       if (state.question) return false;
-      const question = {};
-      const answered = new Promise(resolve => { question.answer = resolve; });
-      state.question = question;
-      setPairStatus('Checking the address…');
+      get('setupTerminalHost').textContent = target.host;
+      get('setupTerminalPort').textContent = String(target.port);
       try {
-        const target = await Promise.race([answered, api('/api/setup/terminal-target', { alias, host })]);
-        if (!target) return false;
-        setPairStatus('');
-        get('setupTerminalUser').textContent = target.user;
-        get('setupTerminalHost').textContent = target.host;
-        get('setupTerminalPort').textContent = String(target.port);
-        ask.showModal();
-        get('setupTerminalCancel').focus();
-        return await answered;
+        return await new Promise(answer => {
+          state.question = { answer };
+          ask.showModal();
+          get('setupTerminalCancel').focus();
+        });
       } finally {
         state.question = null;
-        if (get('setupPairStatus').textContent === 'Checking the address…') setPairStatus('');
         if (ask.open) ask.close();
       }
     }
@@ -763,29 +763,26 @@
       }
       const hostRaw = get('setupHost').value.trim();
       const portCheck = validatePort(get('setupPort').value);
-      let hostArg = '';
-      let effectivePort = portCheck.ok ? portCheck.port : 22;
+      let target = null;
+      let port = portCheck.ok ? portCheck.port : 22;
       if (hostRaw) {
         const hostCheck = validateHost(hostRaw);
         if (!hostCheck.ok) {
           setPairStatus(hostCheck.error, 'err');
           return;
         }
-        hostArg = hostCheck.host;
-        if (hostCheck.embeddedPort != null) effectivePort = hostCheck.embeddedPort;
-        if (effectivePort !== 22 && !hostArg.includes(':')) {
-          hostArg = `${hostArg}:${effectivePort}`;
-        }
+        if (hostCheck.embeddedPort != null) port = hostCheck.embeddedPort;
+        target = terminalTarget(hostCheck.host, port);
       }
       try {
         // First, so that a late answer to a stopped pairing is still reported on its own.
         if (!state.question) state.pairRunId += 1;
-        if (hostArg && !await askTerminal(aliasCheck.alias, hostArg)) return;
+        if (target && !await askTerminal(target)) return;
         cancelPairing(true);
         const res = await onTerminalFallback({
           alias: aliasCheck.alias,
-          host: hostArg || undefined,
-          port: effectivePort,
+          host: target?.arg,
+          port,
         });
         if (res) {
           const msg = (typeof res === 'object' && res.message)
@@ -813,5 +810,5 @@
     return { open, close, discover, pair, cancelPairing, checkFirstRun, connectionChanged, state };
   }
 
-  return { mount, validateAlias, validatePort, validateHost, candidateRows, DISMISSED_KEY };
+  return { mount, validateAlias, validatePort, validateHost, terminalTarget, candidateRows, DISMISSED_KEY };
 });

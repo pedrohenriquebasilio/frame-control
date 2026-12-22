@@ -280,28 +280,43 @@ WINDOWS_LAN = ("Get-NetAdapter -Physical | Where-Object Status -eq Up | "
                "Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object IPAddress")
 
 
-def lan_ips():
-    """This computer's private IPv4 addresses on its own networks: network cards first, and the
-    default route's first among those. A VPN or Tailscale exit node takes the default route
-    while the LAN is still there."""
+def _lan():
+    """(this computer's address on the default route or None, [(IPv4, whether it's a network card's)])."""
     default = local_ip()
     if frame_host.WINDOWS:
         cards = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_LAN], timeout=8).split()
         try:
-            found = [default, *socket.gethostbyname_ex(socket.gethostname())[2]]
+            found = socket.gethostbyname_ex(socket.gethostname())[2]
         except OSError:
-            found = [default]
-        found = sorted(dict.fromkeys(found + cards), key=lambda ip: ip not in cards)
+            found = []
+        rows = [(ip, True) for ip in cards] + [(ip, False) for ip in found if ip not in cards]
     else:
-        found = parse_lan_addresses(run(["ifconfig"] if frame_host.MAC else ["ip", "-4", "-o", "addr", "show"]))
-        # Without the tool's answer, the default route is all there is to go on.
-        found = [ip for ip, _ in sorted(found, key=lambda row: (not row[1], row[0] != default))] or [default]
-    out = []
-    for text in found:
+        rows = parse_lan_addresses(run(["ifconfig"] if frame_host.MAC else ["ip", "-4", "-o", "addr", "show"]))
+
+    def usable(text):
         ip = _ipv4(text)
-        if ip and ip.is_private and not (ip.is_loopback or ip.is_link_local or is_tailscale(text)) and text not in out:
-            out.append(text)
-    return out[:8]
+        return ip and ip.is_private and not (ip.is_loopback or ip.is_link_local or is_tailscale(text))
+    return default if usable(default) else None, [row for row in rows if usable(row[0])]
+
+
+def lan_ips():
+    """This computer's private IPv4 addresses on its own networks. The default route's is always the
+    first, whatever its interface is called: a bridge can carry the real network. Then network cards."""
+    default, rows = _lan()
+    found = [ip for ip, _ in sorted(rows, key=lambda row: not row[1])]
+    return list(dict.fromkeys([default, *found] if default else found))[:8]
+
+
+def scan_ips():
+    """The addresses whose networks a scan covers: the first of lan_ips. If that isn't a network
+    card's, a VPN may have taken the default route, so the first card's network is scanned as well."""
+    default, rows = _lan()
+    cards = [ip for ip, card in rows if card]
+    if default in cards:
+        return [default]
+    if default:
+        return [default, *cards[:1]]
+    return cards[:1] or [ip for ip, _ in rows[:1]]
 
 
 def _ipv4(text):

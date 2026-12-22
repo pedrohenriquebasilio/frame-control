@@ -512,35 +512,6 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
     }
 
 
-TERMINAL_TARGET_TIMEOUT = 4
-
-
-def terminal_target(host, alias=DEFAULT_ALIAS, ssh_dir=None):
-    """Where setup in a terminal will log in when it's opened for this address, so that the wizard can
-    show it first: {"user", "host", "port"}, by frame_connect's own rules."""
-    alias = validate_alias(alias)
-    try:
-        host, port = frame_connect.split_port(frame_devices.check_host(host))
-    except (frame_devices.DeviceError, ValueError) as e:
-        raise SetupError(str(e)) from None
-    if frame_connect.USER_FROM_ENV:
-        return {"user": frame_connect.FRAME_USER, "host": host, "port": port}
-    blocks = frame_devices.parse_blocks(frame_devices.read_config(_ssh_dir(ssh_dir) / "config"))
-    user = next((b["user"] for b in blocks if b["alias"] == alias), None)
-    logins, fetch_login = [], frame_connect.fetch_login
-
-    def ask():  # the headset's own answer wins there too
-        with contextlib.suppress(OSError, http.client.HTTPException, ValueError, RecursionError):
-            logins.append(fetch_login(host, timeout=3))
-    # A daemon thread, since looking up a sleeping headset's .local name can take half a minute.
-    asking = threading.Thread(target=ask, daemon=True)
-    asking.start()
-    asking.join(TERMINAL_TARGET_TIMEOUT)
-    login = next(iter(logins), None)
-    known = user if user and frame_connect.NAME_RE.fullmatch(user) else frame_connect.FRAME_USER
-    return {"user": login or known, "host": host, "port": port}
-
-
 def _ensure_one_key(path, kind, comment):
     """Create an SSH keypair if absent, or derive its .pub if only the private key exists."""
     pub_path = path.with_suffix(".pub")

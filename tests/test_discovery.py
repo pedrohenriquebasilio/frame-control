@@ -89,7 +89,7 @@ class Discovery(unittest.TestCase):
             browse.assert_called_once()
 
     def test_scan_keeps_only_devkits_on_the_bounded_list(self):
-        with mock.patch.object(find.frame_network, "lan_ips", return_value=["192.168.1.9"]), \
+        with mock.patch.object(find.frame_network, "scan_ips", return_value=["192.168.1.9"]), \
                 mock.patch.object(find.frame_network, "gateway", return_value=("192.168.1.1", "en0")), \
                 mock.patch.object(find.frame_network, "neighbour_cache", return_value=""), \
                 mock.patch.object(find, "has_devkit", side_effect=lambda ip, port: ip == "192.168.1.50") as opened:
@@ -98,7 +98,7 @@ class Discovery(unittest.TestCase):
             self.assertTrue(all(c.args[0].startswith("192.168.1.") for c in opened.call_args_list))
             opened.reset_mock()
             for ips in ([], ["100.100.1.2"], ["8.8.8.8"]):  # none, Tailscale, public
-                with mock.patch.object(find.frame_network, "lan_ips", return_value=ips):
+                with mock.patch.object(find.frame_network, "scan_ips", return_value=ips):
                     self.assertEqual(find.scan_devkits(), [])
             opened.assert_not_called()
 

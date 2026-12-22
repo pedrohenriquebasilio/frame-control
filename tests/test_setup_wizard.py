@@ -1203,47 +1203,47 @@ class SetupServerEndpointsTests(unittest.TestCase):
             self.assertEqual(res["status"], "unreachable")
             self.assertEqual(res["devkit_port"], closed_port)
 
-    def test_the_terminal_question_names_what_the_terminal_uses(self):
-        """The user, address and port shown before the terminal opens are the ones its setup then logs in with."""
-        hdrs = {"X-Frame-UI": "1", "Content-Type": "application/json"}
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_the_terminal_connects_to_what_its_question_shows(self):
+        """The wizard shows an address and port before it opens a terminal. Whatever happens after that, setup
+        there sends the password to them, going by what ssh itself makes of the command."""
+        fields = [("192.168.1.60", 22), ("192.168.1.60", 2222), ("frame.local", 22), ("frame.local", 2200), ("fd00::60", 22), ("fd00::60", 2222), ("fe80::1%en0", 22)]
+        node = subprocess.run(["node", "-e", "const w = require(process.argv[1]); console.log(JSON.stringify(JSON.parse(process.argv[2]).map(f => w.terminalTarget(...f))))",
+                               str(ROOT / "ui" / "setup-wizard.js"), json.dumps(fields)], capture_output=True, text=True, check=True)
 
-        def block(alias, user):
-            return f"# >>> steam-frame ({alias}) >>>\nHost {alias}\n  HostName 10.0.0.1\n  User {user}\n# <<< steam-frame ({alias}) <<<\n"
-        configs = {"none": "", "this alias": block("frame-7", "deck"), "another alias": block("frame-8", "deck"), "an odd name": block("frame-7", "-x"),
-                   "both": block("frame-8", "other") + block("frame-7", "deck")}
-        hosts = {"192.168.1.60": 22, "192.168.1.60:2222": 2222, "frame.local": 22, "fd00::60": 22, "fe80::1%en0": 22}
-        for (what, config), (host, port), login, env in itertools.product(configs.items(), hosts.items(), (None, "steamos", "gamer"), (False, True)):
-            answer = {"return_value": login} if login else {"side_effect": OSError("off")}
-            with self.subTest(config=what, host=host, login=login, env=env), tempfile.TemporaryDirectory() as d, \
-                    mock.patch.object(fc, "fetch_login", **answer), mock.patch.object(fc, "USER_FROM_ENV", env), \
-                    mock.patch.object(fc, "FRAME_USER", "me" if env else "steamos"), mock.patch.object(fc, "register", return_value=(False, "denied")), \
+        def block(user="deck", host="10.0.0.1", port=2022, indent="  "):
+            return "".join(["# >>> steam-frame (frame-7) >>>\nHost frame-7\n", *(f"{indent}{line}\n" for line in (
+                f"HostName {host}", f"Port {port}", f"User {user}")), "Host *\n# <<< steam-frame (frame-7) <<<\n"])
+
+        def another_window():
+            (fc.SSH_DIR / "config").write_text(block("other", "192.168.1.99", 2299), encoding="utf-8")
+        cases = {"nothing set up": ("", None), "set up before": (block(), None), "a reindented entry": (block(indent="\t    "), None),
+                 "another window saved the alias before": (block("other", "192.168.1.99", 2299), None),
+                 "another window saves it meanwhile": (block(), another_window)}
+        for target, (what, (config, meanwhile)), login in itertools.product(json.loads(node.stdout), cases.items(), (None, "steamos", "slow")):
+            def fetch_login(host, port=0, timeout=5, login=login, meanwhile=meanwhile):
+                if meanwhile:
+                    meanwhile()
+                if not login:
+                    raise OSError("off")
+                return "gamer" if login == "slow" else login  # the terminal waits for a slow reply, and takes its name
+            with self.subTest(target=target, config=what, login=login), tempfile.TemporaryDirectory() as d, \
                     mock.patch.multiple(fc, FRAME_ALIAS=fc.FRAME_ALIAS, BEGIN=fc.BEGIN, END=fc.END, SSH_DIR=Path(d), CONFIG=Path(d) / "config",
-                                        KEY=Path(d) / "key", DEVKIT_KEY=Path(d) / "rsa"), \
-                    mock.patch.object(fc, "reachable", return_value=True), mock.patch.object(fc, "make_key"), mock.patch.object(fc, "say"), \
-                    mock.patch.object(fc, "key_login_works", return_value=False), mock.patch.object(fc.frame_host, "make_private", return_value=True):
+                                        KEY=Path(d) / "key", DEVKIT_KEY=Path(d) / "rsa", make_key=mock.Mock(), say=mock.Mock(), fetch_login=fetch_login,
+                                        reachable=mock.Mock(return_value=True), key_login_works=mock.Mock(return_value=False),
+                                        register=mock.Mock(return_value=(False, "denied"))), \
+                    mock.patch.object(fc.frame_host, "make_private", return_value=True):
                 (Path(d) / "config").write_text(config, encoding="utf-8")
                 for key in ("key.pub", "rsa.pub"):
                     (Path(d) / key).write_text("ssh-rsa AAAA me", encoding="utf-8")
-                shown = fs.terminal_target(host, "frame-7", ssh_dir=d)
                 with mock.patch.object(fc.subprocess, "run") as run:
                     run.return_value.returncode = 255
-                    self.assertEqual(fc.main(["--alias", "frame-7", host]), 1)
+                    self.assertEqual(fc.main(["--alias", "frame-7", target["arg"]]), 1)
                 args = run.call_args.args[0]
-                self.assertEqual((f"{shown['user']}@{shown['host']}", str(shown["port"])), (args[args.index("-p") + 2], args[args.index("-p") + 1]))
-                self.assertEqual(shown["port"], port)
-        # A name that takes half a minute to look up doesn't hold the question up.
-        never = threading.Event()
-        self.addCleanup(never.set)
-        with mock.patch.object(fc, "fetch_login", side_effect=lambda *a, **k: never.wait(30)), mock.patch.object(fs, "TERMINAL_TARGET_TIMEOUT", 0.05):
-            self.assertEqual(fs.terminal_target("frame.local"), {"user": "steamos", "host": "frame.local", "port": 22})
-        # Asking isn't work on the headset in use: it neither stops a switch nor is refused after one.
-        import server
-        self.assertIn("/api/setup/terminal-target", server.NOT_HEADSET_WORK)
-        with mock.patch.object(fc, "fetch_login", side_effect=OSError("off")):
-            code, _, raw = self.request("POST", "/api/setup/terminal-target", {"alias": "frame-7", "host": "192.168.1.60:2222"}, headers=hdrs)
-            self.assertEqual((code, json.loads(raw)), (200, {"user": "steamos", "host": "192.168.1.60", "port": 2222}))
-            for bad in ({"host": "-oProxyCommand=x"}, {"host": "192.168.1.60:0"}, {}, {"host": "192.168.1.60", "alias": "bad alias"}):
-                self.assertEqual(self.request("POST", "/api/setup/terminal-target", bad, headers=hdrs)[0], 400, bad)
+                self.assertEqual((args[args.index("-p") + 1], args[args.index("-p") + 2].partition("@")[2]), (str(target["port"]), target["host"]))
+                if shutil.which("ssh"):
+                    says = subprocess.run(["ssh", "-F", str(Path(d) / "config"), "-G", *args[1:-1]], capture_output=True, text=True, check=True).stdout
+                    self.assertTrue({f"hostname {target['host'].lower()}", f"port {target['port']}"} <= set(says.splitlines()), says[:300])
 
     def test_a_scanned_device_is_marked_whatever_is_set_up(self):
         """The page never fills in a device marked "scan", so nothing here has to work out whether

@@ -253,7 +253,7 @@ LINK = None  # the connector (frame_link.Link); None on the Frame itself
 _work_lock = threading.Lock()
 _work = [0]
 NOT_HEADSET_WORK = {"/api/steam-pipewire", "/api/devices", "/api/contact", "/api/contact/prompt", "/api/queue",
-                    "/api/job/cancel", "/api/setup/discover", "/api/setup/terminal-target", "/api/setup/pair-devkit"}
+                    "/api/job/cancel", "/api/setup/discover", "/api/setup/pair-devkit"}
 
 
 @contextlib.contextmanager
