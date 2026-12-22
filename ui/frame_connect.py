@@ -363,9 +363,7 @@ def one_row_per_headset(rows, services, rank):
         for group in groups:
             if group["rows"]:
                 best = dict(min(group["rows"], key=rank))
-                for flag in ("advertised", "added"):
-                    if flag in best:
-                        best[flag] = any(row[flag] for row in group["rows"])
+                best["advertised"] = any(row["advertised"] for row in group["rows"])
                 out.append(best)
     return out
 
@@ -403,13 +401,31 @@ def together(check, items):
         return list(pool.map(check, items))
 
 
-def usable(host, paired):
-    """Whether setup can go on at host. Approving a first pairing turns SSH on, so until then
-    the devkit service is enough."""
-    return port_open(host, 22) or (not paired and is_devkit(host))
+def ssh_ports(configured):
+    """The SSH ports to look for a headset on: one set up on another port keeps it when its
+    address changes."""
+    try:
+        port = split_port(configured)[1] if configured else 22
+    except ValueError:
+        port = 22
+    return (port, 22) if port != 22 else (22,)
 
 
-def advertised_addresses(paired):
+def usable(host, paired, ports=(22,)):
+    """The addresses, [(host, port)], setup can go on with at host: every port that answers for
+    a paired headset, since only one may have its key. Approving a first pairing turns SSH on,
+    so until then the devkit service is enough."""
+    found = [(host, port) for port in ports if port_open(host, port)]
+    if paired:
+        return found
+    return found[:1] or ([(host, 22)] if is_devkit(host) else [])
+
+
+def shown(host, port):
+    return host if port == 22 else f"{host} port {port}"
+
+
+def advertised_addresses(paired, ports=(22,)):
     """The address to use for each advertised headset that answers."""
     say(f"  - asking mDNS for {DEVKIT_SERVICE}")
 
@@ -420,39 +436,38 @@ def advertised_addresses(paired):
 
     headsets = together(candidates, discover_devkit())
     hosts = list(dict.fromkeys(h for headset in headsets for h in headset))
-    answers = dict(zip(hosts, together(lambda h: usable(h, paired), hosts)))
+    answers = dict(zip(hosts, together(lambda h: usable(h, paired, ports), hosts)))
     out = []
     for headset in headsets:
         found = next((h for h in headset if answers[h]), None)
         if found:
-            out.append(found)
+            out += answers[found]
             continue
         for h in headset:
             say(f"  - {h}: advertised, but SSH isn't reachable there")
-    return list(dict.fromkeys(out))
+    return out
 
 
-def named_addresses(paired):
+def named_addresses(paired, ports=(22,)):
     # A guessed name can land on any SSH server: a network whose DNS answers every name (a
     # wildcard record for a reverse proxy, say) sends "frame" there. So it must be a devkit.
     names = list(dict.fromkeys([f"{FRAME_ALIAS}.local", "frame.local", FRAME_ALIAS]))
-    for name, (ssh, devkit) in zip(names, together(lambda n: (port_open(n, 22), is_devkit(n)), names)):
+    for name, (ssh, devkit) in zip(names, together(lambda n: (usable(n, True, ports), is_devkit(n)), names)):
         if devkit and (ssh or not paired):
-            return [name]
+            return ssh if paired else ssh[:1] or [(name, 22)]
         say(f"  - {name}: answers SSH, but no SteamOS devkit service there: not a Frame" if ssh else
-            f"  - {name}: not resolvable, or port 22 closed")
+            f"  - {name}: not resolvable, or port {ports[0]} closed")
     return []
 
 
-def scanned_addresses(paired):
+def scanned_addresses(paired, ports=(22,)):
     say("  - checking this network's own addresses for a SteamOS devkit service")
     ips = scan_devkits()
     out = []
-    for ip, ok in zip(ips, together(lambda ip: not paired or port_open(ip, 22), ips)):
-        if ok:
-            out.append(ip)
-        else:
+    for ip, ssh in zip(ips, together(lambda ip: usable(ip, True, ports), ips)):
+        if paired and not ssh:
             say(f"  - {ip}: a SteamOS devkit service, but SSH isn't reachable there")
+        out += ssh if paired else ssh[:1] or [(ip, 22)]
     return out
 
 
@@ -531,17 +546,18 @@ def paired_headset(configured):
     return keys, []
 
 
-def has_key(host, keys):
+def has_key(host, keys, port=22):
     """Whether host shows one of the keys. It's a hint, not proof: see expect_keys."""
     import frame_devices
     import frame_link
     saved = [(kind, frame_devices.fingerprint(blob)) for kind, blob in keys]
-    return any(frame_link.matches_pinned_key(ip, 22, saved) for ip in resolved_ips(host)[:2])
+    return any(frame_link.matches_pinned_key(ip, port, saved) for ip in resolved_ips(host)[:2])
 
 
-def find_address(configured=None):
-    """Look for the Frame without being told where it is. -> address or None. An already
+def find_address(configured=None, ports=None):
+    """Look for the Frame without being told where it is. -> (host, port) or None. An already
     paired headset is only accepted elsewhere if it shows the SSH key saved for it."""
+    ports = ports or ssh_ports(configured)
     try:
         keys, last_ips = paired_headset(configured)
     except (OSError, ValueError, subprocess.TimeoutExpired) as e:
@@ -549,19 +565,20 @@ def find_address(configured=None):
         say(f"  - couldn't read the SSH key saved for '{FRAME_ALIAS}': {e}")
         raise SystemExit(KEY_PROBLEM) from e
 
-    def last_addresses(paired):
-        return [ip for ip, ok in zip(last_ips, together(lambda ip: usable(ip, paired), last_ips)) if ok]
+    def last_addresses(paired, ports):
+        return [at for found in together(lambda ip: usable(ip, paired, ports), last_ips) for at in found]
 
     for look in (advertised_addresses, last_addresses, named_addresses, scanned_addresses):
-        found = look(bool(keys))
+        found = list(dict.fromkeys(look(bool(keys), ports)))
         if keys:
-            for host, ok in zip(found, together(lambda h: has_key(h, keys), found)):
+            for at, ok in zip(found, together(lambda at: has_key(at[0], keys, at[1]), found)):
                 if ok:
-                    return host
-                say(f"  - {host}: not the headset '{FRAME_ALIAS}' is paired with (a different SSH key). "
+                    return at
+                say(f"  - {shown(*at)}: not the headset '{FRAME_ALIAS}' is paired with (a different SSH key). "
                     "Type this address to set it up anyway")
         elif len(found) > 1:
-            say(f"  - more than one Frame answers: {', '.join(found)}. Type the address of yours")
+            say(f"  - more than one Frame answers: {', '.join(shown(*at) for at in found)}. "
+                "Type the address of yours")
             return None
         elif found:
             return found[0]
@@ -601,8 +618,7 @@ def pick_host(arg):
             say(f"  - {known}: not resolvable, or ports {port} and {DEVKIT_PORT} closed")
     if arg:
         return None
-    host = find_address(configured)
-    return (host, 22) if host else None
+    return find_address(configured)
 
 
 def make_ssh_dir():
@@ -815,12 +831,12 @@ def main(argv):
     if argv == ["--find"]:
         with contextlib.redirect_stdout(sys.stderr):
             configured = configured_host()
-            host = find_address(configured)
-            if host and not expect_paired(host, 22, configured):
+            found = find_address(configured, (22,))  # scripts/connect.sh sets up port 22 only
+            if found and not expect_paired(*found, configured):
                 return KEY_PROBLEM
-        if host:
-            print(host)
-        return 0 if host else 1
+        if found:
+            print(found[0])
+        return 0 if found else 1
     if len(argv) == 2 and argv[0] == "--expect":
         with contextlib.redirect_stdout(sys.stderr):
             return 0 if expect_paired(argv[1], 22, configured_host()) else KEY_PROBLEM

@@ -718,20 +718,23 @@ class FindingTheFrame(unittest.TestCase):
     """docs/finding-the-frame.md, for setup in a terminal."""
 
     def find(self, services=(), ssh=(), names=None, devkits=(), scan=(), keys=(), last_ips=(), key_at=(),
-             configured=None):
+             configured=None, port=22):
+        """The address setup would use, when SSH answers on `port` at the `ssh` addresses."""
         self.said = []
         self.scans = mock.Mock(return_value=list(scan))
         names = names or {}
         with mock.patch.object(fc, "discover_devkit", return_value=list(services)), \
-                mock.patch.object(fc, "port_open", side_effect=lambda h, port=22, timeout=3: port == 22 and h in ssh), \
+                mock.patch.object(fc, "port_open", side_effect=lambda h, p=22, timeout=3: p == port and h in ssh), \
                 mock.patch.object(fc, "resolved_ips", side_effect=lambda h: names.get(h, [] if h[0].isalpha() else [h])), \
                 mock.patch.object(fc, "is_devkit", side_effect=lambda h, *a, **k: h in devkits), \
                 mock.patch.object(fc, "scan_devkits", self.scans), \
                 mock.patch.object(fc, "paired_headset", return_value=(list(keys), list(last_ips))), \
-                mock.patch.object(fc, "has_key", side_effect=lambda h, k: h in key_at), \
+                mock.patch.object(fc, "has_key", side_effect=lambda h, k, p=22: p == port and h in key_at), \
                 mock.patch.object(fc, "configured_host", return_value=configured), \
                 mock.patch.object(fc, "say", side_effect=self.said.append):
             found = fc.pick_host(None)
+        if found:
+            self.assertEqual(found[1], port)
         return found and found[0]
 
     def test_no_native_tools_asks_the_network_itself(self):
@@ -779,7 +782,7 @@ class FindingTheFrame(unittest.TestCase):
         with mock.patch.object(fc, "discover_devkit", return_value=[*dead, {"host": None, "ips": ["192.168.1.50"]}]), \
                 mock.patch.object(fc, "port_open", side_effect=port_open), mock.patch.object(fc, "say"):
             started = time.monotonic()
-            self.assertEqual(fc.advertised_addresses(True), ["192.168.1.50"])
+            self.assertEqual(fc.advertised_addresses(True), [("192.168.1.50", 22)])
             self.assertLess(time.monotonic() - started, 2)  # one after another: 8 s
 
     def test_a_found_address_is_held_to_the_paired_key(self):
@@ -812,6 +815,34 @@ class FindingTheFrame(unittest.TestCase):
             self.assertIn("StrictHostKeyChecking=yes", run.call_args.args[0])
             with mock.patch.object(fc, "expect_keys", side_effect=OSError("disk full")):
                 self.assertFalse(fc.expect_paired("192.168.1.50", 22, None))
+
+    def test_a_custom_ssh_port_survives_an_address_change(self):
+        ip = "192.168.1.60"
+        for paired in (dict(keys=["pin"], key_at=[ip, "frame.local"]), {}):
+            for where in (dict(services=[{"host": None, "ips": [ip]}]), dict(scan=[ip]),
+                          *([dict(last_ips=[ip])] if paired else [])):
+                with self.subTest(paired=bool(paired), where=where):
+                    self.assertEqual(self.find(**where, **paired, ssh=[ip], devkits=[ip],
+                                               configured="192.168.1.50:2222", port=2222), ip)
+            self.assertEqual(self.find(**paired, ssh=["frame.local"], devkits=["frame.local"],
+                                       configured="192.168.1.50:2222", port=2222), "frame.local")
+            # It may be back on the usual port, but a port nobody set up isn't tried.
+            self.assertEqual(self.find([{"host": None, "ips": [ip]}], [ip], **paired,
+                                       configured="192.168.1.50:2222"), ip)
+            self.assertIsNone(self.find([{"host": None, "ips": [ip]}], [ip], **paired,
+                                        configured="192.168.1.50", port=2222))
+
+    def test_with_two_ports_open_the_paired_key_decides(self):
+        ip = "192.168.1.60"
+        with mock.patch.object(fc, "discover_devkit", return_value=[{"host": None, "ips": [ip]}]), \
+                mock.patch.object(fc, "port_open", side_effect=lambda h, p=22, timeout=3: h == ip), \
+                mock.patch.object(fc, "say"), \
+                mock.patch.object(fc, "has_key", side_effect=lambda h, k, p=22: p == 22) as shown, \
+                mock.patch.object(fc, "paired_headset", return_value=(["pin"], [])):
+            self.assertEqual(fc.find_address("192.168.1.50:2222"), (ip, 22))
+            self.assertEqual({c.args[2] for c in shown.call_args_list}, {22, 2222})
+            with mock.patch.object(fc, "paired_headset", return_value=([], [])):
+                self.assertEqual(fc.find_address("192.168.1.50:2222"), (ip, 2222))  # one Frame, not two
 
     def test_several_headsets_are_the_users_choice(self):
         two = [FRAME, {"host": "frame-2.local", "ips": ["192.168.1.51"]}]
@@ -969,9 +1000,10 @@ class FindingTheFrame(unittest.TestCase):
         for host, code in (("192.168.1.50", 0), (None, 1)):
             out, err = io.StringIO(), io.StringIO()
 
-            def look(configured):
+            def look(configured, ports):
                 fc.say("  - looking")
-                return host
+                self.assertEqual(ports, (22,))  # all scripts/connect.sh can set up
+                return host and (host, 22)
             with mock.patch.object(fc, "find_address", side_effect=look), \
                     mock.patch.object(fc, "configured_host", return_value=None), \
                     contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):

@@ -74,6 +74,9 @@ struct FrameCandidate: Equatable {
     let name: String
     let source: FrameSource
     var address: String { target.address }
+    /// Seconds to wait for an answer. The user's own address gets as long as the SSH connection
+    /// itself: Tailscale can be slow to start.
+    var patience: Double { source == .saved ? 8 : 3 }
 }
 
 /// One Frame's Bonjour advertisement, with the addresses it resolved to.
@@ -106,7 +109,7 @@ struct FrameSearch {
     var lastIP: String?
     var advertised: @MainActor () async -> [FrameAdvert]
     var scan: @MainActor () async -> [String]
-    var answers: @MainActor (FrameSettings) async -> Bool
+    var answers: @MainActor (FrameCandidate) async -> Bool
     /// False once a newer search has replaced this one.
     var isCurrent: @MainActor () -> Bool
 
@@ -127,16 +130,19 @@ struct FrameSearch {
 
     func run(all: Bool, attempt: @MainActor (FrameCandidate) async throws -> FrameAttempt) async throws -> Outcome {
         var outcome = Outcome()
-        var tried = Set<String>(), otherKeys = Set<String>()
+        var tried = Set<String>(), refusedAt = Set<String>(), otherKeys = Set<String>()
         for source in FrameSource.allCases {
             // In setup, show a Frame with another key now; the user can pair with it. A
             // reconnect can't use it, so it goes on to the scan.
             if source == .scan, all, !outcome.refused.isEmpty { break }
-            let candidates = await candidates(from: source).filter { tried.insert($0.address).inserted }
+            let hits = await candidates(from: source)
+            // A scan hit is up now, even if it was asleep when it was tried before.
+            if source == .scan { tried = refusedAt }
+            let candidates = hits.filter { tried.insert($0.address).inserted }
             try check()
             // Ask them all at once, so a stale advert's dead addresses cost one timeout,
             // not one each. They are still used in order.
-            let probes = candidates.map { candidate in Task { await answers(candidate.target) } }
+            let probes = candidates.map { candidate in Task { await answers(candidate) } }
             defer { probes.forEach { $0.cancel() } }
             var names = Set<String>()
             for (candidate, probe) in zip(candidates, probes) where !names.contains(candidate.name) {
@@ -151,6 +157,7 @@ struct FrameSearch {
                     names.insert(candidate.name)
                     if !all { return outcome }
                 case .otherKey(let key):  // one host can answer at its IP and at frame.local
+                    refusedAt.insert(candidate.address)
                     if otherKeys.insert(key).inserted { outcome.refused.append(candidate) }
                 case .failed(let why):
                     outcome.problem = outcome.problem ?? why

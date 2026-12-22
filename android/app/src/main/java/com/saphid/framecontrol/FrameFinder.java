@@ -7,8 +7,11 @@ import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -27,16 +30,20 @@ final class FrameFinder {
     static final class Found {
         final String name;
         final List<String> hosts;
-        Found(String name, List<String> hosts) { this.name = name; this.hosts = hosts; }
+        /** Where SSH answered, once it has. */
+        final int port;
+        Found(String name, List<String> hosts) { this(name, hosts, SSH_PORT); }
+        Found(String name, List<String> hosts, int port) { this.name = name; this.hosts = hosts; this.port = port; }
     }
 
     /** What the phone can see. Every call blocks for a bounded time. */
     interface Network {
         /**
          * Starts checking every name or IP at once. Each result, in the same order, waits for the IP
-         * address that accepted a connection, or gives null.
+         * address that accepted a connection, or gives null. asked: the user gave this address, so it
+         * may be of any kind, and gets as long as a connection would.
          */
-        List<Supplier<String>> answers(List<String> hosts, int port);
+        List<Supplier<String>> answers(List<String> hosts, int port, boolean asked);
         List<Found> advertised();
         List<Found> scan();
         boolean cancelled();
@@ -86,18 +93,24 @@ final class FrameFinder {
 
     /**
      * Opens a session at the first address that answers. With a paired Frame, addresses holding a
-     * different SSH key are passed over.
+     * different SSH key are passed over. asked: the user typed or saved the address. The setup
+     * screen's own default isn't a choice, so it waits its turn behind the Frames that announce
+     * themselves.
      */
-    static void connect(FrameAddress requested, String lastIp, boolean paired, Network network, Session session)
-            throws Exception {
-        Set<String> tried = new HashSet<>();
+    static void connect(FrameAddress requested, boolean asked, String lastIp, boolean paired, Network network,
+                        Session session) throws Exception {
+        Set<String> tried = new HashSet<>(), refused = new HashSet<>();
         WrongFrame changed = null;
         String other = null;
         for (int source = 0; source < 5; source++) {
             if (network.cancelled()) throw new Cancelled();
+            if (source == 0 && !asked) continue;
             if (source == 1) session.searching();
-            List<Found> frames = reachable(source(source, requested, lastIp, network), network,
-                    source == 0 ? requested.port : SSH_PORT, tried);
+            List<Found> candidates = source(source, requested, lastIp, network);
+            // A scan hit is up now, even if it was asleep when it was tried before.
+            if (source == 4) tried.retainAll(refused);
+            List<Found> frames = reachable(candidates, network, source == 0, ports(requested.port, source),
+                    paired, tried);
             if (network.cancelled()) throw new Cancelled();
             if (!paired && frames.size() > 1) {
                 Found chosen = session.choose(frames);
@@ -108,9 +121,10 @@ final class FrameFinder {
                 String host = frame.hosts.get(0);
                 if (network.cancelled()) throw new Cancelled();
                 try {
-                    session.open(host, source == 0 ? requested.port : SSH_PORT, source == 0);
+                    session.open(host, frame.port, source == 0);
                     return;
                 } catch (WrongFrame e) {
+                    refused.add(at(host, frame.port));
                     if (source == 0) changed = e;
                     if (other == null) other = host;
                 } catch (Unreachable ignored) {
@@ -122,13 +136,15 @@ final class FrameFinder {
         throw new NotFound(other);
     }
 
-    /** Frames that answer now, for the setup screen. */
-    static List<Found> locate(Network network) {
-        FrameAddress standard = new FrameAddress(DEFAULT_HOST, SSH_PORT, "steamos");
+    /** Frames that answer now, for the setup screen. port: the saved address's. */
+    static List<Found> locate(Network network, int port) {
+        FrameAddress standard = new FrameAddress(DEFAULT_HOST, port, "steamos");
         Set<String> tried = new HashSet<>();
         for (int source : new int[]{1, 3, 4}) {
             if (network.cancelled()) break;
-            List<Found> frames = reachable(source(source, standard, null, network), network, SSH_PORT, tried);
+            List<Found> candidates = source(source, standard, null, network);
+            if (source == 4) tried.clear();
+            List<Found> frames = reachable(candidates, network, false, ports(port, source), false, tried);
             if (!frames.isEmpty()) return frames;
         }
         return Collections.emptyList();
@@ -148,30 +164,43 @@ final class FrameFinder {
         return Collections.singletonList(new Found(host, Collections.singletonList(host)));
     }
 
-    /** Each frame narrowed to the first of its addresses that answers; the rest are dropped. */
-    private static List<Found> reachable(List<Found> frames, Network network, int port, Set<String> tried) {
-        List<List<String>> fresh = new ArrayList<>();
-        List<String> all = new ArrayList<>();
-        for (Found frame : frames) {
-            List<String> hosts = new ArrayList<>();
-            for (String host : frame.hosts) if (tried.add(host + " " + port)) hosts.add(host);
-            fresh.add(hosts);
-            all.addAll(hosts);
-        }
+    private static String at(String host, int port) { return host + " " + port; }
+
+    /** A Frame set up on another SSH port keeps it when its address changes. */
+    private static int[] ports(int port, int source) {
+        return source == 0 || port == SSH_PORT ? new int[]{port} : new int[]{port, SSH_PORT};
+    }
+
+    /**
+     * Each frame narrowed to the first of its addresses that answers, the rest dropped. everyPort:
+     * list each port that answers there, since only one may be the paired Frame's.
+     */
+    private static List<Found> reachable(List<Found> frames, Network network, boolean asked, int[] ports,
+                                         boolean everyPort, Set<String> tried) {
         // Checked together, so a stale advertisement doesn't hold up a Frame that answers.
-        List<Supplier<String>> answers = network.answers(all, port);
+        Map<String, Supplier<String>> answers = new HashMap<>();
+        for (int port : ports) {
+            Set<String> hosts = new LinkedHashSet<>();
+            for (Found frame : frames) for (String host : frame.hosts) if (tried.add(at(host, port))) hosts.add(host);
+            List<String> fresh = new ArrayList<>(hosts);
+            List<Supplier<String>> checks = network.answers(fresh, port, asked);
+            for (int i = 0; i < fresh.size(); i++) answers.put(at(fresh.get(i), port), checks.get(i));
+        }
         List<Found> out = new ArrayList<>();
-        int next = 0;
-        for (int i = 0; i < frames.size(); i++) {
-            String ip = null;
-            for (String host : fresh.get(i)) {
-                Supplier<String> answer = answers.get(next++);
-                if (ip != null || network.cancelled()) continue;
-                ip = answer.get();
-                // A name and its IP are the same place: don't try it twice.
-                if (ip != null && !ip.equals(host) && !tried.add(ip + " " + port)) ip = null;
+        for (Found frame : frames) {
+            String answered = null;
+            for (String host : frame.hosts) {
+                for (int port : ports) {
+                    Supplier<String> answer = answers.remove(at(host, port));
+                    if (answer == null || network.cancelled()) continue;
+                    if (answered != null && !(everyPort && answered.equals(host))) continue;
+                    String ip = answer.get();
+                    // A name and its IP are the same place: don't try it twice.
+                    if (ip == null || !ip.equals(host) && !tried.add(at(ip, port))) continue;
+                    answered = host;
+                    out.add(new Found(frame.name, Collections.singletonList(ip), port));
+                }
             }
-            if (ip != null) out.add(new Found(frames.get(i).name, Collections.singletonList(ip)));
         }
         return out;
     }
@@ -189,6 +218,20 @@ final class FrameFinder {
         }
         v4.addAll(v6);
         return v4;
+    }
+
+    /**
+     * What to connect to for a name or IP. One the user gave can also be this phone itself (an SSH
+     * tunnel) or a link-local address; those come last.
+     */
+    static List<InetAddress> toTry(Iterable<InetAddress> addresses, boolean asked) {
+        List<InetAddress> out = usable(addresses);
+        if (!asked) return out;
+        for (InetAddress address : addresses) {
+            if (address != null && !address.isAnyLocalAddress() && !address.isMulticastAddress()
+                    && !out.contains(address)) out.add(address);
+        }
+        return out;
     }
 
     /** Wi-Fi, hotspot and wired interfaces; not mobile data, VPNs or Tailscale. */

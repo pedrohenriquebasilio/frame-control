@@ -259,7 +259,7 @@ final class AppModel: ObservableObject {
                 advertised: { [discovery] in await discovery.adverts() },
                 // The scan is slow: leave it to the retries, behind the waiting screen.
                 scan: { [discovery] in quiet ? await discovery.scan(isCurrent: current) : [] },
-                answers: { await FrameFinder.sshAnswers(host: $0.address) },
+                answers: { await FrameFinder.sshAnswers(host: $0.address, within: $0.patience) },
                 isCurrent: current)
             discovery.browse()  // listen while the saved address is being tried
             let outcome = try await search.run(all: false) { candidate in

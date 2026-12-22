@@ -27,20 +27,27 @@ public final class FrameFinderTest {
     }
 
     private static final class FakeNetwork implements FrameFinder.Network {
+        /** Name or IP, or either with a port, to the IP that answers. */
         final Map<String, String> up = new HashMap<>();
+        /** What wakes while the scan runs. */
+        String wakes;
         List<FrameFinder.Found> advertised = Collections.emptyList(), scanned = Collections.emptyList();
         int scans;
         boolean cancelled;
         FakeNetwork up(String... ips) { for (String ip : ips) up.put(ip, ip); return this; }
         final List<List<String>> asked = new ArrayList<>();
-        @Override public List<Supplier<String>> answers(List<String> hosts, int port) {
-            asked.add(hosts);
+        @Override public List<Supplier<String>> answers(List<String> hosts, int port, boolean asked) {
+            this.asked.add(hosts);
             List<Supplier<String>> out = new ArrayList<>();
-            for (String host : hosts) out.add(() -> up.get(host));
+            for (String host : hosts) out.add(() -> port == 22 ? up.get(host) : up.get(host + ":" + port));
             return out;
         }
         @Override public List<FrameFinder.Found> advertised() { return advertised; }
-        @Override public List<FrameFinder.Found> scan() { scans++; return scanned; }
+        @Override public List<FrameFinder.Found> scan() {
+            scans++;
+            if (wakes != null) up(wakes);
+            return scanned;
+        }
         @Override public boolean cancelled() { return cancelled; }
     }
 
@@ -54,7 +61,7 @@ public final class FrameFinderTest {
         @Override public void open(String host, int port, boolean requested) throws Exception {
             if (requested) this.requested.add(host);
             opened.add(host + ":" + port);
-            if (wrongKey.contains(host)) throw new FrameFinder.WrongFrame(new Exception("HostKey has been changed"));
+            if (wrongKey.contains(host) || wrongKey.contains(host + ":" + port)) throw new FrameFinder.WrongFrame(new Exception("HostKey has been changed"));
             if (gone.contains(host)) throw new FrameFinder.Unreachable(new Exception("timeout"));
             if (fatal != null) throw fatal;
         }
@@ -69,7 +76,7 @@ public final class FrameFinderTest {
         FakeNetwork network = new FakeNetwork().up("192.168.1.237");
         network.advertised = Collections.singletonList(found("frame", "192.168.1.237"));
         FakeSession session = new FakeSession();
-        FrameFinder.connect(NAME, null, false, network, session);
+        FrameFinder.connect(NAME, true, null, false, network, session);
         assertEquals(Collections.singletonList("192.168.1.237:22"), session.opened);
         assertEquals(0, network.scans);
     }
@@ -79,7 +86,7 @@ public final class FrameFinderTest {
         FakeNetwork network = new FakeNetwork().up("192.168.1.10");
         network.advertised = Collections.singletonList(found("known", "192.168.1.10"));
         FakeSession session = new FakeSession();
-        FrameFinder.connect(FrameAddress.parse("192.168.1.20", "steamos"), null, false, network, session);
+        FrameFinder.connect(FrameAddress.parse("192.168.1.20", "steamos"), true, null, false, network, session);
         assertEquals(Collections.singletonList("192.168.1.10:22"), session.opened);
         assertEquals(Collections.emptyList(), session.requested);
 
@@ -93,7 +100,7 @@ public final class FrameFinderTest {
 
         network.up("192.168.1.20");
         session = new FakeSession();
-        FrameFinder.connect(FrameAddress.parse("192.168.1.20", "steamos"), null, false, network, session);
+        FrameFinder.connect(FrameAddress.parse("192.168.1.20", "steamos"), true, null, false, network, session);
         assertEquals(Collections.singletonList("192.168.1.20"), session.requested);
     }
 
@@ -102,17 +109,18 @@ public final class FrameFinderTest {
         network.advertised = Arrays.asList(found("stale", "10.0.2.17", "fec0::1"),
                 found("frame", "192.168.1.236", "192.168.1.237"));
         FakeSession session = new FakeSession();
-        FrameFinder.connect(NAME, null, false, network, session);
+        FrameFinder.connect(NAME, true, null, false, network, session);
         assertEquals(Collections.singletonList("192.168.1.237:22"), session.opened);
         assertEquals(Arrays.asList("10.0.2.17", "fec0::1", "192.168.1.236", "192.168.1.237"), network.asked.get(1));
         assertEquals(0, session.choices);
     }
 
     @Test public void typedAddressWinsAndKeepsItsPort() throws Exception {
-        FakeNetwork network = new FakeNetwork().up("10.0.0.5", "192.168.1.237");
+        FakeNetwork network = new FakeNetwork().up("192.168.1.237");
+        network.up.put("10.0.0.5:2222", "10.0.0.5");
         network.advertised = Collections.singletonList(found("frame", "192.168.1.237"));
         FakeSession session = new FakeSession();
-        FrameFinder.connect(FrameAddress.parse("10.0.0.5:2222", "steamos"), null, false, network, session);
+        FrameFinder.connect(FrameAddress.parse("10.0.0.5:2222", "steamos"), true, null, false, network, session);
         assertEquals(Collections.singletonList("10.0.0.5:2222"), session.opened);
     }
 
@@ -120,27 +128,27 @@ public final class FrameFinderTest {
         FakeNetwork network = new FakeNetwork().up("192.168.1.237");
         network.advertised = Collections.singletonList(found("frame", "172.16.0.2", "192.168.1.237"));
         FakeSession session = new FakeSession();
-        FrameFinder.connect(NAME, null, false, network, session);
+        FrameFinder.connect(NAME, true, null, false, network, session);
         assertEquals(Collections.singletonList("192.168.1.237:22"), session.opened);
     }
 
     @Test public void fallsBackToLastIpThenDefaultNameThenScan() throws Exception {
         FakeNetwork network = new FakeNetwork().up("192.168.1.10");
         FakeSession session = new FakeSession();
-        FrameFinder.connect(NAME, "192.168.1.10", true, network, session);
+        FrameFinder.connect(NAME, true, "192.168.1.10", true, network, session);
         assertEquals(Collections.singletonList("192.168.1.10:22"), session.opened);
 
         network = new FakeNetwork();
         network.up.put("frame.local", "192.168.1.11");
         session = new FakeSession();
-        FrameFinder.connect(FrameAddress.parse("192.168.1.10", "steamos"), null, true, network, session);
+        FrameFinder.connect(FrameAddress.parse("192.168.1.10", "steamos"), true, null, true, network, session);
         assertEquals(Collections.singletonList("192.168.1.11:22"), session.opened);
         assertEquals(0, network.scans);
 
         network = new FakeNetwork().up("192.168.1.12");
         network.scanned = Collections.singletonList(found("Steam Frame", "192.168.1.12"));
         session = new FakeSession();
-        FrameFinder.connect(NAME, null, true, network, session);
+        FrameFinder.connect(NAME, true, null, true, network, session);
         assertEquals(Collections.singletonList("192.168.1.12:22"), session.opened);
         assertEquals(1, network.scans);
     }
@@ -150,7 +158,7 @@ public final class FrameFinderTest {
         network.advertised = Arrays.asList(found("theirs", "192.168.1.20"), found("mine", "192.168.1.30"));
         FakeSession session = new FakeSession();
         session.wrongKey.addAll(Arrays.asList("192.168.1.10", "192.168.1.20"));
-        FrameFinder.connect(FrameAddress.parse("192.168.1.10", "steamos"), null, true, network, session);
+        FrameFinder.connect(FrameAddress.parse("192.168.1.10", "steamos"), true, null, true, network, session);
         assertEquals("192.168.1.30:22", session.opened.get(2));
         assertEquals(0, session.choices);
     }
@@ -161,10 +169,10 @@ public final class FrameFinderTest {
         FakeSession session = new FakeSession();
         session.wrongKey.add("192.168.1.20");
         FrameFinder.NotFound other = assertThrows(FrameFinder.NotFound.class,
-                () -> FrameFinder.connect(NAME, null, true, network, session));
+                () -> FrameFinder.connect(NAME, true, null, true, network, session));
         assertEquals("192.168.1.20", other.otherFrame);
         assertThrows(FrameFinder.WrongFrame.class, () -> FrameFinder.connect(
-                FrameAddress.parse("192.168.1.20", "steamos"), null, true, network, session));
+                FrameAddress.parse("192.168.1.20", "steamos"), true, null, true, network, session));
     }
 
     @Test public void unpairedPhoneAsksWhichOfSeveralFrames() throws Exception {
@@ -172,13 +180,103 @@ public final class FrameFinderTest {
         network.advertised = Arrays.asList(found("a", "192.168.1.20"), found("b", "192.168.1.30"));
         FakeSession session = new FakeSession();
         session.choice = 1;
-        FrameFinder.connect(NAME, null, false, network, session);
+        FrameFinder.connect(NAME, true, null, false, network, session);
         assertEquals(Collections.singletonList("192.168.1.30:22"), session.opened);
 
         FakeSession declined = new FakeSession();
         declined.choice = -1;
-        assertThrows(FrameFinder.Cancelled.class, () -> FrameFinder.connect(NAME, null, false, network, declined));
+        assertThrows(FrameFinder.Cancelled.class, () -> FrameFinder.connect(NAME, true, null, false, network, declined));
         assertTrue(declined.opened.isEmpty());
+    }
+
+    @Test public void theUntouchedDefaultNameDoesNotSkipTheChoice() throws Exception {
+        // A new install: nobody typed frame.local, and it leads to one of two Frames.
+        FakeNetwork network = new FakeNetwork().up("192.168.1.20", "192.168.1.30");
+        network.up.put("frame.local", "192.168.1.20");
+        network.advertised = Arrays.asList(found("a", "192.168.1.20"), found("b", "192.168.1.30"));
+        FakeSession session = new FakeSession();
+        session.choice = 1;
+        FrameFinder.connect(NAME, false, null, false, network, session);
+        assertEquals(1, session.choices);
+        assertEquals(Collections.singletonList("192.168.1.30:22"), session.opened);
+        assertTrue("Nothing here was asked for", session.requested.isEmpty());
+
+        // Typed or saved, it's the user's choice.
+        session = new FakeSession();
+        FrameFinder.connect(NAME, true, null, false, network, session);
+        assertEquals(0, session.choices);
+        assertEquals(Collections.singletonList("192.168.1.20"), session.requested);
+
+        // With no Frame announcing itself, the default name is still tried.
+        network.advertised = Collections.emptyList();
+        session = new FakeSession();
+        FrameFinder.connect(NAME, false, null, false, network, session);
+        assertEquals(Collections.singletonList("192.168.1.20:22"), session.opened);
+        assertEquals(0, network.scans);
+    }
+
+    @Test public void aFrameThatWakesDuringTheScanIsUsed() throws Exception {
+        String ip = "192.168.1.50";
+        FakeNetwork network = new FakeNetwork();
+        network.scanned = Collections.singletonList(found("Steam Frame", ip));
+        network.wakes = ip;
+        FakeSession session = new FakeSession();
+        FrameFinder.connect(FrameAddress.parse(ip, "steamos"), true, null, true, network, session);
+        assertEquals(Collections.singletonList(ip + ":22"), session.opened);
+
+        network = new FakeNetwork();
+        network.advertised = network.scanned = Collections.singletonList(found("Steam Frame", ip));
+        network.wakes = ip;
+        assertEquals(ip, FrameFinder.locate(network, 22).get(0).hosts.get(0));
+
+        // One that already showed another key isn't asked twice.
+        FakeNetwork other = new FakeNetwork().up(ip);
+        other.scanned = Collections.singletonList(found("Steam Frame", ip));
+        FakeSession refused = new FakeSession();
+        refused.wrongKey.add(ip);
+        assertThrows(FrameFinder.WrongFrame.class, () -> FrameFinder.connect(
+                FrameAddress.parse(ip, "steamos"), true, null, true, other, refused));
+        assertEquals(1, other.scans);
+        assertEquals(Collections.singletonList(ip + ":22"), refused.opened);
+    }
+
+    @Test public void aCustomPortSurvivesAnAddressChange() throws Exception {
+        FrameAddress saved = FrameAddress.parse("192.168.1.50:2222", "steamos");
+        String now = "192.168.1.60";
+        for (int source = 1; source <= 4; source++) {
+            FakeNetwork network = new FakeNetwork();
+            network.up.put(now + ":2222", now);
+            if (source == 1) network.advertised = Collections.singletonList(found("frame", now));
+            if (source == 3) network.up.put("frame.local:2222", now);
+            if (source == 4) network.scanned = Collections.singletonList(found("Steam Frame", now));
+            FakeSession session = new FakeSession();
+            FrameFinder.connect(saved, true, source == 2 ? now : null, true, network, session);
+            assertEquals("source " + source, Collections.singletonList(now + ":2222"), session.opened);
+        }
+
+        // Port 22 is still tried, also when something else has the custom port.
+        FakeNetwork network = new FakeNetwork().up(now);
+        network.up.put(now + ":2222", now);
+        network.advertised = Collections.singletonList(found("frame", now));
+        FakeSession session = new FakeSession();
+        session.wrongKey.add(now + ":2222");
+        FrameFinder.connect(saved, true, null, true, network, session);
+        assertEquals(Arrays.asList(now + ":2222", now + ":22"), session.opened);
+
+        // To someone choosing, one Frame with two ports open is one Frame.
+        session = new FakeSession();
+        FrameFinder.connect(saved, true, null, false, network, session);
+        assertEquals(0, session.choices);
+        assertEquals(1, FrameFinder.locate(network, 2222).size());
+        assertEquals(2222, FrameFinder.locate(network, 2222).get(0).port);
+    }
+
+    @Test public void onlyAnAddressTheUserGaveMayBeThisPhoneOrLinkLocal() throws Exception {
+        InetAddress tunnel = InetAddress.getByName("127.0.0.1"), linkLocal = InetAddress.getByName("fe80::1");
+        InetAddress lan = InetAddress.getByName("192.168.1.237");
+        List<InetAddress> all = Arrays.asList(InetAddress.getByName("0.0.0.0"), linkLocal, tunnel, lan);
+        assertEquals(Arrays.asList(lan, linkLocal, tunnel), FrameFinder.toTry(all, true));
+        assertEquals(Collections.singletonList(lan), FrameFinder.toTry(all, false));
     }
 
     @Test public void stopsOnLoginFailureButNotOnADroppedAddress() {
@@ -188,7 +286,7 @@ public final class FrameFinderTest {
         FakeSession session = new FakeSession();
         session.gone.add("192.168.1.20");
         session.fatal = new Exception("Auth fail");
-        Exception error = assertThrows(Exception.class, () -> FrameFinder.connect(NAME, null, false, network, session));
+        Exception error = assertThrows(Exception.class, () -> FrameFinder.connect(NAME, true, null, false, network, session));
         assertEquals("Auth fail", error.getMessage());
         assertEquals(Arrays.asList("192.168.1.20:22", "192.168.1.30:22"), session.opened);
     }
@@ -196,21 +294,21 @@ public final class FrameFinderTest {
     @Test public void nothingFoundAndCancelledAreDifferent() {
         FakeNetwork network = new FakeNetwork();
         FrameFinder.NotFound none = assertThrows(FrameFinder.NotFound.class,
-                () -> FrameFinder.connect(NAME, null, false, network, new FakeSession()));
+                () -> FrameFinder.connect(NAME, true, null, false, network, new FakeSession()));
         assertNull(none.otherFrame);
         network.cancelled = true;
         assertThrows(FrameFinder.Cancelled.class,
-                () -> FrameFinder.connect(NAME, null, false, network, new FakeSession()));
+                () -> FrameFinder.connect(NAME, true, null, false, network, new FakeSession()));
         assertEquals(1, network.scans);
     }
 
     @Test public void setupSearchReportsTheIpAndScansLast() {
         FakeNetwork network = new FakeNetwork().up("192.168.1.237");
         network.advertised = Collections.singletonList(found("frame", "192.168.1.237"));
-        assertEquals("192.168.1.237", FrameFinder.locate(network).get(0).hosts.get(0));
+        assertEquals("192.168.1.237", FrameFinder.locate(network, 22).get(0).hosts.get(0));
         assertEquals(0, network.scans);
         network.advertised = Collections.emptyList();
-        assertTrue(FrameFinder.locate(network).isEmpty());
+        assertTrue(FrameFinder.locate(network, 22).isEmpty());
         assertEquals(1, network.scans);
     }
 

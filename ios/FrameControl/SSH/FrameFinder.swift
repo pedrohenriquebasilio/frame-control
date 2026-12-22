@@ -27,10 +27,11 @@ final class FrameFinder: ObservableObject {
     private var typed: String?
     private var chosen = false
     private let discovery = FrameDiscovery()
-    private let probe: @Sendable (String) async -> Bool
+    private let probe: @Sendable (String, Double) async -> Bool
     private let discoveryEnabled: Bool
 
-    init(probe: @escaping @Sendable (String) async -> Bool = { await FrameFinder.sshAnswers(host: $0) },
+    /// probe: whether SSH answers at an address within some seconds.
+    init(probe: @escaping @Sendable (String, Double) async -> Bool = { await FrameFinder.sshAnswers(host: $0, within: $1) },
          discoveryEnabled: Bool = true) {
         self.probe = probe
         self.discoveryEnabled = discoveryEnabled
@@ -56,7 +57,7 @@ final class FrameFinder: ObservableObject {
             saved: FrameSettings.parse(host: address, user: "steamos"), lastIP: lastIP,
             advertised: { on ? await discovery.adverts() : [] },
             scan: { on ? await discovery.scan() : [] },
-            answers: { await probe($0.address) },
+            answers: { await probe($0.address, $0.patience) },
             isCurrent: { [weak self] in self?.search.accepts(mine) ?? false })
         task = Task { [weak self] in
             if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1e9)) }
@@ -101,15 +102,15 @@ final class FrameFinder: ObservableObject {
         found = all.count > 1 ? nil : all[0]
     }
 
-    /// Whether something answers on the SSH port of "host" or "host:port" within a few seconds.
-    nonisolated static func sshAnswers(host address: String) async -> Bool {
+    /// Whether something answers on the SSH port of "host" or "host:port" in time.
+    nonisolated static func sshAnswers(host address: String, within seconds: Double) async -> Bool {
         guard let target = FrameSettings.parse(host: address, user: "steamos") else { return false }
-        return await remoteIP(target) != nil
+        return await remoteIP(target, within: seconds) != nil
     }
 
     /// The IP that answers on the target's SSH port, or nil.
-    nonisolated static func remoteIP(_ target: FrameSettings) async -> String? {
-        await LANConnection.open(host: target.host, port: UInt16(target.port), timeout: 3)?.remote
+    nonisolated static func remoteIP(_ target: FrameSettings, within seconds: Double = 3) async -> String? {
+        await LANConnection.open(host: target.host, port: UInt16(target.port), timeout: seconds)?.remote
     }
 }
 

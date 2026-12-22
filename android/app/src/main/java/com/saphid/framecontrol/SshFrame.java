@@ -60,6 +60,10 @@ final class SshFrame implements AutoCloseable {
         return context.getSharedPreferences("frame-hosts", Context.MODE_PRIVATE).contains(pinId);
     }
 
+    static boolean hasPins(Context context) {
+        return !context.getSharedPreferences("frame-hosts", Context.MODE_PRIVATE).getAll().isEmpty();
+    }
+
     /** Whether the host key was accepted, so any later failure is about this Frame and not its address. */
     boolean hostAccepted() { return pins.result == HostKeyRepository.OK; }
     boolean hostChanged() { return pins.result == HostKeyRepository.CHANGED; }

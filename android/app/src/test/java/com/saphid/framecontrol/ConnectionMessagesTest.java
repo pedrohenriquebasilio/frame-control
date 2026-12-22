@@ -7,6 +7,8 @@ import org.junit.Test;
 
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
+import java.util.Arrays;
+import java.util.Collections;
 
 public final class ConnectionMessagesTest {
     @Test public void classifiesHostKeyChangeAndAuthFailuresAsNeedsPairing() {
@@ -44,6 +46,14 @@ public final class ConnectionMessagesTest {
                 new ConnectException("ECONNREFUSED"), "192.168.1.20");
         assertFalse(refused.needsPairing);
         assertTrue(refused.detail.contains("Developer Mode"));
+    }
+
+    @Test public void promisesAChoiceOnlyWhereThereIsOne() {
+        FrameFinder.Found frame = new FrameFinder.Found("frame", Collections.singletonList("192.168.1.9"));
+        String fresh = ConnectionMessages.searchResult(Arrays.asList(frame, frame), false);
+        assertTrue(fresh, fresh.contains("Tap Connect to choose yours"));
+        String saved = ConnectionMessages.searchResult(Arrays.asList(frame, frame), true);
+        assertFalse(saved, saved.contains("choose"));
     }
 
     @Test public void keepsIosAndDesktopOnlyCopyOutOfAndroidMessages() {

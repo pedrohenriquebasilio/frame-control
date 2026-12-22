@@ -38,6 +38,8 @@ final class PhoneNetwork implements FrameFinder.Network, AutoCloseable {
     private static final String SERVICE = "_steamos-devkit._tcp";
     private static final int DEVKIT_PORT = 32000;
     private static final long PROBE_MS = 4000;
+    /** An address the user gave gets as long as the SSH connection itself: Tailscale can be slow to start. */
+    private static final long ASKED_MS = 10000;
     private static final long BROWSE_MS = 6000;
     /** Time for a second Frame to show up after the first. */
     private static final long SETTLE_MS = 800;
@@ -66,16 +68,21 @@ final class PhoneNetwork implements FrameFinder.Network, AutoCloseable {
         probes.shutdownNow();
     }
 
-    @Override public List<Supplier<String>> answers(List<String> hosts, int port) {
-        long deadline = now() + PROBE_MS;
+    @Override public List<Supplier<String>> answers(List<String> hosts, int port, boolean asked) {
+        long deadline = now() + (asked ? ASKED_MS : PROBE_MS);
         List<Supplier<String>> out = new ArrayList<>();
         for (String host : hosts) {
             // Name lookups have no timeout of their own, so each check runs on its own thread.
             Future<String> result = probes.submit(() -> {
-                for (InetAddress address : FrameFinder.usable(Arrays.asList(InetAddress.getAllByName(host)))) {
+                List<InetAddress> addresses =
+                        FrameFinder.toTry(Arrays.asList(InetAddress.getAllByName(host)), asked);
+                for (int i = 0; i < addresses.size(); i++) {
+                    // A dead address mustn't use up the time of the ones after it.
+                    long wait = asked ? (deadline - now()) / (addresses.size() - i) : 2500;
+                    if (wait <= 0) break;
                     try (Socket socket = new Socket()) {
-                        socket.connect(new InetSocketAddress(address, port), 2500);
-                        return address.getHostAddress();
+                        socket.connect(new InetSocketAddress(addresses.get(i), port), (int) wait);
+                        return addresses.get(i).getHostAddress();
                     } catch (Exception ignored) { /* Try the next address. */ }
                 }
                 return null;

@@ -156,8 +156,8 @@ final class FrameSearchTests: XCTestCase {
     func testDeadAdvertisedAddressesAreWaitedForTogether() async throws {
         let stale = FrameAdvert(name: "stale", hosts: (1...8).map { "10.0.2.\($0)" })
         var pass = search(adverts: [stale, frame], up: [])
-        pass.answers = { target in
-            if target.host == "192.168.1.237" { return true }
+        pass.answers = { candidate in
+            if candidate.target.host == "192.168.1.237" { return true }
             try? await Task.sleep(nanoseconds: 300_000_000)
             return false
         }
@@ -217,6 +217,28 @@ final class FrameSearchTests: XCTestCase {
         XCTAssertNil(missed.retryAfter(quiet: true), "One scan, then the user decides")
     }
 
+    func testAFrameThatWakesDuringTheScanIsUsed() async throws {
+        // Asleep when its announcement was tried, and awake once the scan gets to it.
+        for saved in ["192.168.1.50", "192.168.1.237"] {
+            var up: Set<String> = ["192.168.1.50"], probed: [String] = []
+            var one = search(saved: saved, adverts: [frame], up: [])
+            one.scan = { up.insert("192.168.1.237"); return ["192.168.1.50", "192.168.1.237"] }
+            one.answers = { probed.append($0.address); return up.contains($0.address) }
+            let found = try await one.run(all: false, attempt: holding(["192.168.1.50": "other", "192.168.1.237": "ours"], pinned: "ours"))
+            XCTAssertEqual(found.frames.map(\.address), ["192.168.1.237"], saved)
+            XCTAssertEqual(probed.filter { $0 == "192.168.1.50" }.count, 1, "One that showed another key isn't asked twice")
+        }
+    }
+
+    func testTheUsersOwnAddressGetsAsLongAsAConnection() async throws {
+        var waits: [String: Double] = [:]
+        var one = search(saved: "100.100.100.2", lastIP: "192.168.1.9", adverts: [frame], scan: ["192.168.1.77"], up: [])
+        one.answers = { waits[$0.address] = $0.patience; return false }
+        _ = try await one.run(all: false) { _ in .accepted }
+        XCTAssertEqual(waits.removeValue(forKey: "100.100.100.2"), 8)
+        XCTAssertEqual(waits, ["192.168.1.237": 3, "192.168.1.9": 3, "frame.local": 3, "192.168.1.77": 3])
+    }
+
     func testAFrameThatIsOnlyAsleepIsRetriedForever() {
         XCTAssertEqual(FrameSearch.Outcome().retryAfter(quiet: true), 3)
         XCTAssertEqual(FrameSearch.Outcome(problem: "no key").retryAfter(quiet: true), 10)
@@ -268,6 +290,8 @@ final class FrameSearchTests: XCTestCase {
     func testCustomPortSurvivesAnAddressChange() async throws {
         let found = try await search(saved: "192.168.1.50:2222", adverts: [frame], up: ["192.168.1.237:2222"]).run(all: false) { _ in .accepted }
         XCTAssertEqual(found.frames.map(\.address), ["192.168.1.237:2222"])
+        let scanned = try await search(saved: "192.168.1.50:2222", scan: ["192.168.1.77"], up: ["192.168.1.77:2222"]).run(all: false) { _ in .accepted }
+        XCTAssertEqual(scanned.frames.map(\.address), ["192.168.1.77:2222"])
     }
 
     func testOnlyStaleLANAddressesAreReplaced() {

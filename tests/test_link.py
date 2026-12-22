@@ -136,6 +136,36 @@ class Probe(unittest.TestCase):
                          [("frame.local", "192.168.1.50", True)])
         self.assertEqual((found["scanned"], found["answered"]), (0, True))
 
+    def test_find_offers_the_ip_when_the_saved_name_stops_resolving(self):
+        # Only frame.local is saved here, and this computer can no longer look it up.
+        device = {"id": "d1", "alias": "frame", "port": 22, "addresses": [{"host": "frame.local", "kind": "mdns"}]}
+        link = mock.Mock(state={"network": NET})
+        link.active_device.return_value = device
+        awake = {"192.168.1.50"}
+
+        def answer(host, port, timeout=3):
+            if host == "192.168.1.50":
+                return {"state": "answered" if host in awake else "timeout", "detail": "test", "ip": host, "rtt_ms": 1}
+            return {"state": "unresolved", "detail": "test"}
+
+        def scan(*args):
+            awake.add("192.168.1.50")
+            return ["192.168.1.50"]
+        with mock.patch.object(fl, "probe", side_effect=answer), \
+             mock.patch.object(fl.frame_network, "local_scan_candidates", side_effect=scan), \
+             mock.patch.object(fl.frame_network, "neighbour_cache", return_value=""), \
+             mock.patch.object(fl.frame_devices, "pinned_keys", return_value=[("ssh-ed25519", "SHA256:test")]), \
+             mock.patch.object(fl, "matches_pinned_key", return_value=True), \
+             mock.patch("frame_connect.discover_devkit",
+                        return_value=[{"host": "frame.local", "ips": ["192.168.1.50"]}]):
+            for wakes_during_the_scan in (False, True):
+                if wakes_during_the_scan:
+                    awake.clear()
+                found = fl.mdns_find(link)
+                self.assertEqual([(h["host"], h["state"], h["added"], h["advertised"]) for h in found["hosts"]],
+                                 [("192.168.1.50", "answered", False, True)])
+                self.assertEqual(found["scanned"], int(wakes_during_the_scan))
+
     def test_find_scans_on_past_another_headsets_key_and_offers_no_mismatch(self):
         found = self.find_advertised(matches=[])
         self.assertEqual((found["scanned"], found["answered"]), (1, False))

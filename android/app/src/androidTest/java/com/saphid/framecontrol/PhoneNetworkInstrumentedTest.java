@@ -51,9 +51,13 @@ public final class PhoneNetworkInstrumentedTest {
                 for (FrameFinder.Found frame : frames) if (frame.name.equals(name[0])) mine = frame;
                 assertNotNull("not found among " + frames.size(), mine);
                 String ip = mine.hosts.get(0);
-                assertEquals(ip, network.answers(Collections.singletonList(ip), ssh.getLocalPort()).get(0).get());
-                assertNull(network.answers(Collections.singletonList(ip), 1).get(0).get());
-                assertNull(network.answers(Collections.singletonList("no-such-frame.invalid"), 22).get(0).get());
+                assertEquals(ip, network.answers(Collections.singletonList(ip), ssh.getLocalPort(), false).get(0).get());
+                assertNull(network.answers(Collections.singletonList(ip), 1, false).get(0).get());
+                assertNull(network.answers(Collections.singletonList("no-such-frame.invalid"), 22, false).get(0).get());
+                // An SSH tunnel on this phone counts only as an address the user gave.
+                List<String> tunnel = Collections.singletonList("127.0.0.1");
+                assertEquals("127.0.0.1", network.answers(tunnel, ssh.getLocalPort(), true).get(0).get());
+                assertNull(network.answers(tunnel, ssh.getLocalPort(), false).get(0).get());
             } finally {
                 nsd.unregisterService(listener);
             }

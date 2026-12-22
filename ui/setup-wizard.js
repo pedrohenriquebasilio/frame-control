@@ -97,6 +97,7 @@
       if (c.advertised) tags.push('<span class="tag">mDNS</span>');
       const meta = [
         c.ip && c.ip !== addr ? c.ip : '',
+        c.port && Number(c.port) !== 22 ? `port ${c.port}` : '',
         c.login ? `user ${c.login}` : '',
         c.rtt_ms != null ? `${c.rtt_ms} ms` : '',
       ].filter(Boolean).join(' · ');
@@ -408,6 +409,12 @@
       updateSteps();
     }
 
+    // Whether the address is still the one a search filled in, untouched by the user.
+    function isAutomatic() {
+      return !!state.automatic && get('setupHost').value === state.automatic.host &&
+        get('setupPort').value === state.automatic.port;
+    }
+
     function cancelDiscovery() {
       state.discoverRunId += 1;
       state.discovering = false;
@@ -418,8 +425,8 @@
       state.discovering = true;
       get('setupDiscoverMsg').textContent = 'Looking for your Steam Frame on this network…';
       updateSteps();
-      const typedHost = get('setupHost').value.trim();
-      const portCheck = validatePort(get('setupPort').value);
+      const typedHost = isAutomatic() ? '' : get('setupHost').value.trim();
+      const portCheck = validatePort(isAutomatic() ? state.automatic.portBefore : get('setupPort').value);
       const hostCheck = typedHost ? validateHost(typedHost) : null;
       const body = { port: portCheck.ok ? portCheck.port : 22 };
       if (hostCheck && hostCheck.ok) {
@@ -436,9 +443,16 @@
           const several = state.candidates.filter(c => c.devkit_reachable || c.ssh_reachable).length > 1;
           // So is a scanned device, unless the server says no Frame is paired here yet.
           const unsure = best.source === 'scan' && res.prefill_scan !== true;
+          // What an earlier search filled in isn't the user's choice: decide again.
+          if (isAutomatic()) {
+            get('setupHost').value = '';
+            get('setupPort').value = state.automatic.portBefore;
+          }
           if (!several && !unsure && !get('setupHost').value.trim() && (best.host || best.ip)) {
+            const portBefore = get('setupPort').value;
             get('setupHost').value = best.host || best.ip;
             get('setupPort').value = String(best.port || 22);
+            state.automatic = { host: get('setupHost').value, port: get('setupPort').value, portBefore };
           }
           get('setupDiscoverMsg').textContent = unsure && !several
             ? 'Found a device that might not be your Frame. Select it below if it’s yours, or wake your Frame and rescan.'
@@ -512,6 +526,7 @@
 
       const runId = ++state.pairRunId;
       state.pairing = true;
+      state.automatic = null;  // confirmed: a rescan mustn't take it back
       state.connection = null;
       state.fallbackRecommended = false;
       setPairStatus(`Contacting Devkit service on ${hostCheck.host}…`);
@@ -607,6 +622,7 @@
       state.candidates = [];
       setPairStatus('');
 
+      state.automatic = null;
       get('setupHost').value = '';
       get('setupAlias').value = 'frame';
       get('setupPort').value = '22';
@@ -674,6 +690,7 @@
     get('setupCheckKeyBtn').onclick = () => onCheckKey(state.connection.id);
     get('setupCancelPairBtn').onclick = () => cancelPairing(false);
     function targetChanged() {
+      state.automatic = null;
       if (state.connection) onCloseKey();
       cancelPairing(true);
       state.pairRunId += 1;

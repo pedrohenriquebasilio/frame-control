@@ -2165,7 +2165,9 @@ def mdns_find(link, device_id=None):
     network = link.state.get("network") or {}
     local = next(iter(frame_network.lan_ips()), None) or network.get("local_ip")
     candidates = frame_network.local_scan_candidates(local, network.get("gateway"), frame_network.neighbour_cache())
-    candidates = [ip for ip in candidates if ip not in names]
+    # One that didn't answer is scanned again: it may have only just woken.
+    answered = {r["ip"] for r in rows if r and r["state"] == "answered"}
+    candidates = [ip for ip in candidates if ip not in answered]
     saved = frame_devices.pinned_keys(device["id"]) if device.get("id") else []
     # A random SSH service on the subnet is not a Frame. With no existing pin,
     # use explicit IP entry; do not offer unverified scan results for pairing.
@@ -2186,8 +2188,10 @@ def mdns_find(link, device_id=None):
                 except OSError:
                     continue
                 if res:
+                    before = [r for r in hosts if ip in (r["host"], r["ip"])]
+                    hosts = [r for r in hosts if r not in before]
                     hosts.append({"host": ip, "state": "answered", "ip": ip,
                                   "rtt_ms": res.get("rtt_ms"), "detail": "Matches this headset's saved SSH identity",
-                                  "advertised": False, "added": ip.lower() in known})
+                                  "advertised": any(r["advertised"] for r in before), "added": ip.lower() in known})
     return {"hosts": hosts, "tool": bool(frame_host.which("dns-sd") or frame_host.which("avahi-browse")),
             "scanned": len(candidates), "scan_requires_pin": not bool(saved), "answered": here}

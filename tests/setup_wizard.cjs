@@ -131,6 +131,54 @@ test("a Frame that answers beside another computer with SSH open is left for the
   assert.equal(document.getElementById("setupHost").value, "");
 });
 
+test("a rescan decides again unless the user chose the address", async () => {
+  const row = n => ({ host: `192.168.1.${n}`, ip: `192.168.1.${n}`, port: n === 50 ? 2222 : 22, source: "mdns", ssh_reachable: true, devkit_reachable: true });
+  const start = async () => {
+    const { document } = makeDom();
+    const sent = [];
+    const seen = { candidates: [row(50)] };
+    const ctrl = wizard.mount({ document, storage: makeStorage(), api: async (path, body) => { sent.push(body); return seen; } });
+    await ctrl.open({ reason: "menu", autoDiscover: false });
+    return { ctrl, seen, sent, get: id => document.getElementById(id) };
+  };
+  const { ctrl, seen, sent, get } = await start();
+  await ctrl.discover();
+  assert.equal(get("setupHost").value, "192.168.1.50");
+  assert.equal(get("setupPort").value, "2222");
+  seen.candidates = [row(50), row(60)];
+  await ctrl.discover();
+  assert.deepEqual(sent[1], { port: 22 }, "an automatic address isn't sent as one the user typed");
+  assert.equal(get("setupHost").value, "");
+  assert.equal(get("setupPort").value, "22");
+  assert.equal(get("setupPairBtn").disabled, true);
+  assert.match(get("setupDiscoverMsg").textContent, /Select yours/);
+  // The first one moved: the automatic address follows it.
+  seen.candidates = [row(50)];
+  await ctrl.discover();
+  seen.candidates = [row(60)];
+  await ctrl.discover();
+  assert.equal(get("setupHost").value, "192.168.1.60");
+  // Nothing found leaves it alone.
+  seen.candidates = [];
+  await ctrl.discover();
+  assert.equal(get("setupHost").value, "192.168.1.60");
+
+  // Selecting or editing it makes it the user's, even if the value is the same.
+  for (const choose of [
+    g => g("setupCandidates").onclick({ target: { closest: () => ({ dataset: { swHost: "192.168.1.50", swPort: "2222" } }) } }),
+    g => g("setupHost").oninput(),
+  ]) {
+    const again = await start();
+    await again.ctrl.discover();
+    choose(again.get);
+    again.seen.candidates = [row(50), row(60)];
+    await again.ctrl.discover();
+    assert.equal(again.get("setupHost").value, "192.168.1.50");
+    assert.equal(again.get("setupPort").value, "2222");
+    assert.equal(again.get("setupPairBtn").disabled, false);
+  }
+});
+
 test("a scanned device is only filled in when the server says no Frame is paired yet", async () => {
   const scanned = { host: "192.168.1.60", ip: "192.168.1.60", port: 22, devkit_reachable: true, ssh_reachable: true, source: "scan" };
   const discovered = async (res, row = scanned) => {

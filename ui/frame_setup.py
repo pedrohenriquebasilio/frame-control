@@ -390,10 +390,10 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
     if len(extra_hosts) > MAX_EXTRA_HOSTS:
         raise SetupError(f"At most {MAX_EXTRA_HOSTS} addresses can be probed at once")
 
-    # Map (host, port) -> {"source": ..., "advertised": ...}
+    # Map (host, port) -> {"source": ..., "advertised": ..., "guess": ...}
     targets = {}
 
-    def add_target(host_val, port_val, source, advertised=False):
+    def add_target(host_val, port_val, source, advertised=False, guess=False):
         norm = host_val.rstrip(".")
         if not norm:
             return
@@ -404,8 +404,9 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
         key = (norm, port_val)
         prev = targets.get(key)
         if prev is None:
-            targets[key] = {"source": source, "advertised": bool(advertised)}
+            targets[key] = {"source": source, "advertised": bool(advertised), "guess": guess}
         else:
+            prev["guess"] = prev["guess"] and guess
             prev["advertised"] = prev["advertised"] or bool(advertised)
             if source == "manual":
                 prev["source"] = "manual"
@@ -428,6 +429,16 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
                 if addr.get("host"):
                     add_target(addr["host"], dev_port, source="saved", advertised=False)
 
+    # A headset set up on another SSH port keeps it when its address changes, so whatever is
+    # found is tried there too.
+    saved_ports = [p for p in dict.fromkeys(dev.get("port") for dev in (link.reg.devices() if link is not None else ()))
+                   if p and p != default_port]
+
+    def add_found(host_val, source, advertised=False):
+        add_target(host_val, default_port, source, advertised)
+        for p in saved_ports:
+            add_target(host_val, p, source, advertised, guess=True)
+
     try:
         services = frame_connect.discover_devkit()
     except (OSError, SystemExit):
@@ -435,7 +446,7 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
     for service in services:
         for h in [service["host"], *service["ips"]]:
             if h:
-                add_target(h, default_port, source="mdns", advertised=True)
+                add_found(h, source="mdns", advertised=True)
 
     if link is not None and getattr(link, "reg", None):
         network = ((getattr(link, "state", None) or {}).get("network") or {}).get("id")
@@ -445,7 +456,7 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
                 if addr.get("last_ip") and network and addr.get("last_ip_network") == network:
                     add_target(addr["last_ip"], dev.get("port") or default_port, source="saved", advertised=False)
 
-    add_target("frame.local", default_port, source="mdns", advertised=False)
+    add_found("frame.local", source="mdns")
 
     def probe_all(items):
         rows = [None] * len(items)
@@ -490,12 +501,25 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
     rows = probe_all(list(targets.items()))
     if not any(map(answers, rows)):
         # Probed again even if tried before (it may have only just woken), as what it was then.
-        rows += probe_all([((ip, default_port), targets.get((ip, default_port), {"source": "scan", "advertised": False}))
-                           for ip in frame_connect.scan_devkits(devkit_port)])
+        hits = [(ip, p) for ip in frame_connect.scan_devkits(devkit_port) for p in (default_port, *saved_ports)]
+        for ip, p in hits:
+            targets.setdefault((ip, p), {"source": "scan", "advertised": False, "guess": p != default_port})
+        rows += probe_all([(at, targets[at]) for at in hits])
 
+    def open_ips(some):
+        return {row["ip"] for row in some if row["ssh_reachable"]}
+
+    # A guessed port is listed only if SSH answers there and not on the usual one.
+    guesses = {at for at, meta in targets.items() if meta["guess"]}
+    usual = open_ips(row for row in rows if (row["host"], row["port"]) not in guesses)
+    rows = [row for row in rows if (row["host"], row["port"]) not in guesses
+            or row["ssh_reachable"] and row["ip"] not in usual]
     results = [row for row in frame_connect.one_row_per_headset(
         rows, services, rank=lambda r: (not r["ssh_reachable"], not r["devkit_reachable"], r["ip"] is None))
         if row["advertised"] or row["source"] == "manual" or answers(row)]
+    # One IP on two ports is one headset if SSH answers on only one of them.
+    reached = open_ips(results)
+    results = [row for row in results if row["ssh_reachable"] or row["source"] == "manual" or row["ip"] not in reached]
 
     results.sort(key=lambda r: (
         not r["devkit_reachable"],  # anything can have SSH open

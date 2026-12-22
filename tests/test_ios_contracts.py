@@ -122,7 +122,7 @@ actor Probes {
     }
     @MainActor static func main() async {
         let probes = Probes()
-        let finder = FrameFinder(probe: { await probes.probe($0) }, discoveryEnabled: false)
+        let finder = FrameFinder(probe: { host, _ in await probes.probe(host) }, discoveryEnabled: false)
         finder.start(fallback: "old.local")
         await wait { await probes.has("old.local") }
         finder.start(fallback: "100.100.100.2:2222", manual: true)
