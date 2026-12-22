@@ -158,7 +158,7 @@ def end_mark(alias):
 def parse_blocks(text):
     """The managed blocks: [{"alias", "hostname", "user", "port", "identity_files"}]."""
     blocks, cur = [], None
-    for line in text.splitlines():
+    for line in config_lines(text):
         m = BLOCK_RE.fullmatch(line.strip())
         if m:
             cur = {"alias": m.group(1), "hostname": None, "user": None, "port": 22, "port_set": False,
@@ -185,12 +185,81 @@ def parse_blocks(text):
     return blocks
 
 
-def read_config(path=None):
+def read_config(path=None, to_edit=False):
+    """The text of ~/.ssh/config, "" without one. A byte that isn't UTF-8 and any line end are kept, for
+    config_bytes() to give back. to_edit: raises OSError if there is one that can't be read, which isn't
+    the same as having none."""
     path = Path(path or ssh_config())
     try:
-        return path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        return path.read_bytes().decode("utf-8", "surrogateescape")
+    except OSError as e:
+        why = e.strerror or str(e)
+        if isinstance(e, FileNotFoundError):
+            if not os.path.lexists(path):
+                return ""
+            why = "it's a link to a file that isn't there"
+        if to_edit:
+            raise OSError(f"{path} can't be read, so nothing was changed in it ({why})") from e
         return ""
+
+
+def config_bytes(text):
+    return text.encode("utf-8", "surrogateescape")
+
+
+class Line(str):
+    """A line of the config without its line end. `raw` still has that."""
+
+
+def config_lines(text):
+    """The lines, split only where ssh does. An edit puts them back with config_text()."""
+    lines = []
+    for raw in re.findall(r"[^\n]*\n|[^\n]+", text):
+        lines.append(Line(raw.removesuffix("\n").removesuffix("\r")))
+        lines[-1].raw = raw
+    return lines
+
+
+def config_text(lines, before):
+    """The text for these lines: the ones from config_lines(before) exactly as they were there, and new ones with the
+    line end that its first has. A last line without one gets one only if another line follows it now."""
+    end = "\r\n" if before.partition("\n")[0].endswith("\r") and "\n" in before else "\n"
+    raws = [getattr(line, "raw", line + end) for line in lines]
+    return "".join(raw if raw.endswith("\n") else raw + end for raw in raws[:-1]) + "".join(raws[-1:])
+
+
+class BrokenBlock(OSError):
+    """The marks of our block don't belong together, so what's between them could be the user's. Nothing is changed then."""
+
+
+def find_block(lines, alias):
+    """Where our block for alias is: (its first line, its last), or None. Everything that writes to the config goes by
+    this. Raises BrokenBlock unless there's one beginning and one end, in that order, with only our lines between them."""
+    begin, end = begin_mark(alias), end_mark(alias)
+    marks = [(i, line == begin) for i, line in enumerate(lines) if line in (begin, end)]
+    if not marks:
+        return None
+    if len(marks) > 2:
+        problem = "duplicate managed block markers for"
+    elif len({is_begin for _, is_begin in marks}) == 1:
+        problem = "an incomplete managed block for"
+    elif not marks[0][1]:
+        problem = "malformed managed block markers for"
+    elif not _only_ours(lines[marks[0][0] + 1:marks[1][0]], alias):
+        problem = "something else inside the managed block for"
+    else:
+        return marks[0][0], marks[1][0]
+    raise BrokenBlock(f"~/.ssh/config has {problem} '{alias}'; repair it before saving")
+
+
+def _only_ours(lines, alias):
+    """Whether they're what every version has written: "Host ALIAS" first, with its settings, then "Host *" with nothing
+    after it. No other Host or Match, in any spelling that ssh reads: that one, somebody else has written. It skips more
+    than spaces before the word, so anything but a letter, a digit or "#" may be there."""
+    lines = [line for line in lines if line.strip()]
+    hosts = [line for line in lines if re.match(r"[^a-z0-9#]*(host|match)(?![a-z0-9])", line, re.I)]
+    ours = f"Host {alias}"
+    return lines[:1] == [ours] and (hosts == [ours] or hosts == [ours, "Host *"] and lines[-1] == "Host *")
 
 
 # One edit of ~/.ssh/config at a time: between this app's threads (_config_lock) and
@@ -243,11 +312,11 @@ def _write_config(path, text, expected):
     fd_, tmp = tempfile.mkstemp(prefix="config.frame-control.", dir=str(path.parent))
     tmp = Path(tmp)
     try:
-        with os.fdopen(fd_, "w", encoding="utf-8") as fh:
-            fh.write(text)
+        with os.fdopen(fd_, "wb") as fh:
+            fh.write(config_bytes(text))
         frame_host.make_private(tmp)  # best effort: an edit still beats none (repair_permissions insists)
         for attempt in range(20):  # Windows: a running ssh.exe can hold the file for a moment
-            if read_config(path) != expected:
+            if read_config(path, to_edit=True) != expected:
                 return False
             try:
                 os.replace(tmp, path)
@@ -265,11 +334,11 @@ def _edit_config(path, change):
     wrote it meanwhile. -> True if the file changed."""
     with _config_lock, file_lock(path.with_name(LOCK_NAME)):
         for _ in range(5):
-            text = read_config(path)
-            new = change(text.splitlines())
+            text = read_config(path, to_edit=True)
+            new = change(config_lines(text))
             if new is None:
                 return False
-            if _write_config(path, "\n".join(new) + "\n", text):
+            if _write_config(path, config_text(new, text), text):
                 return True
         raise OSError(f"{path} kept changing while Frame Control tried to update it")
 
@@ -311,29 +380,25 @@ def rewrite_block(alias, path=None, hostname=None, user=None, port=None, expect=
     if `expect` ({"hostname", "user", "port"}; None values match anything) no longer
     describes the block, checked under the lock: someone else changed it meanwhile."""
     def change(lines):
-        if expect:
-            block = next((b for b in parse_blocks("\n".join(lines)) if b["alias"] == alias), None)
-            # A port the block doesn't set is inherited from elsewhere in the file: not compared.
-            if not block or any(v is not None and block[k] != v and (k != "port" or block["port_set"])
-                                for k, v in expect.items()):
-                return None
-        block = next((b for b in parse_blocks("\n".join(lines)) if b["alias"] == alias), None)
+        at = find_block(lines, alias)
+        if not at:
+            return None
+        block = next((b for b in parse_blocks("\n".join(lines[at[0]:at[1] + 1])) if b["alias"] == alias), None)
+        # A port the block doesn't set is inherited from elsewhere in the file: not compared.
+        if expect and (not block or any(v is not None and block[k] != v and (k != "port" or block["port_set"])
+                                        for k, v in expect.items())):
+            return None
         # Port 22 needs no line, unless the block would otherwise inherit another port
         # from a later Host entry (which ssh would use).
         force = bool(port) and block is not None and not block["port_set"] and \
             effective_port(alias, config_path) != int(port)
-        return _rewritten(lines, alias, hostname, user, port, force)
+        return _rewritten(lines, at, hostname, user, port, force)
     config_path = Path(path or ssh_config())
     return _edit_config(config_path, change)
 
 
-def _rewritten(lines, alias, hostname, user, port, force_port=False):
-    begin, end = begin_mark(alias), end_mark(alias)
-    if begin not in lines or end not in lines:
-        return None
-    i, j = lines.index(begin), lines.index(end)
-    if j < i:
-        return None
+def _rewritten(lines, at, hostname, user, port, force_port=False):
+    i, j = at
     block = lines[i:j]
     want = {"hostname": ssh_host(hostname) if hostname else None, "user": user,
             "port": str(port) if port else None}
@@ -357,10 +422,8 @@ def _rewritten(lines, alias, hostname, user, port, force_port=False):
 
 def remove_block(alias, path=None):
     def change(lines):
-        begin, end = begin_mark(alias), end_mark(alias)
-        if begin not in lines or end not in lines or lines.index(end) < lines.index(begin):
-            return None
-        return lines[:lines.index(begin)] + lines[lines.index(end) + 1:]
+        at = find_block(lines, alias)
+        return lines[:at[0]] + lines[at[1] + 1:] if at else None
     return _edit_config(Path(path or ssh_config()), change)
 
 

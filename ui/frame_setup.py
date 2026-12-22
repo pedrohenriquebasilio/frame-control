@@ -606,25 +606,14 @@ def write_managed_config(alias, host, port=22, user=DEFAULT_USER, config_path=No
     user = validate_user(user) or DEFAULT_USER
     path = Path(config_path) if config_path is not None else frame_devices.ssh_config()
     _make_ssh_dir(path.parent)
-    begin = frame_devices.begin_mark(alias)
-    end = frame_devices.end_mark(alias)
     block = config_block_lines(alias, host, port, user)
 
     def change(lines):
-        begin_count = lines.count(begin)
-        end_count = lines.count(end)
-        if begin_count or end_count:
-            if begin_count > 1 or end_count > 1:
-                raise SetupError(f"~/.ssh/config has duplicate managed block markers for '{alias}'; repair it before saving")
-            if begin_count != 1 or end_count != 1:
-                raise SetupError(f"~/.ssh/config has an incomplete managed block for '{alias}'; repair it before saving")
-            begin_idx = lines.index(begin)
-            end_idx = lines.index(end)
-            if end_idx <= begin_idx:
-                raise SetupError(f"~/.ssh/config has malformed managed block markers for '{alias}'; repair it before saving")
-            kept = lines[:begin_idx] + lines[end_idx + 1:]
-        else:
-            kept = list(lines)
+        try:
+            at = frame_devices.find_block(lines, alias)
+        except frame_devices.BrokenBlock as e:
+            raise SetupError(str(e)) from e
+        kept = lines[:at[0]] + lines[at[1] + 1:] if at else list(lines)
         new_lines = block + kept
         return None if new_lines == lines else new_lines
 
