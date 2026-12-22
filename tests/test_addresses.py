@@ -153,7 +153,7 @@ class EveryAddress(unittest.TestCase):
                     self.assertEqual(row["state"] == "answered", frame.answers(host, frame.port), row)
                     # Only an address that is saved says so. Any other can be added.
                     self.assertEqual(row["added"], host == saved or row["ip"] == saved, row)
-                self.assertEqual(found["answered"], any(frame.matches(ip, frame.port) for ip in frame.at), found)
+                self.assertEqual(found["answered"], any(frame.matches(ip, frame.port) for ip in frame.at if ":" not in ip), found)
         self.for_every_frame(check)
 
     def test_find_lists_the_ip_behind_a_saved_name(self):
@@ -172,6 +172,24 @@ class EveryAddress(unittest.TestCase):
             found = fl.mdns_find(link)
         self.assertEqual([(r["host"], r["ip"], r["state"], r["added"]) for r in found["hosts"]],
                          [("frame.local", V4, "answered", True), (V4, V4, "answered", False)])
+
+    def test_a_name_that_answers_over_ipv6_does_not_hide_the_ipv4_address(self):
+        device = {"id": "d1", "alias": "frame", "port": 22, "addresses": [{"host": "frame.local"}]}
+        link = mock.Mock(state={"network": {"id": "n"}})
+        link.active_device.return_value = device
+        for ip in ("fe80::1%en0", V6):
+            at = {"frame.local": ip, V4: V4}
+            with self.subTest(ip=ip), \
+                    mock.patch.object(fl, "probe", side_effect=lambda h, p, timeout=3: {
+                        "state": "answered" if h in at else "unresolved", "ip": at.get(h), "rtt_ms": 1, "detail": "x"}), \
+                    mock.patch.object(fl.frame_network, "lan_ips", return_value=[]), \
+                    mock.patch.object(fl.frame_network, "neighbour_cache", return_value=""), \
+                    mock.patch.object(fl.frame_network, "local_scan_candidates", return_value=[V4]), \
+                    mock.patch.object(fl.frame_devices, "pinned_keys", return_value=[("ssh-ed25519", "SHA256:x")]), \
+                    mock.patch.object(fl, "matches_pinned_key", return_value=True), \
+                    mock.patch.object(fc, "discover_devkit", return_value=[]):
+                found = fl.mdns_find(link)
+            self.assertEqual([r["host"] for r in found["hosts"]], ["frame.local", V4])
 
     def test_the_wizard_still_tries_the_usual_port_after_a_custom_one(self):
         # The first search filled in port 2222, so the next one is asked for that port.
@@ -215,11 +233,13 @@ class EveryAddress(unittest.TestCase):
             "one, on two network cards": ([a, {**a, "ips": [V4]}], {V4: "both", V6: "both"}, V4),
             "one, pairing only over IPv6": ([a], {V6: "devkit"}, V6),
             "one, heard on a second card without an address": ([a, {**a, "ips": []}], {V4: "both"}, "frame.local"),
-            "one, announced under an old and a new name": ([{**a, "ips": [V4]}, {**b, "ips": [V4]}], {V4: "both"}, V4),
+            "one, announced under an old and a new name": ([{**a, "ips": [V4]}, {**b, "ips": [V4]}], {V4: "both"}, "frame.local"),
             "two": ([a, b], {V4: "both", other: "both"}, None),
             "two, one asleep": ([a, b], {other: "both"}, other),
             "two with one name on two networks": ([a, {"host": "frame.local", "ips": [other]}], {V4: "both", other: "both"}, None),
-            "two without names": ([{"host": None, "ips": [V4]}, {"host": None, "ips": [other]}], {V4: "ssh", other: "devkit"}, None),
+            "two without names": ([{"host": None, "ips": [V4]}, {"host": None, "ips": [other]}], {V4: "both", other: "devkit"}, None),
+            "two, pairing answers at one": ([a, b], {V4: "ssh", other: "devkit"}, other),
+            "two, pairing answers at neither": ([a, b], {V4: "ssh", other: "ssh"}, None),
             "an old address of the other's": ([{**a, "ips": [V4]}, {**b, "ips": [V4, other]}], {V4: "both", other: "both"}, None),
             "the same, the other way round": ([{**b, "ips": [V4, other]}, {**a, "ips": [V4]}], {V4: "both", other: "both"}, None),
             "an old address, with only one address answering": ([{**a, "ips": [V4]}, {**b, "ips": [V4, other]}], {V4: "both"}, V4),
@@ -229,6 +249,8 @@ class EveryAddress(unittest.TestCase):
                 # The name can only be looked up where that's what is being tried.
                 frame = Frame(None, None, 22, name=V4 if expected == "frame.local" else None)
                 frame.at = at
+                if "a new name" in name:  # both can be looked up
+                    frame.ip = lambda h: V4 if h.endswith(".local") else h
                 with self.terminal(frame, keys=(), services=services), \
                         mock.patch.object(fc, "configured_host", return_value=None):
                     said = []

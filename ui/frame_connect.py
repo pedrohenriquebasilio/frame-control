@@ -413,9 +413,8 @@ def shown(host, port):
     return host if port == 22 else f"{host} port {port}"
 
 
-def advertised_addresses(paired, ports=(22,)):
-    """The advertised addresses that answer: all of them for a paired headset, since its key says
-    which is right, and when several headsets announce themselves. With one, its first."""
+def advertised_headsets(paired, ports=(22,)):
+    """[[(host, port), ...], ...]: for each advertised headset, its addresses that answer."""
     say(f"  - asking mDNS for {DEVKIT_SERVICE}")
 
     def candidates(service):
@@ -430,15 +429,16 @@ def advertised_addresses(paired, ports=(22,)):
     for h in hosts:
         if not answers[h]:
             say(f"  - {h}: advertised, but SSH isn't reachable there")
-    found, one = [], []
+    out = []
     for service, headset in zip(services, headsets):
-        at = [address for h in headset for address in answers[h]]
-        found += at
+        found = [at for h in headset for at in answers[h]]
         # One headset can be heard on several network cards: the same name, with an address in common.
-        if at and not any(service["host"] and service["host"] == s["host"] and set(service["ips"]) & set(s["ips"]) for s in one):
-            one.append(service)
-    several = len(one) > 1 and len({(resolved_ips(host) or [host])[0] for host, _ in found}) > 1
-    return found if paired or several else found[:1]
+        same = next((at for s, at in out if s["host"] and s["host"] == service["host"] and set(s["ips"]) & set(service["ips"])), None)
+        if same is not None:
+            same += [at for at in found if at not in same]
+        elif found:
+            out.append((service, found))
+    return [found for _, found in out]
 
 
 def named_addresses(paired, ports=(22,)):
@@ -547,6 +547,23 @@ def has_key(host, keys, port=22):
     return any(frame_link.matches_pinned_key(ip, port, saved) for ip in resolved_ips(host)[:2])
 
 
+def first_addresses(ports=(22,)):
+    """Where a first pairing can start: one address, or several if they may be different headsets.
+    Only the devkit service shows that a SteamOS headset is there, and pairing with it needs no
+    password. So an address where it answers comes first, frame.local before the advertised ones."""
+    headsets = advertised_headsets(False, ports)
+    names = named_addresses(False, ports)  # only where the devkit service answers
+    known = {ip for headset in headsets for host, _ in headset for ip in resolved_ips(host)}
+    if names and not known & set(resolved_ips(names[0][0])):
+        headsets.insert(0, names)
+    hosts = list(dict.fromkeys(host for headset in headsets for host, _ in headset))
+    devkits = dict(zip(hosts, together(is_devkit, hosts)))
+    headsets = [pairing for headset in headsets if (pairing := [at for at in headset if devkits[at[0]]])] or headsets
+    found = [at for headset in headsets for at in headset]
+    several = len(headsets) > 1 and len({(resolved_ips(host) or [host])[0] for host, _ in found}) > 1
+    return found if several else found[:1]
+
+
 def find_address(configured=None, ports=None):
     """Look for the Frame without being told where it is. -> (host, port) or None. An already
     paired headset is only accepted elsewhere if it shows the SSH key saved for it."""
@@ -561,20 +578,22 @@ def find_address(configured=None, ports=None):
     def last_addresses(paired, ports):
         return [at for found in together(lambda ip: usable(ip, paired, ports), last_ips) for at in found]
 
-    for look in (advertised_addresses, last_addresses, named_addresses, scanned_addresses):
-        found = list(dict.fromkeys(look(bool(keys), ports)))
-        if keys:
-            for at, ok in zip(found, together(lambda at: has_key(at[0], keys, at[1]), found)):
-                if ok:
-                    return at
-                say(f"  - {shown(*at)}: not the headset '{FRAME_ALIAS}' is paired with (a different SSH key). "
-                    "Type this address to set it up anyway")
-        elif len(found) > 1:
-            say(f"  - more than one Frame answers: {', '.join(shown(*at) for at in found)}. "
+    def advertised(paired, ports):
+        return [at for headset in advertised_headsets(paired, ports) for at in headset]
+
+    if not keys:
+        found = first_addresses(ports) or scanned_addresses(False, ports)
+        if len(found) > 1:
+            say(f"  - more than one Frame answers: {', '.join(shown(*at) for at in dict.fromkeys(found))}. "
                 "Type the address of yours")
-            return None
-        elif found:
-            return found[0]
+        return found[0] if len(found) == 1 else None
+    for look in (advertised, last_addresses, named_addresses, scanned_addresses):
+        found = list(dict.fromkeys(look(True, ports)))
+        for at, ok in zip(found, together(lambda at: has_key(at[0], keys, at[1]), found)):
+            if ok:
+                return at
+            say(f"  - {shown(*at)}: not the headset '{FRAME_ALIAS}' is paired with (a different SSH key). "
+                "Type this address to set it up anyway")
     return None
 
 
@@ -803,6 +822,14 @@ def pair_with_devkit(host, port, user):
     return chosen[0], "paired, but key login still fails"
 
 
+def agreed(question):
+    """Whether the user says yes. No is the default, and the answer when there's nobody to ask."""
+    try:
+        return input(question).strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        return False
+
+
 def use_alias(alias):
     """--alias: set up another headset under its own ~/.ssh/config alias (Devices tab)."""
     global FRAME_ALIAS, BEGIN, END
@@ -867,6 +894,9 @@ def main(argv):
             say("    paired; key login OK")
         else:
             say(f"    {reason}; falling back to the password")
+            if not agreed(f"Send the Developer Mode password to {user} at {shown(host, port)}? Only if that's your Frame [y/N]: "):
+                say("Nothing was sent. To use another address, run this again with it.")
+                return 1
             say("    copying the key: enter the Developer Mode password when asked")
             pub = KEY.with_suffix(".pub").read_text(encoding="utf-8").strip()
             r = subprocess.run(["ssh", "-o", f"StrictHostKeyChecking={host_key_check(host, port)}", "-o", "PubkeyAuthentication=no",

@@ -794,7 +794,7 @@ class FindingTheFrame(unittest.TestCase):
         with mock.patch.object(fc, "discover_devkit", return_value=[*dead, {"host": None, "ips": ["192.168.1.50"]}]), \
                 mock.patch.object(fc, "port_open", side_effect=port_open), mock.patch.object(fc, "say"):
             started = time.monotonic()
-            self.assertEqual(fc.advertised_addresses(True), [("192.168.1.50", 22)])
+            self.assertEqual(fc.advertised_headsets(True), [[("192.168.1.50", 22)]])
             self.assertLess(time.monotonic() - started, 6)  # one after another: 8 s
 
     def test_a_found_address_is_held_to_the_paired_key(self):
@@ -818,6 +818,7 @@ class FindingTheFrame(unittest.TestCase):
                     mock.patch.object(fc, "pair_with_devkit", return_value=("steamos", "off")), \
                     mock.patch.object(fc, "KEY", Path(d) / "key"), \
                     mock.patch.object(fc, "key_login_works", return_value=False), \
+                    mock.patch("builtins.input", return_value="y"), \
                     mock.patch.object(fc.subprocess, "run") as run:
                 (Path(d) / "key.pub").write_text("ssh-ed25519 AAAA me", encoding="utf-8")
                 run.return_value.returncode = 255
@@ -848,6 +849,9 @@ class FindingTheFrame(unittest.TestCase):
         ip = "192.168.1.60"
         with mock.patch.object(fc, "discover_devkit", return_value=[{"host": None, "ips": [ip]}]), \
                 mock.patch.object(fc, "port_open", side_effect=lambda h, p=22, timeout=3: h == ip), \
+                mock.patch.object(fc, "is_devkit", side_effect=lambda h, *a, **k: h == ip), \
+                mock.patch.object(fc, "resolved_ips", side_effect=lambda h: [] if h[0].isalpha() else [h]), \
+                mock.patch.object(fc, "scan_devkits", return_value=[]), \
                 mock.patch.object(fc, "say"), \
                 mock.patch.object(fc, "has_key", side_effect=lambda h, k, p=22: p == 22) as shown, \
                 mock.patch.object(fc, "paired_headset", return_value=(["pin"], [])):
@@ -862,6 +866,55 @@ class FindingTheFrame(unittest.TestCase):
         self.assertTrue(any("192.168.1.50, 192.168.1.51" in line for line in self.said), self.said)
         self.assertEqual(self.find(two, ssh=["192.168.1.50", "192.168.1.51"], keys=["pin"],
                                    key_at=["192.168.1.51"]), "192.168.1.51")
+
+    def test_a_first_pairing_starts_where_pairing_answers(self):
+        """An old address that another computer now has must not win over the headset, whatever
+        frame.local leads to. Neither may an address with only SSH open."""
+        old, frame, name = "192.168.1.50", "192.168.1.60", "frame.local"
+
+        def ad(*ips, host=None):
+            return {"host": host, "ips": list(ips)}
+        announced = {"both in one": [ad(old, frame)], "both in one, by name": [ad(old, frame, host=name)], "two headsets": [ad(old), ad(frame)],
+                     "only the old one": [ad(old)], "only the headset": [ad(frame)], "nothing": []}
+        for leads_to in (None, old, frame):
+            for what, services in announced.items():
+                for ssh_too in (True, False):
+                    with self.subTest(frame_local=leads_to, announced=what, ssh_too=ssh_too):
+                        names = {name: [leads_to]} if leads_to else {}
+                        ssh = [old, *([frame] if ssh_too else []), *([name] if leads_to == old or leads_to == frame and ssh_too else [])]
+                        found = self.find(services, ssh, names, devkits=[frame, *([name] if leads_to == frame else [])])
+                        listed = [ip for service in services for ip in service["ips"]]
+                        if frame in listed or leads_to == frame:
+                            self.assertIn(found, (frame, name) if leads_to == frame else (frame,))
+                        else:  # nothing else is known, so the password question names it
+                            self.assertEqual(found, old if old in listed else None)
+        # Neither is known to be the headset, or both are: the user says which.
+        for devkits in ([], [old, frame]):
+            self.assertIsNone(self.find([ad(old), ad(frame)], [old, frame], devkits=devkits))
+            self.assertTrue(any(f"more than one Frame answers: {old}, {frame}." in line for line in self.said), self.said)
+
+    def test_the_password_is_only_sent_after_a_yes_to_that_address(self):
+        import tempfile
+        for host, port, shown in (("192.168.1.60", 22, "192.168.1.60"), ("fd00::60", 2222, "fd00::60 port 2222")):
+            for answer in ("", "n", "no", "what", EOFError, KeyboardInterrupt, "y", " YES "):
+                with self.subTest(host=host, answer=answer), tempfile.TemporaryDirectory() as d, \
+                        mock.patch.object(fc, "SSH_DIR", Path(d)), mock.patch.object(fc, "CONFIG", Path(d) / "config"), \
+                        mock.patch.object(fc, "KEY", Path(d) / "key"), mock.patch.object(fc, "make_key"), \
+                        mock.patch.object(fc, "pick_host", return_value=(host, port)), \
+                        mock.patch.object(fc, "expect_paired", return_value=True), \
+                        mock.patch.object(fc, "key_login_works", return_value=False), \
+                        mock.patch.object(fc, "pair_with_devkit", return_value=("deck", "off")), \
+                        mock.patch.object(fc, "host_key_check", return_value="accept-new"), mock.patch.object(fc, "say"), \
+                        mock.patch("builtins.input", side_effect=[answer]) as asked, \
+                        mock.patch.object(fc.subprocess, "run") as run:
+                    (Path(d) / "key.pub").write_text("ssh-ed25519 AAAA me", encoding="utf-8")
+                    run.return_value.returncode = 255
+                    self.assertEqual(fc.main([]), 1)
+                    self.assertEqual(asked.call_args.args[0], f"Send the Developer Mode password to deck at {shown}? "
+                                     "Only if that's your Frame [y/N]: ")
+                    self.assertEqual(run.called, answer in ("y", " YES "))
+                    if run.called:
+                        self.assertIn(f"deck@{host}", run.call_args.args[0])
 
     def test_a_paired_headset_is_only_accepted_with_its_key(self):
         args = dict(services=[FRAME], ssh=["192.168.1.50", "192.168.1.70"], keys=["pin"], configured="10.0.0.5")
@@ -901,7 +954,7 @@ class FindingTheFrame(unittest.TestCase):
                 stack.enter_context(mock.patch.object(fc, name, value))
             stack.enter_context(mock.patch.object(
                 frame_link, "matches_pinned_key", side_effect=lambda ip, port, pins: any(k in shows for k in pins)))
-            stack.enter_context(mock.patch("builtins.input", return_value=""))
+            stack.enter_context(mock.patch("builtins.input", side_effect=lambda text: "y" if "password" in text else ""))
             stack.enter_context(mock.patch.dict(
                 os.environ, {"FRAME_CONTROL_SSH_DIR": d, "FRAME_CONTROL_DATA_DIR": str(home / "data")}))
             fc.write_config("10.0.0.5", 22, "steamos")

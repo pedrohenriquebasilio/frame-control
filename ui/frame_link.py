@@ -2134,7 +2134,7 @@ def mdns_find(link, device_id=None):
 
     Finding an SSH port does not identify a headset. Adding an address still uses
     the normal pinned SSH identity check before any command is run on it. The scan
-    is skipped once an address shows this headset's saved key.
+    is skipped once an IPv4 address shows this headset's saved key.
     """
     device = link.reg.get(device_id) if device_id else link.active_device()
     known = {a["host"].rstrip(".").lower() for a in device.get("addresses") or []}
@@ -2163,8 +2163,9 @@ def mdns_find(link, device_id=None):
     for t in threads:
         t.join(8)
     hosts = [r for r in rows if r and (r["advertised"] or r["state"] in ("answered", "refused"))]
-    for r in list(hosts):  # the IP a name leads to is an address of its own, and isn't scanned again
-        if r["state"] == "answered" and r["ip"] and r["ip"] not in [row["host"] for row in hosts]:
+    ipv4 = [r for r in hosts if r["state"] == "answered" and r["ip"] and ":" not in r["ip"]]
+    for r in ipv4:  # the IP a name leads to is an address of its own, and isn't scanned again
+        if r["ip"] not in [row["host"] for row in hosts]:
             hosts.append({**r, "host": r["ip"], "advertised": False, "added": r["ip"].lower() in known})
     network = link.state.get("network") or {}
     local = next(iter(frame_network.lan_ips()), None) or network.get("local_ip")
@@ -2175,7 +2176,8 @@ def mdns_find(link, device_id=None):
     saved = frame_devices.pinned_keys(device["id"]) if device.get("id") else []
     # A random SSH service on the subnet is not a Frame. With no existing pin,
     # use explicit IP entry; do not offer unverified scan results for pairing.
-    here = any(r["state"] == "answered" and matches_pinned_key(r["ip"], port, saved) for r in hosts)
+    # The scan finds IPv4 addresses, so a headset that only answered over IPv6 is still scanned for.
+    here = any(matches_pinned_key(r["ip"], port, saved) for r in ipv4)
     if here or not saved:
         candidates = []
     if candidates:

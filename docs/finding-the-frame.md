@@ -64,6 +64,10 @@ Discovery only suggests an address. It never proves which headset is there.
   Frame can appear more than once. The wizard selects the first announced or saved
   device for you, and you can pick another. It never selects a device that only the
   scan found.
+- A first setup in a terminal starts at an address where port 32000 answers, if there is
+  one, and tries `frame.local` before the announced addresses. If more than one Frame may
+  be answering, it lists them and asks for the address. Before the Developer Mode password
+  is used, it shows the address and asks; the default is no.
 - An address chosen in the setup wizard counts as typed. Setup in a terminal applies the
   first-connection check to it, even when the alias is already paired, unless it's the
   address already set up. That one is checked against the paired Frame's saved key.
