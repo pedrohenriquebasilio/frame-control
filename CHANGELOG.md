@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **SteamVR stream check** in the Windows and Linux Wireless Adapter doctors
+  compares your PC's network traffic at pairing, at launch, after a dropout and
+  after recovery, so you can see whether Wi-Fi, the dongle or both were sending.
+  It can't prove which one carried the SteamVR stream. It can also compare two
+  bitrate settings on the same scene, using numbers you copy from Steam Link.
+  Checked with real network counters on a Linux PC. Not tried with a Steam
+  Wireless Adapter or during a SteamVR session.
+  [How it works](docs/wireless-traffic.md).
+
+- **Microphone & audio routing** in Control Center compares the Frame's audio
+  before and after you switch apps, open the dashboard, join a call or
+  reconnect. It shows which outputs, microphones and app streams changed. It
+  only reads, and can't tell whether anything was audible. Taking a reading
+  works on a real Frame, but comparing across those changes hasn't been tried
+  there.
+
+- **Travel mode** no longer says it's off when SteamVR hasn't confirmed it. If
+  SteamVR stops answering while you turn it off, the card says so and lets you
+  try again, and an old error clears once SteamVR confirms it's off. Tested
+  against a simulated Steam client. The fix hasn't been tried on a headset, and
+  tracking in a moving vehicle is still unverified.
+
 - **Phone notifications**: Turn on works on a Frame that has never had KDE
   Connect. It used to fail every time with "KDE Connect isn't on the Frame yet"
   unless you had already used Frame Control's keyboard or trackpad.
