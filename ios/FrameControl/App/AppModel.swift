@@ -135,7 +135,7 @@ final class AppModel: ObservableObject {
     }
 
     /// For someone who added this phone's key to the Frame themselves: no password.
-    /// The Frame's host key is recorded on this first connection.
+    /// With no host key pinned, the user is asked about the one shown before it's trusted.
     func useKey(host: String, user: String, accepting: String? = nil) async {
         guard let target = Self.parse(host: host, user: user) else {
             fail("Enter the headset's address and user name.", retry: false)
@@ -143,7 +143,7 @@ final class AppModel: ObservableObject {
         }
         if let accepting {
             UserDefaults.standard.set(accepting, forKey: Self.hostKeyKey)
-        } else if let hostKey {
+        } else {
             invalidate()
             let mine = attempt
             await teardown()
@@ -155,8 +155,8 @@ final class AppModel: ObservableObject {
                 fail("The Frame isn't answering at \(target.host). It may be asleep, switched off, or on another network.", retry: false)
                 return
             }
-            if HostKeyVerdict.of(expected: hostKey, presented: seen) == .refused {
-                newIdentity = NewIdentity(target: target, password: nil, key: seen)
+            if HostKeyVerdict.of(expected: hostKey ?? "", presented: seen) == .refused {
+                newIdentity = NewIdentity(target: target, password: nil, key: seen, first: hostKey == nil)
                 phase = .setup
                 return
             }
@@ -230,6 +230,11 @@ final class AppModel: ObservableObject {
             phase = .setup
             return
         }
+        guard let expected = hostKey else {
+            // An address saved without a key, by an earlier version: ask about the key first.
+            await useKey(host: settings.address, user: settings.user)
+            return
+        }
         let waiting = retrying
         invalidate()
         retrying = quiet && waiting  // keep the waiting screen up during a background retry
@@ -244,15 +249,14 @@ final class AppModel: ObservableObject {
         do {
             let bundle = try HeadsetServer.Bundle.fromApp()
             let auth = SSHAuthenticationMethod.ed25519(username: settings.user, privateKey: DeviceKey.loadOrCreate())
-            let expected = hostKey
             let search = FrameSearch(
-                saved: settings, lastIP: lastIP, discovers: expected != nil,
+                saved: settings, lastIP: lastIP,
                 advertised: { [discovery] in await discovery.adverts() },
                 // The scan is slow: leave it to the retries, behind the waiting screen.
                 scan: { [discovery] in quiet ? await discovery.scan() : [] },
                 answers: { await FrameFinder.sshAnswers(host: $0.address) },
                 isCurrent: current)
-            if search.discovers { discovery.browse() }  // listen while the saved address is being tried
+            discovery.browse()  // listen while the saved address is being tried
             let outcome = try await search.run(all: false) { candidate in
                 step("Connecting to \(candidate.target.host)")
                 let pin = PinnedHostKey(expected: expected)
@@ -266,12 +270,11 @@ final class AppModel: ObservableObject {
                     }
                 }
                 guard current() else { throw CancellationError() }
-                if expected == nil, let seen = pin.seen { UserDefaults.standard.set(seen, forKey: Self.hostKeyKey) }
                 return .accepted
             }
             guard let l = link, let target = outcome.frames.first?.target else {
                 if outcome.refused.isEmpty, outcome.problem == nil { retryAfter = 3 }
-                throw notFound(outcome, settings: settings, searched: expected != nil)
+                throw notFound(outcome, settings: settings)
             }
             discovery.stop()
             remember(target, for: settings)
@@ -317,7 +320,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func notFound(_ outcome: FrameSearch.Outcome, settings: FrameSettings, searched: Bool) -> FrameFailure {
+    private func notFound(_ outcome: FrameSearch.Outcome, settings: FrameSettings) -> FrameFailure {
         if outcome.refused.contains(where: { $0.source == .saved }) {
             return FrameFailure(FrameLink.describe(PinnedHostKey.Changed(), host: settings.host), needsPairing: true)
         }
@@ -326,7 +329,6 @@ final class AppModel: ObservableObject {
                                 + "If you reinstalled SteamOS, choose Connect to a different Frame and pair again.")
         }
         if let problem = outcome.problem { return FrameFailure(problem) }
-        guard searched else { return FrameFailure("The Frame isn't answering at \(settings.host).") }
         return FrameFailure("Your Frame isn't answering. "
                             + FrameSearch.tried(saved: settings.address, lastIP: lastIP, scanned: discovery.scanned))
     }

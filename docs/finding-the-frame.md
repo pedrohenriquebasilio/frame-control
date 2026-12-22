@@ -19,8 +19,9 @@ advertisement carries the IP, so the name isn't needed.
 
 The scan runs only when nothing else has answered. It covers at most the 254
 addresses of the local /24, never a public or Tailscale range. A VPN or Tailscale
-exit node that owns the default route doesn't stop it: the real network's address
-is used.
+exit node that owns the default route doesn't stop it: the address of a real network
+card is used first. The desktop tells cards from tunnels by interface name on macOS
+and Linux, and with `Get-NetAdapter -Physical` on Windows.
 
 ## Which address is used
 
@@ -41,18 +42,25 @@ Discovery only suggests an address. It never proves which headset is there.
 
 - With a paired Frame, a different address is accepted only if it presents the
   SSH host key already pinned for that Frame. No new approval is asked for, and
-  a different key is refused.
+  a different key is refused. A key scan is only a hint, because anyone can repeat
+  a public key: the login itself must be held to the pinned key, so the host has to
+  prove it before a password or command is sent.
 - With no pinned key, the app's normal first-connection check applies, against
   the address actually used:
   - The iPhone and Android apps show its SSH fingerprint and ask. The Developer
-    Mode password isn't sent until you accept.
+    Mode password isn't sent until you accept. The iPhone app's "Connect with the
+    key" asks the same way.
   - The desktop app and `scripts/connect.sh` save the first key they see without
     asking (`StrictHostKeyChecking=accept-new`), and refuse a different one later.
 
 ## Where the desktop differs
 
-- A typed or saved address, and a headset listed in the setup wizard, also count
-  when only port 32000 answers, because approving a pairing there turns SSH on.
+- A typed or saved address, a headset listed in the setup wizard, and a headset
+  found by a first setup in a terminal also count when only port 32000 answers,
+  because approving a pairing there turns SSH on.
+- When a paired headset is found at a new address, its saved keys are added to
+  `~/.ssh/known_hosts` for that address before the login, which then runs with
+  `StrictHostKeyChecking=yes`.
 - If the advertised `.local` name resolves to an advertised IP, the name is used,
   since it survives a new DHCP lease.
 - `scripts/connect.sh` without Python 3.9 has no scan and no last-IP step.
@@ -78,5 +86,9 @@ the system mDNS tool, the built-in query and the scan each found that Frame. Not
 yet checked on Windows.
 
 Verified 2026-12-22 in the iOS Simulator: a first pairing with a test Frame asked
-about its SSH key, then took the password and opened the app. Not yet checked on
-a physical iPhone.
+about its SSH key, then took the password and opened the app. "Connect with the
+key" also asked about a real Frame's key first. Not yet checked on a physical iPhone.
+
+Verified 2026-12-22 on Linux with a fake server that showed a Frame's public key but
+didn't hold the private one: it passed the key scan, and the login then refused it
+before sending the password.

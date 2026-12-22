@@ -5,6 +5,8 @@ import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -39,6 +41,7 @@ final class PhoneNetwork implements FrameFinder.Network, AutoCloseable {
     private static final long BROWSE_MS = 6000;
     /** Time for a second Frame to show up after the first. */
     private static final long SETTLE_MS = 800;
+    private static final long RETRY_MS = 700;
     private static final int SCAN_THREADS = 48;
     private static final int SCAN_CONNECT_MS = 700;
 
@@ -250,9 +253,14 @@ final class PhoneNetwork implements FrameFinder.Network, AutoCloseable {
                 found.put(name, hosts);
                 notifyAll();
             } else if (attempts.merge(name, 1, Integer::sum) < 4) {
-                // Busy, or only a link-local address so far.
-                queue.add(service);
+                // Busy, or only a link-local address so far. At once, it would only be busy again.
+                new Handler(Looper.getMainLooper()).postDelayed(() -> retry(service), RETRY_MS);
             }
+            resolveNext();
+        }
+
+        private synchronized void retry(NsdServiceInfo service) {
+            queue.add(service);
             resolveNext();
         }
 

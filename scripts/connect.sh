@@ -90,11 +90,22 @@ is_devkit() {
   curl -fsS --noproxy '*' -m 5 "http://$1:$DEVKIT_PORT/properties.json" 2>/dev/null | grep -q '"login"'
 }
 
-# Whether $1 shows an SSH key known_hosts already has for the saved address $2.
+# Whether $1 shows an SSH key known_hosts already has for the saved address $2. Showing it
+# isn't proof, so the keys are saved for $1 too: host_key_check then holds every login to them.
 same_key() {
   local known=$(ssh-keygen -F "$2" 2>/dev/null | awk '!/^#/ {print $2, $3}')
   [[ -n "$known" ]] || return 0  # never connected: the first connection decides
-  ssh-keyscan -T 3 "$1" 2>/dev/null | awk '!/^#/ {print $2, $3}' | grep -qxF -- "$known"
+  ssh-keyscan -T 3 "$1" 2>/dev/null | awk '!/^#/ {print $2, $3}' | grep -qxF -- "$known" || return 1
+  [[ "${1:l}" != "${2:l}" ]] || return 0
+  mkdir -p -m 700 "$HOME/.ssh" || return 1
+  # The blank line first is for a file whose last line has no newline.
+  print -r -- "$known" | awk -v host="${1:l}" 'BEGIN {print ""} {print host, $0}' >> "$HOME/.ssh/known_hosts"
+}
+
+# StrictHostKeyChecking for a login to $HOST: a first-seen key is trusted only where none is
+# saved for the address yet.
+host_key_check() {
+  if [[ -n "$(ssh-keygen -F "$HOST" 2>/dev/null)" ]]; then print yes; else print accept-new; fi
 }
 
 # The same search without Python: no scan of the network.
@@ -106,7 +117,8 @@ find_frame() {
     # The names are only guesses, for when nothing advertised answers.
     [[ "$line" == "$FRAME_ALIAS.local frame.local $FRAME_ALIAS" ]] && (( $#found )) && break
     for h in ${=line}; do
-      if [[ ! "$h" =~ $HOST_RE ]] || ! port_open "$h" 22 || ! is_devkit "$h"; then
+      # Approving a first pairing turns SSH on, so only a paired headset must have it on already.
+      if [[ ! "$h" =~ $HOST_RE ]] || { [[ -n "$saved" ]] && ! port_open "$h" 22; } || ! is_devkit "$h"; then
         print -u2 "  - $h: not resolvable, port 22 closed, or no SteamOS devkit service there"
       elif [[ -n "$saved" ]] && ! same_key "$h" "$saved"; then
         print -u2 "  - $h: not the headset '$FRAME_ALIAS' is paired with (a different SSH key)"
@@ -198,10 +210,8 @@ write_config_locked() {
   rm -f "$tmp"
 }
 
-# accept-new: after pairing, this is the first contact, so trust a first-seen host
-# key (as ssh-copy-id's prompt would); a changed one still fails.
 key_login_works() {
-  ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new "$FRAME_ALIAS" true 2>/dev/null
+  ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=$(host_key_check) "$FRAME_ALIAS" true 2>/dev/null
 }
 
 # The User in our managed block, so a re-run keeps one the headset named earlier.
@@ -311,7 +321,7 @@ elif pair_with_devkit; then
 else
   print "    $devkit_why; falling back to the password"
   print "    copying key (enter the Developer Mode password once)"
-  ssh-copy-id -i "$KEY.pub" -o IdentitiesOnly=yes "$FRAME_USER@$HOST"
+  ssh-copy-id -i "$KEY.pub" -o IdentitiesOnly=yes -o StrictHostKeyChecking=$(host_key_check) "$FRAME_USER@$HOST"
   key_login_works || { print -u2 "Key login still failing after ssh-copy-id."; exit 1; }
   print "    key login OK"
 fi

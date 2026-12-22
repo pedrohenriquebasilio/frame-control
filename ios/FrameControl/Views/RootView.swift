@@ -44,7 +44,7 @@ struct RootView: View {
         } message: { new in
             let key = PinnedHostKey.fingerprint(new.key)
             if new.first {
-                Text("The Frame at \(new.target.host) presented this SSH key:\n\n\(key)\n\nPair only if this is your headset. Your password hasn't been sent yet.")
+                Text("The Frame at \(new.target.host) presented this SSH key:\n\n\(key)\n\nPair only if this is your headset. \(new.password == nil ? "Nothing has been sent to it yet." : "Your password hasn't been sent yet.")")
             } else {
                 Text("\(new.target.host) has a different SSH identity:\n\n\(key)\n\nThat's expected with a new Frame or after reinstalling SteamOS. Otherwise, cancel. Nothing has been sent to it.")
             }

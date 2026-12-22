@@ -516,7 +516,7 @@ class MacOSParityAndRecovery(unittest.TestCase):
                   '-L) echo "1:0 frame._steamos-devkit._tcp.local. can be reached at frame.local.:32000 (interface 15)";;\n'
                   '-G) echo "1:0 Add 2 15 frame.local. 192.168.1.50 120";;\nesac',
         "nc": 'case "$*" in *"192.168.1.50 22") exit 0;; esac; exit 1',
-        "curl": """echo '{"login": "steamos"}'""",
+        "curl": """case "$*" in *//192.168.1.50:*) echo '{"login": "steamos"}';; *) exit 1;; esac""",
     }
 
     def test_connect_sh_without_python_uses_the_advertised_ip(self):
@@ -704,8 +704,64 @@ class FindingTheFrame(unittest.TestCase):
         self.assertEqual(self.find(ssh=["frame.local"], devkits=["frame.local"], scan=["192.168.1.60"]), "frame.local")
         self.scans.assert_not_called()
         self.assertEqual(self.find(ssh=["192.168.1.60"], scan=["192.168.1.60"]), "192.168.1.60")
-        self.assertIsNone(self.find(scan=["192.168.1.60"]))
+        paired = dict(keys=["pin"], key_at=["192.168.1.60"], configured="10.0.0.5")
+        self.assertIsNone(self.find(scan=["192.168.1.60"], **paired))
         self.assertTrue(any("SSH isn't reachable" in line for line in self.said), self.said)
+
+    def test_a_first_pairing_can_start_with_ssh_off(self):
+        ip = "192.168.1.50"
+        for args in (dict(services=[FRAME]), dict(scan=[ip])):
+            self.assertEqual(self.find(**args, devkits=[ip]), ip)
+            self.assertIsNone(self.find(**args, devkits=[ip], keys=["pin"], key_at=[ip]))
+        self.assertEqual(self.find(devkits=["frame.local"]), "frame.local")
+
+    def test_dead_adverts_are_checked_together(self):
+        dead = [{"host": None, "ips": [f"10.0.{n}.{i}" for i in range(5)]} for n in range(8)]
+
+        def port_open(host, port=22, timeout=3):
+            time.sleep(0 if host == "192.168.1.50" else 0.2)
+            return host == "192.168.1.50"
+        with mock.patch.object(fc, "discover_devkit", return_value=[*dead, {"host": None, "ips": ["192.168.1.50"]}]), \
+                mock.patch.object(fc, "port_open", side_effect=port_open), mock.patch.object(fc, "say"):
+            started = time.monotonic()
+            self.assertEqual(fc.advertised_addresses(True), ["192.168.1.50"])
+            self.assertLess(time.monotonic() - started, 2)  # one after another: 8 s
+
+    def test_a_found_address_is_held_to_the_paired_key(self):
+        # A key scan only shows that a host knows the Frame's public key. Every login there must
+        # make it prove the private one, or a spoofed advert gets the password.
+        import tempfile
+        keys = [("ssh-ed25519", "AAAAC3NzaC1lZDI1NTE5AAAAIGFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh")]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(fc, "SSH_DIR", Path(d)), \
+                mock.patch.object(fc, "CONFIG", Path(d) / "config"), mock.patch.object(fc, "say"), \
+                mock.patch.object(fc, "paired_headset", return_value=(keys, [])):
+            known = Path(d) / "known_hosts"
+            known.write_text("other ssh-ed25519 AAAA", encoding="utf-8")  # no newline at the end
+            self.assertEqual(fc.host_key_check("192.168.1.50"), "accept-new")
+            for _ in range(2):
+                self.assertTrue(fc.expect_paired("192.168.1.50", 22, "10.0.0.5"))
+            self.assertEqual(known.read_text(encoding="utf-8").splitlines(),
+                             ["other ssh-ed25519 AAAA", f"192.168.1.50 {' '.join(keys[0])}"])
+            self.assertEqual(fc.host_key_check("192.168.1.50"), "yes")
+            with mock.patch.object(fc, "pick_host", return_value=("192.168.1.50", 22)), \
+                    mock.patch.object(fc, "make_key"), \
+                    mock.patch.object(fc, "pair_with_devkit", return_value=("steamos", "off")), \
+                    mock.patch.object(fc, "KEY", Path(d) / "key"), \
+                    mock.patch.object(fc, "key_login_works", return_value=False), \
+                    mock.patch.object(fc.subprocess, "run") as run:
+                (Path(d) / "key.pub").write_text("ssh-ed25519 AAAA me", encoding="utf-8")
+                run.return_value.returncode = 255
+                # known_keys goes through frame_host.run_ssh, so `run` sees only the login.
+                with mock.patch.object(fc, "known_keys", return_value=keys):
+                    self.assertEqual(fc.main([]), 1)
+            self.assertIn("StrictHostKeyChecking=yes", run.call_args.args[0])
+            # The address that was already set up keeps ssh's own rule, so a reinstalled Frame can
+            # be set up again once its old key is removed.
+            known.unlink()
+            self.assertTrue(fc.expect_paired("10.0.0.5", 22, "10.0.0.5"))
+            self.assertFalse(known.exists())
+            with mock.patch.object(fc, "expect_keys", side_effect=OSError("disk full")):
+                self.assertFalse(fc.expect_paired("192.168.1.50", 22, None))
 
     def test_several_headsets_are_the_users_choice(self):
         two = [FRAME, {"host": "frame-2.local", "ips": ["192.168.1.51"]}]

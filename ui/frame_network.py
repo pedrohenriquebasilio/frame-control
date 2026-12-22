@@ -257,11 +257,13 @@ def local_ip(towards="192.0.2.1"):
 
 
 # Virtual machines, containers and tunnels: nobody's headset is on these.
+REAL_NIC = re.compile(r"(en|eth|wl|ww|br\d|bond|team|usb)")
 VIRTUAL_NIC = re.compile(r"(lo|utun|tun|tap|wg|tailscale|zt|ppp|docker|veth|br-|virbr|vmnet|vmenet|bridge\d|gif|stf|awdl|llw)")
 
 
 def parse_lan_addresses(text):
-    """[IPv4] on real network interfaces, from macOS `ifconfig` or Linux `ip -4 -o addr show`."""
+    """[(IPv4, whether the interface has a network card's usual name)] from macOS `ifconfig` or
+    Linux `ip -4 -o addr show`. Known tunnels are left out, but any VPN can name its own."""
     out, name = [], ""
     for line in text.splitlines():
         m = re.match(r"(?:\d+:\s+)?([^\s:]+)[:\s]", line)
@@ -269,23 +271,31 @@ def parse_lan_addresses(text):
             name = m.group(1)
         m = re.search(r"\binet (\d+\.\d+\.\d+\.\d+)", line)
         if m and not VIRTUAL_NIC.match(name) and "-->" not in line:
-            out.append(m.group(1))
+            out.append((m.group(1), bool(REAL_NIC.match(name))))
     return out
 
 
+# -Physical leaves out VPN, Hyper-V and WSL adapters, whatever the language or their names.
+WINDOWS_LAN = ("Get-NetAdapter -Physical | Where-Object Status -eq Up | "
+               "Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object IPAddress")
+
+
 def lan_ips():
-    """This computer's private IPv4 addresses on its own networks, the default route's first.
-    A VPN or Tailscale exit node takes the default route while the LAN is still there."""
+    """This computer's private IPv4 addresses on its own networks: network cards first, and the
+    default route's first among those. A VPN or Tailscale exit node takes the default route
+    while the LAN is still there."""
     default = local_ip()
     if frame_host.WINDOWS:
+        cards = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_LAN], timeout=8).split()
         try:
             found = [default, *socket.gethostbyname_ex(socket.gethostname())[2]]
         except OSError:
             found = [default]
+        found = sorted(dict.fromkeys(found + cards), key=lambda ip: ip not in cards)
     else:
         found = parse_lan_addresses(run(["ifconfig"] if frame_host.MAC else ["ip", "-4", "-o", "addr", "show"]))
         # Without the tool's answer, the default route is all there is to go on.
-        found = sorted(found, key=lambda ip: ip != default) or [default]
+        found = [ip for ip, _ in sorted(found, key=lambda row: (not row[1], row[0] != default))] or [default]
     out = []
     for text in found:
         ip = _ipv4(text)

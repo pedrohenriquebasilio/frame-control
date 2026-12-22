@@ -128,8 +128,25 @@ class LanAddresses(unittest.TestCase):
     def test_windows_lists_its_adapters_after_the_default_route(self):
         with mock.patch.object(fn, "local_ip", return_value="100.64.0.5"), \
                 mock.patch.object(fn.frame_host, "WINDOWS", True), \
+                mock.patch.object(fn, "run", return_value=""), \
                 mock.patch.object(fn.socket, "gethostbyname_ex", return_value=("pc", [], ["192.168.1.8", "169.254.1.1"])):
             self.assertEqual(fn.lan_ips(), ["192.168.1.8"])
+
+    def test_windows_puts_network_cards_before_vpns_and_wsl(self):
+        with mock.patch.object(fn, "local_ip", return_value="10.8.0.6"), \
+                mock.patch.object(fn.frame_host, "WINDOWS", True), \
+                mock.patch.object(fn, "run", return_value="192.168.1.20\r\n"), \
+                mock.patch.object(fn.socket, "gethostbyname_ex",
+                                  return_value=("pc", [], ["172.28.16.1", "10.8.0.6", "192.168.1.20"])):
+            self.assertEqual(fn.lan_ips()[0], "192.168.1.20")
+
+    def test_a_vpn_with_its_own_interface_name_comes_after_the_lan(self):
+        for name in ("nordlynx", "proton0", "cscotun0", "CloudflareWARP", "gpd0", "ipsec0"):
+            text = f"3: {name}    inet 10.5.0.2/16 scope global {name}\n" + IP_ADDR
+            with self.subTest(name):
+                self.assertEqual(self.lan("10.5.0.2", text), ["192.168.1.221", "10.0.0.7", "10.5.0.2"])
+        # An unfamiliar name still counts when there's nothing better.
+        self.assertEqual(self.lan("192.168.1.5", "2: lan0    inet 192.168.1.5/24 scope global lan0\n"), ["192.168.1.5"])
 
 
 class Parsers(unittest.TestCase):

@@ -108,8 +108,8 @@ final class FrameSearchTests: XCTestCase {
     private var scans = 0
 
     private func search(saved: String? = nil, lastIP: String? = nil, adverts: [FrameAdvert] = [], scan: [String] = [],
-                        up: Set<String>, discovers: Bool = true, isCurrent: @escaping @MainActor () -> Bool = { true }) -> FrameSearch {
-        FrameSearch(saved: saved.flatMap { FrameSettings.parse(host: $0, user: "steamos") }, lastIP: lastIP, discovers: discovers,
+                        up: Set<String>, isCurrent: @escaping @MainActor () -> Bool = { true }) -> FrameSearch {
+        FrameSearch(saved: saved.flatMap { FrameSettings.parse(host: $0, user: "steamos") }, lastIP: lastIP,
                     advertised: { adverts }, scan: { self.scans += 1; return scan },
                     answers: { self.asked.append($0.address); return up.contains($0.address) }, isCurrent: isCurrent)
     }
@@ -192,15 +192,7 @@ final class FrameSearchTests: XCTestCase {
         XCTAssertEqual(setup.refused, found.refused)
         XCTAssertEqual(scans, 1, "Setup offers it without waiting for a scan")
         XCTAssertEqual(HostKeyVerdict.of(expected: "ours", presented: nil), .notShown)
-        XCTAssertEqual(HostKeyVerdict.of(expected: nil, presented: "first"), .accepted)
-    }
-
-    func testWithoutAPinOnlyTheGivenAddressIsTried() async throws {
-        let found = try await search(saved: "gone.local", lastIP: "192.168.1.9", adverts: [frame], scan: ["192.168.1.77"],
-                                     up: ["192.168.1.237", "192.168.1.9", "frame.local", "192.168.1.77"], discovers: false)
-            .run(all: false) { _ in .accepted }
-        XCTAssertEqual(found.frames, [])
-        XCTAssertEqual(asked, ["gone.local"])
+        XCTAssertEqual(HostKeyVerdict.of(expected: "", presented: "first"), .refused, "With none pinned, the user is asked")
     }
 
     func testSeveralFramesAreAllOffered() async throws {

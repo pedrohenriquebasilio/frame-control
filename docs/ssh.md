@@ -100,8 +100,8 @@ what Valve's Devkit Client uses to pair. `scripts/connect.sh` and
 - It only accepts **RSA** keys, hence the second key,
   `~/.ssh/id_rsa_frame_devkit` (3072-bit).
 - An address you typed or set up before counts as found if port 22 **or** 32000
-  answers, because pairing turns `sshd` on. One found automatically needs port 22,
-  and the saved SSH key if this alias is already paired.
+  answers, because pairing turns `sshd` on. So does one found automatically, unless
+  this alias is already paired: then it needs port 22 and the saved SSH key.
 - It browses `_steamos-devkit._tcp` with `dns-sd` (macOS, or Bonjour for Windows)
   or `avahi-browse` (Linux). Without either, or if they find nothing, Frame Control
   sends the mDNS query itself.

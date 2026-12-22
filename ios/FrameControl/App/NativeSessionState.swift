@@ -104,8 +104,6 @@ enum HostKeyVerdict: Equatable {
 struct FrameSearch {
     var saved: FrameSettings?
     var lastIP: String?
-    /// False with no pinned key to check: then only the address the user gave may be used.
-    var discovers = true
     var advertised: @MainActor () async -> [FrameAdvert]
     var scan: @MainActor () async -> [String]
     var answers: @MainActor (FrameSettings) async -> Bool
@@ -122,7 +120,7 @@ struct FrameSearch {
     func run(all: Bool, attempt: @MainActor (FrameCandidate) async throws -> FrameAttempt) async throws -> Outcome {
         var outcome = Outcome()
         var tried = Set<String>(), otherKeys = Set<String>()
-        for source in FrameSource.allCases where discovers || source == .saved {
+        for source in FrameSource.allCases {
             // In setup, show a Frame with another key now; the user can pair with it. A
             // reconnect can't use it, so it goes on to the scan.
             if source == .scan, all, !outcome.refused.isEmpty { break }
