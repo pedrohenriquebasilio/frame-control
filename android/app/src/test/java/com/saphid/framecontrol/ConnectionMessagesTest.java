@@ -50,10 +50,16 @@ public final class ConnectionMessagesTest {
 
     @Test public void promisesAChoiceOnlyWhereThereIsOne() {
         FrameFinder.Found frame = new FrameFinder.Found("frame", Collections.singletonList("192.168.1.9"));
-        String fresh = ConnectionMessages.searchResult(Arrays.asList(frame, frame), false);
+        String fresh = ConnectionMessages.searchResult(Arrays.asList(frame, frame), false, false);
         assertTrue(fresh, fresh.contains("Tap Connect to choose yours"));
-        String saved = ConnectionMessages.searchResult(Arrays.asList(frame, frame), true);
-        assertFalse(saved, saved.contains("choose"));
+        for (boolean accepted : new boolean[]{false, true}) {
+            String saved = ConnectionMessages.searchResult(Arrays.asList(frame, frame), true, accepted);
+            assertFalse(saved, saved.contains("choose"));
+        }
+        // The wrong one was picked and its key accepted, but the login failed.
+        String accepted = ConnectionMessages.searchResult(Arrays.asList(frame, frame), false, true);
+        assertFalse(accepted, accepted.contains("choose"));
+        assertTrue(accepted, accepted.contains("Forget this Frame"));
     }
 
     @Test public void keepsIosAndDesktopOnlyCopyOutOfAndroidMessages() {

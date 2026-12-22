@@ -310,13 +310,14 @@ public final class MainActivity extends Activity {
             if (mine != generation) return;
             String savedHost = getPreferences(MODE_PRIVATE).getString("host", null);
             FrameAddress saved = savedHost == null ? null : FrameAddress.parse(savedHost, "steamos");
+            boolean accepted = SshFrame.isPinned(this, FrameFinder.DEFAULT_HOST);
             List<FrameFinder.Found> frames;
             try (PhoneNetwork network = new PhoneNetwork(this, () -> mine != generation)) {
                 frames = FrameFinder.locate(network, saved == null ? FrameFinder.SSH_PORT : saved.port);
             }
             runOnUiThread(() -> {
                 if (mine != generation) return;
-                status.setText(ConnectionMessages.searchResult(frames, saved != null));
+                status.setText(ConnectionMessages.searchResult(frames, saved != null, accepted));
                 if (!frames.isEmpty()) status.setTextColor(TEXT);
             });
         });

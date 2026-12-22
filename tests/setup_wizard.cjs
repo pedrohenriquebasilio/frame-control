@@ -163,10 +163,25 @@ test("a rescan decides again unless the user chose the address", async () => {
   await ctrl.discover();
   assert.equal(get("setupHost").value, "192.168.1.60");
 
+  // Naming the headset isn't choosing its address.
+  for (const id of ["setupAlias", "setupUser"]) {
+    const named = await start();
+    await named.ctrl.discover();
+    named.get(id).value = "second";
+    named.get(id).oninput();
+    assert.equal(named.get("setupHost").value, "192.168.1.50");
+    named.seen.candidates = [row(50), row(60)];
+    await named.ctrl.discover();
+    assert.equal(named.get("setupHost").value, "", id);
+    assert.equal(named.get(id).value, "second");
+    assert.equal(named.get("setupPairBtn").disabled, true);
+  }
+
   // Selecting or editing it makes it the user's, even if the value is the same.
   for (const choose of [
     g => g("setupCandidates").onclick({ target: { closest: () => ({ dataset: { swHost: "192.168.1.50", swPort: "2222" } }) } }),
     g => g("setupHost").oninput(),
+    g => g("setupPort").oninput(),
   ]) {
     const again = await start();
     await again.ctrl.discover();

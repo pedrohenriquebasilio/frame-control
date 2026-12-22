@@ -119,8 +119,11 @@ final class ConnectionMessages {
                 false);
     }
 
-    /** What the setup screen's search found. saved: an address is already saved, and Connect tries it first. */
-    static String searchResult(List<FrameFinder.Found> frames, boolean saved) {
+    /**
+     * What the setup screen's search found. saved: an address is already saved, and Connect tries it
+     * first. accepted: only a key is, from a login that then failed, and Connect uses that Frame.
+     */
+    static String searchResult(List<FrameFinder.Found> frames, boolean saved, boolean accepted) {
         if (frames.isEmpty()) {
             return "No Frame found yet. Wake the headset, check that Developer Mode is on, and use the same Wi-Fi. "
                     + "You can also enter its IP address or Tailscale name.";
@@ -129,8 +132,11 @@ final class ConnectionMessages {
             return "Found your Frame at " + frames.get(0).hosts.get(0)
                     + ". Enter its Developer Mode password and tap Connect.";
         }
-        return "Found " + frames.size() + " Frames. "
-                + (saved ? "Connect tries the address below first." : "Tap Connect to choose yours, or enter its address.");
+        String next = saved ? "Connect tries the address below first."
+                : accepted ? "Connect uses the one whose key you accepted. To use another, enter its address or tap "
+                        + "Forget this Frame."
+                : "Tap Connect to choose yours, or enter its address.";
+        return "Found " + frames.size() + " Frames. " + next;
     }
 
     static String frameLabel(FrameFinder.Found frame) {

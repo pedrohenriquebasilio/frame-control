@@ -690,7 +690,6 @@
     get('setupCheckKeyBtn').onclick = () => onCheckKey(state.connection.id);
     get('setupCancelPairBtn').onclick = () => cancelPairing(false);
     function targetChanged() {
-      state.automatic = null;
       if (state.connection) onCloseKey();
       cancelPairing(true);
       state.pairRunId += 1;
@@ -699,7 +698,13 @@
       setPairStatus('');
       renderCandidates();
     }
-    for (const id of ['setupHost', 'setupAlias', 'setupPort', 'setupUser']) get(id).oninput = targetChanged;
+    // Naming the headset doesn't confirm the address a search filled in; editing or picking one does.
+    function addressChosen() {
+      state.automatic = null;
+      targetChanged();
+    }
+    for (const id of ['setupHost', 'setupPort']) get(id).oninput = addressChosen;
+    for (const id of ['setupAlias', 'setupUser']) get(id).oninput = targetChanged;
     get('setupHost').onkeydown = e => {
       if (e.key === 'Enter' && !state.pairing && get('setupHost').value.trim()) {
         e.preventDefault();
@@ -711,7 +716,7 @@
       if (!btn || state.pairing) return;
       get('setupHost').value = btn.dataset.swHost || '';
       get('setupPort').value = btn.dataset.swPort || '22';
-      targetChanged();
+      addressChosen();
     };
     get('setupTerminalBtn').onclick = async () => {
       const aliasCheck = validateAlias(get('setupAlias').value);

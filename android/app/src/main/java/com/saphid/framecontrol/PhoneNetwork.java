@@ -22,6 +22,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
@@ -30,6 +31,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -72,10 +74,15 @@ final class PhoneNetwork implements FrameFinder.Network, AutoCloseable {
         long deadline = now() + (asked ? ASKED_MS : PROBE_MS);
         List<Supplier<String>> out = new ArrayList<>();
         for (String host : hosts) {
+            // Some phones never answer a .local lookup. The Frame's announcement carries its IP, so
+            // the longer time is for connecting, not for that lookup.
+            AtomicLong until = new AtomicLong(
+                    host.toLowerCase(Locale.ROOT).endsWith(".local") ? now() + PROBE_MS : deadline);
             // Name lookups have no timeout of their own, so each check runs on its own thread.
             Future<String> result = probes.submit(() -> {
                 List<InetAddress> addresses =
                         FrameFinder.toTry(Arrays.asList(InetAddress.getAllByName(host)), asked);
+                until.set(deadline);
                 for (int i = 0; i < addresses.size(); i++) {
                     // A dead address mustn't use up the time of the ones after it.
                     long wait = asked ? (deadline - now()) / (addresses.size() - i) : 2500;
@@ -87,17 +94,17 @@ final class PhoneNetwork implements FrameFinder.Network, AutoCloseable {
                 }
                 return null;
             });
-            out.add(() -> await(result, deadline));
+            out.add(() -> await(result, until));
         }
         return out;
     }
 
-    private String await(Future<String> result, long deadline) {
+    private String await(Future<String> result, AtomicLong until) {
         while (!cancelled()) {
             try {
-                return result.get(Math.max(0, Math.min(100, deadline - now())), TimeUnit.MILLISECONDS);
+                return result.get(Math.max(0, Math.min(100, until.get() - now())), TimeUnit.MILLISECONDS);
             } catch (TimeoutException waiting) {
-                if (now() >= deadline) break;
+                if (now() >= until.get()) break;
             } catch (ExecutionException e) {
                 return null;
             } catch (InterruptedException e) {
