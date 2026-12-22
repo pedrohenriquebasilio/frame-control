@@ -15,7 +15,6 @@ Env:   FRAME_USER (default steamos), FRAME_ALIAS (default frame; --alias wins, f
        terminals that don't pass the environment on, like Windows' `start`)
 """
 import base64
-import collections
 import contextlib
 import http.client
 import io
@@ -326,25 +325,6 @@ def on_the_frame():
     return os.environ.get("FRAME_LOCAL") == "1"
 
 
-def untangle(services):
-    """One entry per headset. This computer can hear a headset on several network cards: the same
-    name with an address in common is one. An address that different headsets announce is an old
-    one of all but one of them. It stays with a headset that has no other, else it's listed by
-    itself: guessing whose it is could hide a headset."""
-    out = []
-    for service in services:
-        same = next((s for s in out if s["host"] and s["host"] == service["host"] and set(s["ips"]) & set(service["ips"])), None)
-        if same:
-            same["ips"] = usable_ips([*same["ips"], *service["ips"]])
-        else:
-            out.append(dict(service))
-    count = collections.Counter(ip for s in out for ip in s["ips"])
-    for service in out:
-        service["ips"] = [ip for ip in service["ips"] if count[ip] == 1] or service["ips"]
-    kept = {ip for s in out for ip in s["ips"]}
-    return out + [{"host": None, "ips": [ip]} for ip in count if ip not in kept]
-
-
 def discover_devkit():
     """What advertises Valve's devkit service: [{"host": name or None, "ips": [...]}]."""
     if on_the_frame():
@@ -359,7 +339,7 @@ def discover_devkit():
                 found = services_from(pool.map(lambda name: _dns_sd_service(dns_sd, name), names))
     elif avahi:
         found = parse_avahi(run_for([avahi, "-rpt", DEVKIT_SERVICE], 5))
-    return untangle(found or services_from(frame_mdns.browse(DEVKIT_SERVICE)))
+    return found or services_from(frame_mdns.browse(DEVKIT_SERVICE))
 
 
 def scan_devkits(port=DEVKIT_PORT):
@@ -374,31 +354,6 @@ def scan_devkits(port=DEVKIT_PORT):
     with ThreadPoolExecutor(max_workers=64) as pool:
         hits = pool.map(lambda ip: port_open(ip, port, timeout=1) and is_devkit(ip, port, timeout=2), ips)
         return [ip for ip, hit in zip(ips, hits) if hit]
-
-
-def one_row_per_headset(rows, services, rank):
-    """Fold the rows that are one headset, reached by its name and by its IPs, into its best
-    (lowest rank) row. A name joins an advertised headset's IPs only if it resolved to one of
-    them or to nothing: the same name can also lead somewhere else."""
-    out = []
-    for port in dict.fromkeys(row.get("port") for row in rows):
-        groups = [{"host": s["host"], "ips": set(s["ips"]), "rows": []} for s in services]
-        for row in rows:
-            if row.get("port") != port:
-                continue
-            ip = row.get("ip")
-            group = next((g for g in groups if (ip in g["ips"] if ip else
-                                                g["host"] and g["host"].lower() == row["host"].lower())), None)
-            if group is None:
-                group = {"host": row["host"], "ips": {ip} - {None}, "rows": []}
-                groups.append(group)
-            group["rows"].append(row)
-        for group in groups:
-            if group["rows"]:
-                best = dict(min(group["rows"], key=rank))
-                best["advertised"] = any(row["advertised"] for row in group["rows"])
-                out.append(best)
-    return out
 
 
 HOST_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.:%-]*")
@@ -459,7 +414,8 @@ def shown(host, port):
 
 
 def advertised_addresses(paired, ports=(22,)):
-    """The address to use for each advertised headset that answers."""
+    """The advertised addresses that answer: all of them for a paired headset, since its key says
+    which is right, and when several headsets announce themselves. With one, its first."""
     say(f"  - asking mDNS for {DEVKIT_SERVICE}")
 
     def candidates(service):
@@ -467,18 +423,21 @@ def advertised_addresses(paired, ports=(22,)):
         # The name outlives a new DHCP lease, so it's used if this computer can look it up.
         return ([host] if host and (not ips or set(resolved_ips(host)) & set(ips)) else []) + ips
 
-    headsets = together(candidates, discover_devkit())
+    services = discover_devkit()
+    headsets = together(candidates, services)
     hosts = list(dict.fromkeys(h for headset in headsets for h in headset))
     answers = dict(zip(hosts, together(lambda h: usable(h, paired, ports), hosts)))
-    out = []
-    for headset in headsets:
-        found = next((h for h in headset if answers[h]), None)
-        if found:
-            out += answers[found]
-            continue
-        for h in headset:
+    for h in hosts:
+        if not answers[h]:
             say(f"  - {h}: advertised, but SSH isn't reachable there")
-    return out
+    found, one = [], []
+    for service, headset in zip(services, headsets):
+        at = [address for h in headset for address in answers[h]]
+        found += at
+        # One headset can be heard on several network cards: the same name, with an address in common.
+        if at and not any(service["host"] and service["host"] == s["host"] and set(service["ips"]) & set(s["ips"]) for s in one):
+            one.append(service)
+    return found if paired or len(one) > 1 else found[:1]
 
 
 def named_addresses(paired, ports=(22,)):

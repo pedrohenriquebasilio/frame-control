@@ -83,13 +83,14 @@
     return { ok: true, host, embeddedPort, error: null };
   }
 
-  function candidateRows(candidates, selectedHost) {
+  function candidateRows(candidates, selectedHost, selectedPort) {
     if (!Array.isArray(candidates) || !candidates.length) return '';
     const parsedSel = selectedHost ? validateHost(selectedHost) : null;
     const selNorm = parsedSel && parsedSel.ok ? parsedSel.host : String(selectedHost || '').trim();
+    const selPort = Number((parsedSel && parsedSel.embeddedPort) || selectedPort || 0);
     return candidates.map(c => {
       const addr = c.host || c.ip || '';
-      const selected = Boolean(selNorm && selNorm === addr);
+      const selected = Boolean(selNorm && selNorm === addr && (!selPort || selPort === Number(c.port || 22)));
       const tags = [];
       if (c.devkit_reachable) tags.push('<span class="tag sw-tag-ok">Devkit ready</span>');
       else if (c.ssh_reachable) tags.push('<span class="tag">SSH open</span>');
@@ -405,14 +406,8 @@
 
     function renderCandidates() {
       const el = get('setupCandidates');
-      el.innerHTML = candidateRows(state.candidates, get('setupHost').value);
+      el.innerHTML = candidateRows(state.candidates, get('setupHost').value, get('setupPort').value);
       updateSteps();
-    }
-
-    // Whether the address is still the one a search filled in, untouched by the user.
-    function isAutomatic() {
-      return !!state.automatic && get('setupHost').value === state.automatic.host &&
-        get('setupPort').value === state.automatic.port;
     }
 
     function cancelDiscovery() {
@@ -425,8 +420,8 @@
       state.discovering = true;
       get('setupDiscoverMsg').textContent = 'Looking for your Steam Frame on this network…';
       updateSteps();
-      const typedHost = isAutomatic() ? '' : get('setupHost').value.trim();
-      const portCheck = validatePort(isAutomatic() ? state.automatic.portBefore : get('setupPort').value);
+      const typedHost = get('setupHost').value.trim();
+      const portCheck = validatePort(get('setupPort').value);
       const hostCheck = typedHost ? validateHost(typedHost) : null;
       const body = { port: portCheck.ok ? portCheck.port : 22 };
       if (hostCheck && hostCheck.ok) {
@@ -438,27 +433,17 @@
         if (runId !== state.discoverRunId) return res;
         state.candidates = Array.isArray(res.candidates) ? res.candidates : [];
         if (state.candidates.length) {
-          const best = state.candidates[0];
-          // With several devices answering, which one to pair is the user's choice.
-          const several = state.candidates.filter(c => c.devkit_reachable || c.ssh_reachable).length > 1;
-          // So is a scanned device, unless the server says no Frame is paired here yet.
-          const unsure = best.source === 'scan' && res.prefill_scan !== true;
-          // What an earlier search filled in isn't the user's choice: decide again.
-          if (isAutomatic()) {
-            get('setupHost').value = '';
-            get('setupPort').value = state.automatic.portBefore;
-          }
-          if (!several && !unsure && !get('setupHost').value.trim() && (best.host || best.ip)) {
-            const portBefore = get('setupPort').value;
+          // A device only found by scanning could be anyone's: selecting it is up to the user.
+          const best = state.candidates.find(c => c.source !== 'scan');
+          if (best && !get('setupHost').value.trim() && (best.host || best.ip)) {
             get('setupHost').value = best.host || best.ip;
             get('setupPort').value = String(best.port || 22);
-            state.automatic = { host: get('setupHost').value, port: get('setupPort').value, portBefore };
           }
-          get('setupDiscoverMsg').textContent = unsure && !several
-            ? 'Found a device that might not be your Frame. Select it below if it’s yours, or wake your Frame and rescan.'
+          get('setupDiscoverMsg').textContent = !best
+            ? 'Found by searching this network. Select your headset below, or wake it and rescan.'
             : state.candidates.length === 1
             ? 'Found a Steam Frame on your network. Select it below or edit the IP.'
-            : `Found ${state.candidates.length} candidates on your network.${several ? ' Select yours below.' : ''}`;
+            : `Found ${state.candidates.length} candidates on your network.`;
         } else {
           get('setupDiscoverMsg').textContent = res.hint
             || 'No headset found automatically. Enter the IP from Steam Frame Quick Settings (Settings → Internet).';
@@ -526,7 +511,6 @@
 
       const runId = ++state.pairRunId;
       state.pairing = true;
-      state.automatic = null;  // confirmed: a rescan mustn't take it back
       state.connection = null;
       state.fallbackRecommended = false;
       setPairStatus(`Contacting Devkit service on ${hostCheck.host}…`);
@@ -622,7 +606,6 @@
       state.candidates = [];
       setPairStatus('');
 
-      state.automatic = null;
       get('setupHost').value = '';
       get('setupAlias').value = 'frame';
       get('setupPort').value = '22';
@@ -698,13 +681,7 @@
       setPairStatus('');
       renderCandidates();
     }
-    // Naming the headset doesn't confirm the address a search filled in; editing or picking one does.
-    function addressChosen() {
-      state.automatic = null;
-      targetChanged();
-    }
-    for (const id of ['setupHost', 'setupPort']) get(id).oninput = addressChosen;
-    for (const id of ['setupAlias', 'setupUser']) get(id).oninput = targetChanged;
+    for (const id of ['setupHost', 'setupAlias', 'setupPort', 'setupUser']) get(id).oninput = targetChanged;
     get('setupHost').onkeydown = e => {
       if (e.key === 'Enter' && !state.pairing && get('setupHost').value.trim()) {
         e.preventDefault();
@@ -716,7 +693,7 @@
       if (!btn || state.pairing) return;
       get('setupHost').value = btn.dataset.swHost || '';
       get('setupPort').value = btn.dataset.swPort || '22';
-      addressChosen();
+      targetChanged();
     };
     get('setupTerminalBtn').onclick = async () => {
       const aliasCheck = validateAlias(get('setupAlias').value);

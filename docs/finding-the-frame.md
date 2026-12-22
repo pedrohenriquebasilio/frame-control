@@ -60,6 +60,10 @@ Discovery only suggests an address. It never proves which headset is there.
 - A typed or saved address, a headset listed in the setup wizard, and a headset
   found by a first setup in a terminal also count when only port 32000 answers,
   because approving a pairing there turns SSH on.
+- The setup wizard and **Find on this network** list every address they find, so one
+  Frame can appear more than once. The wizard selects the first announced or saved
+  device for you, and you can pick another. It never selects a device that only the
+  scan found.
 - An address chosen in the setup wizard counts as typed. Setup in a terminal applies the
   first-connection check to it, even when the alias is already paired, unless it's the
   address already set up. That one is checked against the paired Frame's saved key.

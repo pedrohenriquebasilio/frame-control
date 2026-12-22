@@ -2162,9 +2162,7 @@ def mdns_find(link, device_id=None):
         t.start()
     for t in threads:
         t.join(8)
-    hosts = [r for r in frame_connect.one_row_per_headset(
-        [r for r in rows if r], services, rank=lambda r: (r["state"] != "answered", not r["ip"]))
-        if r["advertised"] or r["state"] in ("answered", "refused")]
+    hosts = [r for r in rows if r and (r["advertised"] or r["state"] in ("answered", "refused"))]
     network = link.state.get("network") or {}
     local = next(iter(frame_network.lan_ips()), None) or network.get("local_ip")
     candidates = frame_network.local_scan_candidates(local, network.get("gateway"), frame_network.neighbour_cache())
@@ -2191,10 +2189,9 @@ def mdns_find(link, device_id=None):
                 except OSError:
                     continue
                 if res:
-                    before = [r for r in hosts if ip in (r["host"], r["ip"])]
-                    hosts = [r for r in hosts if r not in before]
+                    hosts = [r for r in hosts if r["host"] != ip]  # it has woken since
                     hosts.append({"host": ip, "state": "answered", "ip": ip,
                                   "rtt_ms": res.get("rtt_ms"), "detail": "Matches this headset's saved SSH identity",
-                                  "advertised": any(r["advertised"] for r in before), "added": ip.lower() in known})
+                                  "advertised": ip in found, "added": ip.lower() in known})
     return {"hosts": hosts, "tool": bool(frame_host.which("dns-sd") or frame_host.which("avahi-browse")),
             "scanned": len(candidates), "scan_requires_pin": not bool(saved), "answered": here}

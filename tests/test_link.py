@@ -130,10 +130,10 @@ class Probe(unittest.TestCase):
                         return_value=[{"host": "frame.local", "ips": ["192.168.1.50"]}]):
             return fl.mdns_find(link)
 
-    def test_find_lists_a_headsets_name_and_ip_once_and_skips_the_scan(self):
+    def test_find_lists_every_address_and_skips_the_scan_once_the_key_matches(self):
         found = self.find_advertised(matches=["192.168.1.50"])
         self.assertEqual([(h["host"], h["ip"], h["added"]) for h in found["hosts"]],
-                         [("frame.local", "192.168.1.50", True)])
+                         [("frame.local", "192.168.1.50", True), ("192.168.1.50", "192.168.1.50", False)])
         self.assertEqual((found["scanned"], found["answered"]), (0, True))
 
     def test_find_offers_the_ip_when_the_saved_name_stops_resolving(self):
@@ -163,7 +163,7 @@ class Probe(unittest.TestCase):
                     awake.clear()
                 found = fl.mdns_find(link)
                 self.assertEqual([(h["host"], h["state"], h["added"], h["advertised"]) for h in found["hosts"]],
-                                 [("192.168.1.50", "answered", False, True)])
+                                 [("frame.local", "unresolved", True, True), ("192.168.1.50", "answered", False, True)])
                 self.assertEqual(found["scanned"], int(wakes_during_the_scan))
 
     def test_find_scans_on_past_another_headsets_key_and_offers_no_mismatch(self):

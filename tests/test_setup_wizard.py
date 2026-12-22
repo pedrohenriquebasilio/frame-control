@@ -347,25 +347,15 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
             return fs.discover_headsets(extra_hosts=extra_hosts, timeout=1.0, ssh_dir=Path(d) / "ssh",
                                         link=link)["candidates"]
 
-    def test_name_and_ip_of_one_headset_are_one_candidate(self):
+    def test_every_address_is_a_candidate_of_its_own(self):
         frame = {"host": "frame.local", "ips": ["192.168.1.50"]}
         found = self.discover([frame], up=["192.168.1.50"], names={"frame.local": "192.168.1.50"})
-        self.assertEqual([(c["host"], c["ip"]) for c in found], [("frame.local", "192.168.1.50")])
-        # A name this computer can't look up: the IP is the entry.
+        self.assertEqual({(c["host"], c["ip"], c["advertised"]) for c in found},
+                         {("frame.local", "192.168.1.50", True), ("192.168.1.50", "192.168.1.50", True)})
+        # A name this computer can't look up is shown as not responding, after the IP.
         found = self.discover([frame], up=["192.168.1.50"])
-        self.assertEqual([(c["host"], c["ssh_reachable"], c["advertised"]) for c in found],
-                         [("192.168.1.50", True, True)])
+        self.assertEqual([(c["host"], c["ssh_reachable"]) for c in found], [("192.168.1.50", True), ("frame.local", False)])
         self.scan.assert_not_called()
-
-    def test_different_headsets_stay_separate(self):
-        found = self.discover([{"host": "frame.local", "ips": ["192.168.1.50"]},
-                               {"host": "frame-2.local", "ips": ["192.168.1.51"]}],
-                              up=["192.168.1.50", "192.168.1.51"])
-        self.assertEqual({c["ip"] for c in found}, {"192.168.1.50", "192.168.1.51"})
-        # The name leads to another computer than the one advertised.
-        found = self.discover([{"host": "frame.local", "ips": ["192.168.1.50"]}],
-                              up=["192.168.1.50", "192.168.1.51"], names={"frame.local": "192.168.1.51"})
-        self.assertEqual({c["ip"] for c in found}, {"192.168.1.50", "192.168.1.51"})
 
     def test_scan_runs_only_when_nothing_answered(self):
         found = self.discover(scan=["192.168.1.60"], up=["192.168.1.60"], extra_hosts=["192.168.1.55"])
@@ -422,8 +412,8 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
         for names in ({}, {"frame.local": new}):
             with self.subTest(names=names):
                 host = "frame.local" if names else new
-                self.assertEqual(found(services=[frame], up=custom, names=names), [(host, 2222, True, True)])
-        self.assertEqual(found(names={"frame.local": new}, up=custom), [("frame.local", 2222, True, False)])
+                self.assertIn(found(services=[frame], up=custom, names=names)[0], [(host, 2222, True, True), (new, 2222, True, True)])
+        self.assertEqual(found(names={"frame.local": new}, up=custom)[0], ("frame.local", 2222, True, False))
         # Awake only once the scan reaches it.
         up = set()
 
@@ -436,25 +426,12 @@ class SetupDiscoveryAndPairingTests(unittest.TestCase):
                 mock.patch.object(fs, "_resolve_ip", side_effect=lambda h, p: None if h[0].isalpha() else h), \
                 tempfile.TemporaryDirectory() as d:
             rows = fs.discover_headsets(timeout=1.0, ssh_dir=Path(d) / "ssh", link=link)["candidates"]
-        self.assertEqual([(c["host"], c["port"], c["ssh_reachable"]) for c in rows], [(new, 2222, True)])
-        # The usual port wins where it answers, and a guess is never listed for itself.
-        self.assertEqual(found(services=[frame], up={(new, 22), *custom}), [(new, 22, True, True)])
-        self.assertEqual(found(services=[frame], up={(new, devkit)}), [(new, 22, False, True)])
-
-    def test_a_headset_saved_on_a_custom_port_is_listed_once(self):
-        ip, devkit = "192.168.1.60", fs.DEVKIT_PORT
-        link = mock.Mock(state={"network": {"id": "n-home"}})
-        link.reg.devices.return_value = [{"alias": "frame", "port": 2222, "addresses": [{"host": ip}]}]
-        frame = {"host": "frame.local", "ips": [ip]}
-        up = {(ip, 2222), (ip, devkit)}
-        found = self.discover([frame], up=up, names={"frame.local": ip}, link=link)
-        self.assertEqual([(c["ip"], c["port"], c["advertised"]) for c in found], [(ip, 2222, True)])
-        # A typed address stays in the list, and two ports that both answer may be two headsets.
-        found = self.discover([frame], up=up, names={"frame.local": ip}, link=link, extra_hosts=[ip])
-        self.assertEqual({(c["host"], c["port"]) for c in found} & {(ip, 22)}, {(ip, 22)})
-        link.reg.devices.return_value.append({"alias": "frame2", "port": 2223, "addresses": [{"host": ip}]})
-        found = self.discover(up={(ip, 2222), (ip, 2223)}, link=link)
-        self.assertEqual({c["port"] for c in found}, {2222, 2223})
+        self.assertEqual((rows[0]["host"], rows[0]["port"], rows[0]["ssh_reachable"]), (new, 2222, True))
+        # A port that was only guessed is listed where SSH answers there, and nowhere else.
+        self.assertEqual({row[:3] for row in found(services=[frame], up={(new, 22), *custom})},
+                         {(new, 22, True), (new, 2222, True), ("frame.local", 22, False)})
+        self.assertEqual({row[:3] for row in found(services=[frame], up={(new, devkit)})},
+                         {(new, 22, False), ("frame.local", 22, False)})
 
     def test_discover_headsets_does_not_block_on_stalled_frame_local(self):
         real_getaddrinfo = socket.getaddrinfo
@@ -1222,57 +1199,24 @@ class SetupServerEndpointsTests(unittest.TestCase):
             self.assertEqual(res["status"], "unreachable")
             self.assertEqual(res["devkit_port"], closed_port)
 
-    def test_scan_result_is_filled_in_only_when_nothing_is_paired(self):
-        devices, config, pins = self.reg.path, self.ssh_dir / "config", self.ssh_dir / fd.PIN_DIR
-
-        def paired():
-            self.reg.add_device("frame", hosts=["192.168.1.50"])
-
-        def other_paired():
-            self.reg.add_device("frame-2", hosts=["192.168.1.51"])
-
-        def unreadable(path):
-            path.mkdir()  # reading it fails for root too, unlike chmod
-
-        block = "# >>> steam-frame (frame-2) >>>\nHost frame-2\n  HostName 192.168.1.51\n# <<< steam-frame (frame-2) <<<\n"
-        cases = {
-            "nothing saved": (lambda: None, True),
-            "no devices left": (lambda: devices.write_text('{"devices": []}'), True),
-            "someone else's SSH entry": (lambda: config.write_text("Host nas\n  HostName 192.168.1.9\n"), True),
-            "a paired Frame, asleep": (paired, False),
-            "another paired Frame, asleep": (other_paired, False),
-            "a managed SSH entry": (lambda: config.write_text(block), False),
-            "a managed SSH entry cut short": (lambda: config.write_text(block.rsplit("# <<<", 1)[0]), False),
-            "a hand-written SSH entry": (lambda: config.write_text("Host frame\n  HostName 192.168.1.50\n"), False),
-            "a saved key": (lambda: (pins.mkdir(), (pins / "d1").write_text("")), False),
-            "a list that can't be read": (lambda: unreadable(devices), False),
-            "a damaged list": (lambda: devices.write_text('{"devices": ['), False),
-            "a list of the wrong shape": (lambda: devices.write_text('{"devices": {}}'), False),
-            "an entry that can't be used": (lambda: devices.write_text('{"devices": [{"id": "d1"}]}'), False),
-            "SSH settings that can't be read": (lambda: unreadable(config), False),
-            "SSH settings ssh rejects": (lambda: config.write_text("Host frame\n  NotAnOption x\n"), False),
-            "saved keys that can't be read": (lambda: pins.write_text(""), False),
-        }
-        for name, (prepare, prefill) in cases.items():
-            with self.subTest(name), tempfile.TemporaryDirectory() as d:
-                self.ssh_dir = Path(d) / "ssh"
-                self.ssh_dir.mkdir()
-                devices, config, pins = Path(d) / "devices.json", self.ssh_dir / "config", self.ssh_dir / fd.PIN_DIR
-                self.reg = fd.Registry(path=devices, config=config)
-                with mock.patch.dict(os.environ, {"FRAME_CONTROL_SSH_DIR": str(self.ssh_dir)}):
-                    prepare()
-                    self.reg = fd.Registry(path=devices, config=config)
-                    with mock.patch.object(self.srv, "LINK", FakeLink(self.reg)), \
-                            mock.patch.object(fc, "scan_devkits", return_value=["192.168.1.60"]), \
-                            mock.patch.object(fs, "_resolve_ip", side_effect=lambda host, port: None if host[0].isalpha() else host), \
-                            mock.patch.object(fs, "_tcp_probe", side_effect=lambda ip, port, timeout: (ip == "192.168.1.60", 1)), \
-                            mock.patch.object(fc, "fetch_login", return_value="steamos"):
-                        code, _, raw = self.request("POST", "/api/setup/discover", {}, headers={
-                            "X-Frame-UI": "1", "Content-Type": "application/json"})
+    def test_a_scanned_device_is_marked_whatever_is_set_up(self):
+        """The page never fills in a device marked "scan", so nothing here has to work out whether
+        a headset is already set up. Hand-written SSH entries included, with and without HostName."""
+        managed = "# >>> steam-frame (frame-2) >>>\nHost frame-2\n  HostName 192.168.1.51\n# <<< steam-frame (frame-2) <<<\n"
+        for entry in ("", "Host frame\n  User steamos\n  Port 2222\n", "Host frame\n  HostName frame.lan\n",
+                      "Host frame\n  HostName 192.168.1.51\n", "Host *\n  User me\n", managed, managed.rsplit("# <<<", 1)[0]):
+            with self.subTest(entry=entry), \
+                    mock.patch.object(fc, "discover_devkit", return_value=[]), \
+                    mock.patch.object(fc, "scan_devkits", return_value=["192.168.1.60"]), \
+                    mock.patch.object(fs, "_resolve_ip", side_effect=lambda host, port: None if host[0].isalpha() else host), \
+                    mock.patch.object(fs, "_tcp_probe", side_effect=lambda ip, port, timeout: (ip == "192.168.1.60", 1)), \
+                    mock.patch.object(fc, "fetch_login", return_value="steamos"):
+                self.ssh_dir.mkdir(exist_ok=True)
+                (self.ssh_dir / "config").write_text(entry, encoding="utf-8")
+                code, _, raw = self.request("POST", "/api/setup/discover", {}, headers={
+                    "X-Frame-UI": "1", "Content-Type": "application/json"})
                 self.assertEqual(code, 200)
-                found = json.loads(raw)
-                self.assertEqual([(c["host"], c["source"]) for c in found["candidates"]], [("192.168.1.60", "scan")])
-                self.assertIs(found["prefill_scan"], prefill)
+                self.assertEqual([(c["host"], c["source"]) for c in json.loads(raw)["candidates"]], [("192.168.1.60", "scan")])
 
     def test_wizard_activates_only_the_approved_target_once(self):
         def post(body):

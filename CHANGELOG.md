@@ -12,9 +12,9 @@
   network**, which scans only if it has the Frame's SSH key saved. A Frame set
   up on another SSH port is looked for on that port too. A paired Frame found
   at a new IP must still show the SSH key you accepted. The iPhone app now asks
-  you to confirm that key before it first connects. If you've already set up a
-  Frame, the desktop's setup wizard lists a device found by scanning and lets
-  you choose it. See [How the apps find the Frame](docs/finding-the-frame.md).
+  you to confirm that key before it first connects. The desktop's setup wizard
+  also lists devices it finds by scanning, for you to choose from. See
+  [How the apps find the Frame](docs/finding-the-frame.md).
 
 - **Phone notifications**: Turn on works on a Frame that has never had KDE
   Connect. It used to fail every time with "KDE Connect isn't on the Frame yet"

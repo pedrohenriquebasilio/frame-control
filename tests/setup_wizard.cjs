@@ -111,177 +111,94 @@ test("candidateRows escapes untrusted text and highlights selected candidate", (
   assert.match(html, /&lt;script&gt;/);
 });
 
-test("with several headsets answering, the user chooses which one to pair", async () => {
+// A search result, and what the user did with the address field between two searches.
+const found = (n, more = {}) => ({ host: `192.168.1.${n}`, ip: `192.168.1.${n}`, port: 22, source: "mdns", advertised: true, ssh_reachable: true, devkit_reachable: true, ...more });
+const asleep = { ssh_reachable: false, devkit_reachable: false };
+const scanned = { source: "scan", advertised: false };
+const between = {
+  "nothing": () => {},
+  "the headset named": get => { get("setupAlias").value = "second"; get("setupAlias").oninput(); },
+  "another address typed": get => { get("setupHost").value = "10.0.0.9"; get("setupHost").oninput(); },
+  "the address cleared": get => { get("setupHost").value = ""; get("setupHost").oninput(); },
+  "a row selected": get => get("setupCandidates").onclick({ target: { closest: () => ({ dataset: { swHost: "192.168.1.60", swPort: "2222" } }) } }),
+};
+async function searchTwice(first, action, second) {
   const { document } = makeDom();
-  const candidate = n => ({ host: `192.168.1.${n}`, ip: `192.168.1.${n}`, port: 22, devkit_reachable: true, ssh_reachable: true });
-  const ctrl = wizard.mount({ document, api: async () => ({ candidates: [candidate(42), candidate(43)] }), storage: makeStorage() });
+  const get = id => document.getElementById(id);
+  const sent = [];
+  let candidates = first;
+  const ctrl = wizard.mount({ document, storage: makeStorage(), api: async (path, body) => { sent.push(body); return { candidates, hint: "none" }; } });
+  const now = () => [get("setupHost").value, get("setupPort").value, get("setupPairBtn").disabled, get("setupDiscoverMsg").textContent];
   await ctrl.open({ reason: "menu", autoDiscover: false });
   await ctrl.discover();
-  assert.equal(document.getElementById("setupHost").value, "");
-  assert.match(document.getElementById("setupDiscoverMsg").textContent, /Select yours/);
-});
-
-test("a Frame that answers beside another computer with SSH open is left for the user to choose", async () => {
-  const { document } = makeDom();
-  const frame = { host: "192.168.1.60", ip: "192.168.1.60", port: 22, devkit_reachable: true, ssh_reachable: false, source: "mdns" };
-  const nas = { host: "192.168.1.50", ip: "192.168.1.50", port: 22, devkit_reachable: false, ssh_reachable: true, source: "saved" };
-  const ctrl = wizard.mount({ document, api: async () => ({ candidates: [frame, nas] }), storage: makeStorage() });
-  await ctrl.open({ reason: "menu", autoDiscover: false });
+  const before = now();
+  between[action](get);
+  candidates = second;
   await ctrl.discover();
-  assert.equal(document.getElementById("setupHost").value, "");
-});
+  return { before, after: now(), sent, rows: get("setupCandidates").innerHTML };
+}
 
-test("a rescan decides again unless the user chose the address", async () => {
-  const row = n => ({ host: `192.168.1.${n}`, ip: `192.168.1.${n}`, port: n === 50 ? 2222 : 22, source: "mdns", ssh_reachable: true, devkit_reachable: true });
-  const start = async () => {
-    const { document } = makeDom();
-    const sent = [];
-    const seen = { candidates: [row(50)] };
-    const ctrl = wizard.mount({ document, storage: makeStorage(), api: async (path, body) => { sent.push(body); return seen; } });
-    await ctrl.open({ reason: "menu", autoDiscover: false });
-    return { ctrl, seen, sent, get: id => document.getElementById(id) };
+// Pairing still has to be approved on the headset, so the first one is offered as selected.
+// This test passes on the wizard of v0.4.80 too.
+test("announced and saved devices: the first is filled in, and a rescan leaves the address alone", async () => {
+  const one = "Found a Steam Frame on your network. Select it below or edit the IP.";
+  const lists = {
+    "none": [[], null, "none"],
+    "one": [[found(50)], "192.168.1.50", one],
+    "one, asleep": [[found(50, asleep)], "192.168.1.50", one],
+    "one, SSH only": [[found(50, { devkit_reachable: false })], "192.168.1.50", one],
+    "another": [[found(60)], "192.168.1.60", one],
+    "two": [[found(50), found(60)], "192.168.1.50", "Found 2 candidates on your network."],
+    "two, the other first": [[found(60), found(50)], "192.168.1.60", "Found 2 candidates on your network."],
+    "a saved one and an announced one asleep": [[found(50, { source: "saved", advertised: false }), found(60, asleep)], "192.168.1.50", "Found 2 candidates on your network."],
+    "one with a custom port": [[found(50, { port: 2222 })], "192.168.1.50", one, "2222"],
   };
-  const { ctrl, seen, sent, get } = await start();
-  await ctrl.discover();
-  assert.equal(get("setupHost").value, "192.168.1.50");
-  assert.equal(get("setupPort").value, "2222");
-  seen.candidates = [row(50), row(60)];
-  await ctrl.discover();
-  assert.deepEqual(sent[1], { port: 22 }, "an automatic address isn't sent as one the user typed");
-  assert.equal(get("setupHost").value, "");
-  assert.equal(get("setupPort").value, "22");
-  assert.equal(get("setupPairBtn").disabled, true);
-  assert.match(get("setupDiscoverMsg").textContent, /Select yours/);
-  // The first one moved: the automatic address follows it.
-  seen.candidates = [row(50)];
-  await ctrl.discover();
-  seen.candidates = [row(60)];
-  await ctrl.discover();
-  assert.equal(get("setupHost").value, "192.168.1.60");
-  // Nothing found leaves it alone.
-  seen.candidates = [];
-  await ctrl.discover();
-  assert.equal(get("setupHost").value, "192.168.1.60");
-
-  // Naming the headset isn't choosing its address.
-  for (const id of ["setupAlias", "setupUser"]) {
-    const named = await start();
-    await named.ctrl.discover();
-    named.get(id).value = "second";
-    named.get(id).oninput();
-    assert.equal(named.get("setupHost").value, "192.168.1.50");
-    named.seen.candidates = [row(50), row(60)];
-    await named.ctrl.discover();
-    assert.equal(named.get("setupHost").value, "", id);
-    assert.equal(named.get(id).value, "second");
-    assert.equal(named.get("setupPairBtn").disabled, true);
-  }
-
-  // Selecting or editing it makes it the user's, even if the value is the same.
-  for (const choose of [
-    g => g("setupCandidates").onclick({ target: { closest: () => ({ dataset: { swHost: "192.168.1.50", swPort: "2222" } }) } }),
-    g => g("setupHost").oninput(),
-    g => g("setupPort").oninput(),
-  ]) {
-    const again = await start();
-    await again.ctrl.discover();
-    choose(again.get);
-    again.seen.candidates = [row(50), row(60)];
-    await again.ctrl.discover();
-    assert.equal(again.get("setupHost").value, "192.168.1.50");
-    assert.equal(again.get("setupPort").value, "2222");
-    assert.equal(again.get("setupPairBtn").disabled, false);
-  }
-});
-
-// Every way the address can have got there, against every answer a rescan can give.
-test("a rescan never touches a chosen address and always decides an automatic one again", async () => {
-  const row = (n, more = {}) => ({ host: `192.168.1.${n}`, ip: `192.168.1.${n}`, port: 22, source: "mdns", ssh_reachable: true, devkit_reachable: true, ...more });
-  const asleep = { ssh_reachable: false, devkit_reachable: false };
-  const type = (get, id, value) => { get(id).value = value; get(id).oninput(); };
-  const pick = (get, host, port) => get("setupCandidates").onclick({ target: { closest: () => ({ dataset: { swHost: host, swPort: port } }) } });
-  // Each starts after a first search that found only .50. `chosen` is what must survive.
-  const addresses = {
-    "automatic": { act() {} },
-    "automatic, headset named": { act(get) { type(get, "setupAlias", "second"); } },
-    "automatic, user edited": { act(get) { type(get, "setupUser", "deck"); } },
-    "automatic, then edited back": { act(get) { type(get, "setupHost", "x"); type(get, "setupHost", "192.168.1.50"); }, chosen: ["192.168.1.50", "22"] },
-    "automatic, port edited": { act(get) { type(get, "setupPort", "2222"); }, chosen: ["192.168.1.50", "2222"] },
-    "its row selected": { act(get) { pick(get, "192.168.1.50", "22"); }, chosen: ["192.168.1.50", "22"] },
-    "typed": { act(get) { type(get, "setupHost", "10.0.0.9"); }, chosen: ["10.0.0.9", "22"] },
-    "pairing tried": { async act(get, ctrl) { await ctrl.pair(); }, chosen: ["192.168.1.50", "22"] },
-    "cleared": { act(get) { type(get, "setupHost", ""); }, empty: true },
-  };
-  // [reply, what an automatic address becomes, what an empty one becomes]
-  const kept = "192.168.1.50";
-  const answers = {
-    "nothing": [{ candidates: [] }, kept, ""],
-    "an error": [new Error("offline"), kept, ""],
-    "the same device": [{ candidates: [row(50)] }, "192.168.1.50", "192.168.1.50"],
-    "a different device": [{ candidates: [row(60)] }, "192.168.1.60", "192.168.1.60"],
-    "a different device, SSH only": [{ candidates: [row(60, { devkit_reachable: false })] }, "192.168.1.60", "192.168.1.60"],
-    "two devices": [{ candidates: [row(50), row(60)] }, "", ""],
-    "two others": [{ candidates: [row(60), row(70)] }, "", ""],
-    "one awake, one asleep": [{ candidates: [row(60), row(50, asleep)] }, "192.168.1.60", "192.168.1.60"],
-    "one that only announced itself": [{ candidates: [row(60, asleep)] }, "192.168.1.60", "192.168.1.60"],
-    "a scan hit, a Frame may be paired": [{ candidates: [row(60, { source: "scan" })] }, "", ""],
-    "a scan hit, none is paired": [{ prefill_scan: true, candidates: [row(60, { source: "scan" })] }, "192.168.1.60", "192.168.1.60"],
-  };
-  for (const [how, { act, chosen, empty }] of Object.entries(addresses)) {
-    for (const [what, [reply, automatic, blank]] of Object.entries(answers)) {
-      for (const when of ["before", "during"]) {  // the rescan; it can be edited while that runs
-        const state = `${how} ${when} a rescan that finds ${what}`;
-        const { document } = makeDom();
-        const get = id => document.getElementById(id);
-        let next = { candidates: [row(50)] }, meanwhile = null;
-        const ctrl = wizard.mount({ document, storage: makeStorage(), api: async path => {
-          if (path !== "/api/setup/discover") return { ok: false, status: "refused", error: "refused" };
-          const now = next;
-          if (meanwhile) await meanwhile();
-          if (now instanceof Error) throw now;
-          return now;
-        } });
-        await ctrl.open({ reason: "menu", autoDiscover: false });
-        await ctrl.discover();
-        assert.equal(get("setupHost").value, "192.168.1.50");
-        if (when === "before") await act(get, ctrl);
-        else meanwhile = async () => { meanwhile = null; await act(get, ctrl); };
-        next = reply;
-        await ctrl.discover();
-        const [host, port] = chosen || [empty ? blank : automatic, "22"];
-        assert.equal(get("setupHost").value, host, state);
-        assert.equal(get("setupPort").value, port, state);
-        assert.equal(get("setupPairBtn").disabled, !host, `${state}: Pair`);
-        if (!host && !(reply instanceof Error) && reply.candidates.length) {
-          assert.match(get("setupDiscoverMsg").textContent, /Select (yours|it) below/, state);
-        }
+  for (const [a, [first, host, message, port = "22"]] of Object.entries(lists)) {
+    for (const action of Object.keys(between)) {
+      for (const [b, [second, host2, message2, port2 = "22"]] of Object.entries(lists)) {
+        const state = `${a}, then ${action}, then ${b}`;
+        const { before, after, sent } = await searchTwice(first, action, second);
+        assert.deepEqual(before, [host || "", host ? port : "22", !host, message], state);
+        const kept = { "another address typed": ["10.0.0.9", before[1]], "the address cleared": ["", before[1]], "a row selected": ["192.168.1.60", "2222"] }[action]
+          || [before[0], before[1]];
+        const [h, p] = kept[0] ? kept : [host2 || "", host2 ? port2 : kept[1]];
+        assert.deepEqual(after, [h, p, !h, message2], state);
+        assert.deepEqual(sent[1], { port: Number(kept[1]), ...(kept[0] ? { host: kept[0] } : {}) }, state);
       }
     }
   }
 });
 
-test("a scanned device is only filled in when the server says no Frame is paired yet", async () => {
-  const scanned = { host: "192.168.1.60", ip: "192.168.1.60", port: 22, devkit_reachable: true, ssh_reachable: true, source: "scan" };
-  const discovered = async (res, row = scanned) => {
-    const { document } = makeDom();
-    const ctrl = wizard.mount({ document, api: async () => ({ candidates: [row], ...res }), storage: makeStorage() });
-    await ctrl.open({ reason: "menu", autoDiscover: false });
-    await ctrl.discover();
-    return id => document.getElementById(id);
+test("a device only found by scanning is never filled in, and can be selected", async () => {
+  const lists = {
+    "one": [found(60, scanned)],
+    "two": [found(60, scanned), found(70, scanned)],
+    "one on a custom port": [found(60, { ...scanned, port: 2222 })],
+    "one, SSH off": [found(60, { ...scanned, ssh_reachable: false })],
   };
-  // No flag at all is an answer the wizard can't rely on either.
-  for (const res of [{ prefill_scan: false }, {}]) {
-    const get = await discovered(res);
-    assert.equal(get("setupHost").value, "");
-    assert.match(get("setupDiscoverMsg").textContent, /might not be your Frame\. Select it below/);
-    assert.match(get("setupCandidates").innerHTML, /192\.168\.1\.60/);
-    get("setupCandidates").onclick({ target: { closest: () => ({ dataset: { swHost: "192.168.1.60", swPort: "22" } }) } });
-    assert.equal(get("setupHost").value, "192.168.1.60");
+  for (const [a, first] of Object.entries(lists)) {
+    for (const action of Object.keys(between)) {
+      for (const [b, second] of Object.entries(lists)) {
+        const state = `${a}, then ${action}, then ${b}`;
+        const { before, after, rows } = await searchTwice(first, action, second);
+        assert.deepEqual(before, ["", "22", true, "Found by searching this network. Select your headset below, or wake it and rescan."], state);
+        const chosen = { "another address typed": ["10.0.0.9", "22"], "a row selected": ["192.168.1.60", "2222"] }[action] || ["", "22"];
+        assert.deepEqual(after.slice(0, 3), [...chosen, !chosen[0]], state);
+        for (const row of second) assert.ok(rows.includes(`data-sw-host="${row.host}" data-sw-port="${row.port}"`), state);
+      }
+    }
   }
-  assert.equal((await discovered({ prefill_scan: true }))("setupHost").value, "192.168.1.60");
-  // A Frame that announced itself or answered at a saved address is filled in as before.
-  for (const source of ["mdns", "saved", "config"]) {
-    assert.equal((await discovered({ prefill_scan: false }, { ...scanned, source }))("setupHost").value, "192.168.1.60");
+  // Beside a device that announced itself but sleeps, only that one is filled in.
+  const { before } = await searchTwice([found(60, scanned), found(50, asleep)], "nothing", []);
+  assert.deepEqual(before.slice(0, 2), ["192.168.1.50", "22"]);
+});
+
+test("of two rows for one IP, only the port that is set shows as selected", () => {
+  const rows = [found(50, { port: 2222 }), found(50)];
+  for (const [host, port] of [["192.168.1.50", "22"], ["192.168.1.50:2222", "22"], ["192.168.1.50", "2222"]]) {
+    const html = wizard.candidateRows(rows, host, port);
+    const selected = [...html.matchAll(/data-sw-port="(\d+)" aria-pressed="true"/g)].map(m => m[1]);
+    assert.deepEqual(selected, [host.includes(":") ? "2222" : port]);
   }
 });
 

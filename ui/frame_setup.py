@@ -13,7 +13,6 @@ Python stdlib only. Runs on this computer, never on the Frame.
 """
 import contextlib
 import http.client
-import json
 import math
 import os
 import platform
@@ -155,9 +154,8 @@ def _make_ssh_dir(directory):
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
 
 
-def alias_configured(alias=DEFAULT_ALIAS, config_path=None, unknown=False):
-    """True if `alias` resolves to an explicit HostName in ~/.ssh/config. `unknown` is the
-    answer when ssh can't say."""
+def alias_configured(alias=DEFAULT_ALIAS, config_path=None):
+    """True if `alias` resolves to an explicit HostName in ~/.ssh/config."""
     alias = validate_alias(alias)
     path = Path(config_path) if config_path is not None else frame_devices.ssh_config()
     if not path.is_file():
@@ -176,9 +174,9 @@ def alias_configured(alias=DEFAULT_ALIAS, config_path=None, unknown=False):
             timeout=5,
         )
     except (OSError, subprocess.TimeoutExpired):
-        return unknown
+        return False
     if res.returncode != 0:
-        return unknown
+        return False
     match = re.search(r"^hostname\s+(.+)$", res.stdout or "", re.M)
     return bool(match and match.group(1).strip() != alias)
 
@@ -346,38 +344,11 @@ def probe_candidate(host, port=22, devkit_port=DEVKIT_PORT, timeout=DISCOVER_TIM
     }
 
 
-def may_be_paired(link, ssh_dir=None, default_alias=DEFAULT_ALIAS):
-    """Whether a Frame is already set up here: a saved device, a saved key or an SSH entry.
-    Also True when any of those can't be read, since that isn't the same as having none."""
-    directory = _ssh_dir(ssh_dir)
-    if link is None or link.reg.devices():
-        return True
-    try:
-        try:
-            saved = json.loads(link.reg.path.read_text(encoding="utf-8"))
-            if not isinstance(saved, dict) or saved.get("devices") != []:
-                return True  # entries the registry skipped, or not a list at all
-        except FileNotFoundError:
-            pass
-        try:
-            if any(not name.startswith(".scan-") for name in os.listdir(directory / frame_devices.PIN_DIR)):
-                return True
-        except FileNotFoundError:
-            pass
-        try:
-            config = (directory / "config").read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return False
-        return (bool(frame_devices.BLOCK_RE.search(config))  # even a damaged block
-                or alias_configured(default_alias, directory / "config", unknown=True))
-    except (OSError, ValueError):
-        return True
-
-
 def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=DISCOVER_TIMEOUT,
-                      ssh_dir=None, link=None, default_alias=DEFAULT_ALIAS):
+                      ssh_dir=None, link=None):
     """Try every address the headset could be at (docs/finding-the-frame.md), scanning this
-    network only if none answers, and return one candidate per headset."""
+    network only if none answers. Each address is a candidate of its own: which of them is the
+    user's headset isn't known yet."""
     default_port = validate_port(port, default=22)
     devkit_port = validate_port(devkit_port, default=DEVKIT_PORT)
     timeout = _validate_duration(timeout, "timeout", allow_zero=False, maximum=30.0)
@@ -506,32 +477,11 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
             targets.setdefault((ip, p), {"source": "scan", "advertised": False, "guess": p != default_port})
         rows += probe_all([(at, targets[at]) for at in hits])
 
-    def open_ips(some):
-        return {row["ip"] for row in some if row["ssh_reachable"]}
-
-    # Every row for an IP was asked about the same devkit service: one answer holds for all.
-    devkits = {row["ip"]: row["login"] for row in rows if row["devkit_reachable"]}
-    for row in rows:
-        if row["ip"] in devkits:
-            row["devkit_reachable"], row["login"] = True, row["login"] or devkits[row["ip"]]
-
-    # A guessed port is listed only if SSH answers there and not on the usual one.
-    guesses = {at for at, meta in targets.items() if meta["guess"]}
-    usual = open_ips(row for row in rows if (row["host"], row["port"]) not in guesses)
-    rows = [row for row in rows if (row["host"], row["port"]) not in guesses
-            or row["ssh_reachable"] and row["ip"] not in usual]
-    # Pairing needs the devkit service, and approving it turns SSH on: an address with only SSH
-    # doesn't replace one that can pair.
-    results = [row for row in frame_connect.one_row_per_headset(
-        rows, services, rank=lambda r: (not r["devkit_reachable"], not r["ssh_reachable"], r["ip"] is None))
-        if row["advertised"] or row["source"] == "manual" or answers(row)]
-    # One IP on two ports is one headset if SSH answers on only one of them. So are the addresses
-    # of one announcement: one that both pairs and takes SSH stands for those that can't do both.
-    headset = {ip: n for n, service in enumerate(services) for ip in service["ips"]}
-    reached = open_ips(results)
-    complete = {headset.get(row["ip"]) for row in results if row["ssh_reachable"] and row["devkit_reachable"]} - {None}
-    results = [row for row in results if row["ssh_reachable"] or row["source"] == "manual"
-               or not (row["ip"] in reached or headset.get(row["ip"]) in complete)]
+    # The scan can repeat an address: its last answer counts. A guessed port is only listed if SSH
+    # answers there.
+    latest = {(row["host"], row["port"]): row for row in rows}
+    results = [row for at, row in latest.items() if row["ssh_reachable"] or not targets[at]["guess"] and
+               (row["advertised"] or row["source"] == "manual" or row["devkit_reachable"])]
 
     results.sort(key=lambda r: (
         not r["devkit_reachable"],  # anything can have SSH open
@@ -544,9 +494,6 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
 
     return {
         "candidates": results,
-        # A scan can turn up someone else's headset while a paired one sleeps, so its result
-        # is only filled in for someone who has nothing paired yet.
-        "prefill_scan": not may_be_paired(link, ssh_dir, default_alias),
         "mdns_tool": bool(frame_host.which("dns-sd") or frame_host.which("avahi-browse")),
         "hint": ("No headset answered. Wake it and check that it's on the same network, then rescan, or "
                  "enter its IP address from Steam Frame Quick Settings (Settings -> Internet)."),
