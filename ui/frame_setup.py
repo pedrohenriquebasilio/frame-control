@@ -401,13 +401,13 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
                     add_target(addr["host"], dev_port, source="saved", advertised=False)
 
     # A headset set up on another SSH port keeps it when its address changes, so whatever is
-    # found is tried there too.
-    saved_ports = [p for p in dict.fromkeys(dev.get("port") for dev in (link.reg.devices() if link is not None else ()))
-                   if p and p != default_port]
+    # found is tried there too, and on the usual port.
+    saved = [dev.get("port") for dev in (link.reg.devices() if link is not None else ())]
+    other_ports = [p for p in dict.fromkeys([*saved, 22]) if p and p != default_port]
 
     def add_found(host_val, source, advertised=False):
         add_target(host_val, default_port, source, advertised)
-        for p in saved_ports:
+        for p in other_ports:
             add_target(host_val, p, source, advertised, guess=True)
 
     try:
@@ -472,7 +472,7 @@ def discover_headsets(extra_hosts=(), port=22, devkit_port=DEVKIT_PORT, timeout=
     rows = probe_all(list(targets.items()))
     if not any(map(answers, rows)):
         # Probed again even if tried before (it may have only just woken), as what it was then.
-        hits = [(ip, p) for ip in frame_connect.scan_devkits(devkit_port) for p in (default_port, *saved_ports)]
+        hits = [(ip, p) for ip in frame_connect.scan_devkits(devkit_port) for p in (default_port, *other_ports)]
         for ip, p in hits:
             targets.setdefault((ip, p), {"source": "scan", "advertised": False, "guess": p != default_port})
         rows += probe_all([(at, targets[at]) for at in hits])

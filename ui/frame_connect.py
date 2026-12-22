@@ -437,7 +437,8 @@ def advertised_addresses(paired, ports=(22,)):
         # One headset can be heard on several network cards: the same name, with an address in common.
         if at and not any(service["host"] and service["host"] == s["host"] and set(service["ips"]) & set(s["ips"]) for s in one):
             one.append(service)
-    return found if paired or len(one) > 1 else found[:1]
+    several = len(one) > 1 and len({(resolved_ips(host) or [host])[0] for host, _ in found}) > 1
+    return found if paired or several else found[:1]
 
 
 def named_addresses(paired, ports=(22,)):

@@ -111,8 +111,9 @@ class EveryAddress(unittest.TestCase):
                     mock.patch.object(fs, "_resolve_ip", side_effect=lambda h, p: frame.ip(h)), \
                     mock.patch.object(fs, "_tcp_probe", side_effect=lambda ip, p, t: (bool(frame.open(ip, p)), 1)), \
                     mock.patch.object(fc, "fetch_login", return_value="steamos"), \
+                    mock.patch.object(fs, "threading", types.SimpleNamespace(Thread=NoThread)), \
                     tempfile.TemporaryDirectory() as d:
-                rows = fs.discover_headsets(timeout=1.0, ssh_dir=Path(d) / "ssh", link=link)["candidates"]
+                rows = fs.discover_headsets(timeout=30, ssh_dir=Path(d) / "ssh", link=link)["candidates"]
             listed = [(r["host"], r["port"]) for r in rows]
             self.assertEqual(len(listed), len(set(listed)), rows)
             # Everything announced, on the usual port, and wherever SSH answers on a saved one.
@@ -155,6 +156,41 @@ class EveryAddress(unittest.TestCase):
                 self.assertEqual(found["answered"], any(frame.matches(ip, frame.port) for ip in frame.at), found)
         self.for_every_frame(check)
 
+    def test_find_lists_the_ip_behind_a_saved_name(self):
+        # Nothing is announced: the name is all there is to go on, and its IP can be added too.
+        device = {"id": "d1", "alias": "frame", "port": 22, "addresses": [{"host": "frame.local"}]}
+        link = mock.Mock(state={"network": {"id": "n"}})
+        link.active_device.return_value = device
+        with mock.patch.object(fl, "probe", side_effect=lambda h, p, timeout=3: {
+                "state": "answered" if h == "frame.local" else "unresolved", "ip": V4 if h == "frame.local" else None, "rtt_ms": 1, "detail": "x"}), \
+                mock.patch.object(fl.frame_network, "lan_ips", return_value=[]), \
+                mock.patch.object(fl.frame_network, "neighbour_cache", return_value=""), \
+                mock.patch.object(fl.frame_network, "local_scan_candidates", return_value=[V4]), \
+                mock.patch.object(fl.frame_devices, "pinned_keys", return_value=[("ssh-ed25519", "SHA256:x")]), \
+                mock.patch.object(fl, "matches_pinned_key", return_value=True), \
+                mock.patch.object(fc, "discover_devkit", return_value=[]):
+            found = fl.mdns_find(link)
+        self.assertEqual([(r["host"], r["ip"], r["state"], r["added"]) for r in found["hosts"]],
+                         [("frame.local", V4, "answered", True), (V4, V4, "answered", False)])
+
+    def test_the_wizard_still_tries_the_usual_port_after_a_custom_one(self):
+        # The first search filled in port 2222, so the next one is asked for that port.
+        link = mock.Mock(state={"network": {"id": "n"}})
+        link.reg.devices.return_value = [{"alias": "frame", "port": 2222, "addresses": [{"host": "192.168.1.50"}]}]
+        up = {(V4, 2222), (V4, DEVKIT), ("192.168.1.70", 22)}
+        for scanned in (False, True):
+            ips = [V4, "192.168.1.70"]
+            with self.subTest(scanned=scanned), \
+                    mock.patch.object(fc, "discover_devkit", return_value=[] if scanned else [{"host": None, "ips": [ip]} for ip in ips]), \
+                    mock.patch.object(fc, "scan_devkits", return_value=ips), \
+                    mock.patch.object(fs, "_resolve_ip", side_effect=lambda h, p: None if h == "frame.local" else h), \
+                    mock.patch.object(fs, "_tcp_probe", side_effect=lambda ip, p, t: ((ip, p) in up, 1)), \
+                    mock.patch.object(fc, "fetch_login", return_value="steamos"), \
+                    mock.patch.object(fs, "threading", types.SimpleNamespace(Thread=NoThread)), \
+                    tempfile.TemporaryDirectory() as d:
+                rows = fs.discover_headsets(port=2222, timeout=30, ssh_dir=Path(d) / "ssh", link=link)["candidates"]
+            self.assertEqual({(r["host"], r["port"]) for r in rows if r["ssh_reachable"]}, {(V4, 2222), ("192.168.1.70", 22)})
+
     def test_terminal_setup_asks_every_address_for_the_key(self):
         def check(frame):
             old = fc.join_port("192.168.1.50", frame.port)
@@ -178,6 +214,8 @@ class EveryAddress(unittest.TestCase):
             "one": ([a], {V4: "both", V6: "both"}, V4),
             "one, on two network cards": ([a, {**a, "ips": [V4]}], {V4: "both", V6: "both"}, V4),
             "one, pairing only over IPv6": ([a], {V6: "devkit"}, V6),
+            "one, heard on a second card without an address": ([a, {**a, "ips": []}], {V4: "both"}, "frame.local"),
+            "one, announced under an old and a new name": ([{**a, "ips": [V4]}, {**b, "ips": [V4]}], {V4: "both"}, V4),
             "two": ([a, b], {V4: "both", other: "both"}, None),
             "two, one asleep": ([a, b], {other: "both"}, other),
             "two with one name on two networks": ([a, {"host": "frame.local", "ips": [other]}], {V4: "both", other: "both"}, None),
@@ -188,7 +226,8 @@ class EveryAddress(unittest.TestCase):
         }
         for name, (services, at, expected) in cases.items():
             with self.subTest(name):
-                frame = Frame(None, None, 22)
+                # The name can only be looked up where that's what is being tried.
+                frame = Frame(None, None, 22, name=V4 if expected == "frame.local" else None)
                 frame.at = at
                 with self.terminal(frame, keys=(), services=services), \
                         mock.patch.object(fc, "configured_host", return_value=None):

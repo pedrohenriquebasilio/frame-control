@@ -2163,6 +2163,9 @@ def mdns_find(link, device_id=None):
     for t in threads:
         t.join(8)
     hosts = [r for r in rows if r and (r["advertised"] or r["state"] in ("answered", "refused"))]
+    for r in list(hosts):  # the IP a name leads to is an address of its own, and isn't scanned again
+        if r["state"] == "answered" and r["ip"] and r["ip"] not in [row["host"] for row in hosts]:
+            hosts.append({**r, "host": r["ip"], "advertised": False, "added": r["ip"].lower() in known})
     network = link.state.get("network") or {}
     local = next(iter(frame_network.lan_ips()), None) or network.get("local_ip")
     candidates = frame_network.local_scan_candidates(local, network.get("gateway"), frame_network.neighbour_cache())
