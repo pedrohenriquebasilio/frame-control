@@ -778,9 +778,10 @@
         }
       }
       try {
+        // First, so that a late answer to a stopped pairing is still reported on its own.
+        if (!state.question) state.pairRunId += 1;
         if (hostArg && !await askTerminal(aliasCheck.alias, hostArg)) return;
         cancelPairing(true);
-        state.pairRunId += 1;
         const res = await onTerminalFallback({
           alias: aliasCheck.alias,
           host: hostArg || undefined,

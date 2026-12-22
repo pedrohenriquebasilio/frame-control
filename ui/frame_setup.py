@@ -527,11 +527,11 @@ def terminal_target(host, alias=DEFAULT_ALIAS, ssh_dir=None):
         return {"user": frame_connect.FRAME_USER, "host": host, "port": port}
     blocks = frame_devices.parse_blocks(frame_devices.read_config(_ssh_dir(ssh_dir) / "config"))
     user = next((b["user"] for b in blocks if b["alias"] == alias), None)
-    logins = []
+    logins, fetch_login = [], frame_connect.fetch_login
 
     def ask():  # the headset's own answer wins there too
-        with contextlib.suppress(OSError, http.client.HTTPException, ValueError):
-            logins.append(frame_connect.fetch_login(host, timeout=3))
+        with contextlib.suppress(OSError, http.client.HTTPException, ValueError, RecursionError):
+            logins.append(fetch_login(host, timeout=3))
     # A daemon thread, since looking up a sleeping headset's .local name can take half a minute.
     asking = threading.Thread(target=ask, daemon=True)
     asking.start()

@@ -935,13 +935,11 @@ test("the terminal opens for an address only after a yes to that address", async
     get("setupHost").value = "192.168.1.50:2222";
     let focused = false;
     get("setupTerminalCancel").focus = () => { focused = true; };
-    const before = ctrl.state.pairRunId;
     const shown = await pressTerminal(document, typeof no === "function" ? g => no(g, ctrl) : no);
     assert.deepEqual(shown, ["deck", "192.168.1.50", "2222"], what);
     assert.equal(focused, true, what);
     assert.deepEqual(opened, [], what);
     assert.deepEqual(calls, [["/api/setup/terminal-target", { alias: "frame", host: "192.168.1.50:2222" }]], what);
-    if (no === "setupTerminalCancel") assert.equal(ctrl.state.pairRunId, before);
   }
 });
 
@@ -979,6 +977,29 @@ test("closing or editing while the address is still being checked opens nothing"
   get("setupHost").value = "192.168.1.50";
   await get("setupTerminalBtn").onclick();
   assert.deepEqual([opened, get("setupPairStatus").textContent, get("setupPairStatus").className], [[], "Offline", "sw-status err"]);
+});
+
+test("a late answer to a stopped pairing is still reported while the terminal's question is up", async () => {
+  for (const shown of [false, true]) {
+    const { document } = makeDom();
+    const get = id => document.getElementById(id), notices = [], opened = [];
+    let approve, reply;
+    const ctrl = wizard.mount({ document, storage: makeStorage(), sleep: async () => {},
+      api: path => new Promise(resolve => { path === "/api/setup/terminal-target" ? reply = resolve : approve = resolve; }),
+      onLatePair: text => notices.push(text), onTerminalFallback: args => { opened.push(args); return true; } });
+    await ctrl.open({ host: "192.168.1.50", autoDiscover: false });
+    const pairing = ctrl.pair();
+    get("setupCancelPairBtn").onclick();
+    const pressed = get("setupTerminalBtn").onclick();
+    if (shown) { reply({ user: "steamos", host: "192.168.1.50", port: 22 }); await turn(); }
+    approve({ ok: false, status: "superseded" });
+    await pairing;
+    assert.match(notices[0], /192\.168\.1\.50.*approved/i);
+    if (!shown) { reply({ user: "steamos", host: "192.168.1.50", port: 22 }); await turn(); }
+    get("setupTerminalGo").onclick();
+    await pressed;
+    assert.deepEqual([notices.length, opened.length], [1, 1]);
+  }
 });
 
 test("without an address the terminal opens at once and looks for the Frame itself", async () => {
