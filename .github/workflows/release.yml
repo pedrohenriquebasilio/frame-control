@@ -84,21 +84,24 @@ jobs:
           node-version: "24"
       # Only a tagged build uploads, so v0.4.79's was the first to need gh on our own
       # Mac, and failed there after building. Pull request builds run this check too.
+      # List what the later steps and the scripts they call run, except what they install.
       - name: Check the tools later steps need
         shell: bash
         run: |
-          tools=(gh git node)
+          tools=(gh git node npm sh grep mktemp rm sleep)
           case "$RUNNER_OS" in
-            macOS) tools+=(python3 lipo hdiutil ditto) ;;
-            Linux) tools+=(python3 xvfb-run) ;;
-            Windows) tools+=(python) ;;
+            macOS) tools+=(python3 tar tee mv mkdir dirname find uname xcrun lipo hdiutil ditto) ;;
+            Linux) tools+=(python3 tar unzip xvfb-run) ;;
+            Windows) tools+=(python cygpath pwsh) ;;
           esac
           missing=()
           for tool in "${tools[@]}"; do
-            command -v "$tool" >/dev/null || missing+=("$tool")
+            # Without a runnable match, bash settles for a file that can't be run.
+            path=$(type -P "$tool") && [[ -x "$path" ]] || missing+=("$tool")
           done
+          [[ " ${missing[*]} " == *" gh "* ]] || gh --version >/dev/null || missing+=(gh)
           if [[ ${#missing[@]} -gt 0 ]]; then
-            echo "missing on this runner: ${missing[*]}" >&2
+            echo "missing on this runner, or can't run: ${missing[*]}" >&2
             exit 1
           fi
       # PC in the headset (Experimental, Windows only): our capture adapter and

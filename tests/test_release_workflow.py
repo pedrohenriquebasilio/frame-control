@@ -10,6 +10,7 @@ Run: python3 -m unittest discover -s tests
 import sandbox  # noqa: F401  (first: keeps tests off real data and services)
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -50,29 +51,40 @@ def release(rid, tag_name, name="Frame Control 9.8.7", draft=True):
 
 @unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "needs POSIX bash")
 class ToolsStep(unittest.TestCase):
+    COMMON = ["gh", "git", "node", "npm", "sh", "grep", "mktemp", "rm", "sleep"]
     NEEDED = {
-        "macOS": ["gh", "git", "node", "python3", "lipo", "hdiutil", "ditto"],
-        "Linux": ["gh", "git", "node", "python3", "xvfb-run"],
-        "Windows": ["gh", "git", "node", "python"],
+        "macOS": COMMON + ["python3", "tar", "tee", "mv", "mkdir", "dirname", "find", "uname",
+                           "xcrun", "lipo", "hdiutil", "ditto"],
+        "Linux": COMMON + ["python3", "tar", "unzip", "xvfb-run"],
+        "Windows": COMMON + ["python", "cygpath", "pwsh"],
     }
 
-    def run_step(self, runner, tools):
+    def run_step(self, runner, tools, unusable=None, broken=None):
         with tempfile.TemporaryDirectory() as tmp:
             for name in tools:
                 tool = Path(tmp) / name
-                tool.write_text("#!/bin/sh\n")
-                tool.chmod(0o755)
+                tool.write_text("#!/bin/sh\nexit %d\n" % (name == broken))
+                tool.chmod(0o644 if name == unusable else 0o755)
             return subprocess.run([shutil.which("bash"), "--noprofile", "--norc", "-eo", "pipefail", "-c",
                                    step_script(TOOLS_STEP)], env={"PATH": tmp, "RUNNER_OS": runner},
                                   capture_output=True, text=True, timeout=10)
 
-    def test_names_the_missing_tool(self):
+    def assert_names(self, result, tool):
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stderr, f"missing on this runner, or can't run: {tool}\n")
+
+    def test_names_a_tool_that_is_missing_or_not_executable(self):
         for runner, needed in self.NEEDED.items():
-            for missing in needed:
-                with self.subTest(runner=runner, missing=missing):
-                    result = self.run_step(runner, [tool for tool in needed if tool != missing])
-                    self.assertEqual(result.returncode, 1, result.stderr)
-                    self.assertEqual(result.stderr, f"missing on this runner: {missing}\n")
+            for tool in needed:
+                with self.subTest(runner=runner, missing=tool):
+                    self.assert_names(self.run_step(runner, [name for name in needed if name != tool]), tool)
+                with self.subTest(runner=runner, not_executable=tool):
+                    self.assert_names(self.run_step(runner, needed, unusable=tool), tool)
+
+    def test_names_a_gh_that_does_not_start(self):
+        for runner, needed in self.NEEDED.items():
+            with self.subTest(runner=runner):
+                self.assert_names(self.run_step(runner, needed, broken="gh"), "gh")
 
     def test_passes_with_every_tool(self):
         for runner, needed in self.NEEDED.items():
@@ -81,13 +93,24 @@ class ToolsStep(unittest.TestCase):
                 self.assertEqual((result.returncode, result.stderr), (0, ""))
 
     def test_runs_before_anything_is_built_and_on_pull_requests(self):
-        lines = [line.strip() for line in WORKFLOW.read_text().splitlines()]
+        source = WORKFLOW.read_text().splitlines()
+        lines = [line.strip() for line in source]
         at = lines.index(TOOLS_STEP)
         self.assertLess(lines.index("build:"), at)
         self.assertLess(at, lines.index("- name: Windows PC streaming libraries"))
         self.assertLess(at, lines.index("- name: Build"))
-        step = lines[at:lines.index("run: |", at)]
-        self.assertFalse([line for line in step if line.startswith(("if:", "continue-on-error:"))])
+        # The whole step, since a key can also follow the script: nothing may skip or excuse it.
+        indent = source[at].index("-")
+        keys = []
+        for line in source[at + 1:]:
+            depth = len(line) - len(line.lstrip())
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            if depth <= indent:
+                break
+            if depth == indent + 2:
+                keys.append(line.split(":")[0].strip())
+        self.assertEqual(keys, ["shell", "run"])
 
 
 @unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "needs POSIX bash")
@@ -228,7 +251,7 @@ class InstallerOutputsStep(unittest.TestCase):
 @unittest.skipUnless(os.name != "nt" and shutil.which("bash") and shutil.which("jq"),
                      "needs a POSIX bash and jq; Actions runs this step under bash")
 class UploadStep(unittest.TestCase):
-    def run_step(self, releases, error=None):
+    def run_step(self, releases, error=None, path=None):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             workflow_checkout(d)
@@ -237,13 +260,13 @@ class UploadStep(unittest.TestCase):
             (d / "releases.json").write_text(json.dumps(releases))
             (d / "artifact.exe").write_bytes(b"installer")
             (d / "artifact.zip").write_bytes(b"portable")
-            env = dict(os.environ, PATH="%s:%s" % (FAKEGH, os.environ["PATH"]),
+            env = dict(os.environ, PATH=path or "%s:%s" % (FAKEGH, os.environ["PATH"]),
                        FAKEGH_RELEASES=str(d / "releases.json"), FAKEGH_TAGS="v9.8.7",
                        FAKEGH_LOG=str(d / "log"), FAKEGH_ALLOW_RELEASE_UPLOAD="1",
                        GITHUB_REF_NAME="v9.8.7", GH_REPO="saphid/frame-control", **writer_remote(d))
             if error:
                 env["FAKEGH_UPLOAD_ERROR"] = error
-            p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(d / "step.sh")],
+            p = subprocess.run([shutil.which("bash"), "--noprofile", "--norc", "-eo", "pipefail", str(d / "step.sh")],
                                cwd=d, env=env, capture_output=True, text=True, timeout=30)
             log = [json.loads(line) for line in (d / "log").read_text().splitlines()]
             return p, log
@@ -253,6 +276,20 @@ class UploadStep(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(len([c for c in log if c[:2] == ["release", "upload"]]), 1)
         self.assertFalse(any(c[:3] == ["api", "-X", "PATCH"] for c in log))
+
+    def test_upload_needs_only_the_tools_checked_before_the_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ToolsStep.COMMON + ["python3"]:
+                real = str(FAKEGH / "gh") if name == "gh" else shutil.which(name)
+                if real:  # Only the step itself gets the short PATH, not what its tools run.
+                    tool = Path(tmp) / name
+                    tool.write_text('#!/bin/sh\nPATH=%s exec %s "$@"\n' % (
+                        shlex.quote(os.environ["PATH"]), shlex.quote(real)))
+                    tool.chmod(0o755)
+            p, log = self.run_step([release(42, "untagged-abc")], path=tmp)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("not found", p.stderr)
+        self.assertEqual(len([c for c in log if c[:2] == ["release", "upload"]]), 1)
 
     def test_untagged_draft_is_reassociated_then_uploaded(self):
         p, log = self.run_step([release(42, "untagged-abc")])
