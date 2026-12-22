@@ -3000,6 +3000,9 @@ class ServerImportedEndpointGuardTests(unittest.TestCase):
 
 # ---- Minimal stdlib Chrome DevTools Protocol driver for real UI E2E ---------
 
+SLOW = 60  # seconds to wait for something that has to come: a busy computer may need many times the usual second
+
+
 class _CdpPage:
     def __init__(self, ws_url, timeout=20):
         host_port, path = ws_url[len("ws://"):].split("/", 1)
@@ -3159,7 +3162,7 @@ class _CdpPage:
             raise RuntimeError(f"JS exception: {res['exceptionDetails']}")
         return res.get("result", {}).get("value")
 
-    def wait_for(self, expr, timeout=15):
+    def wait_for(self, expr, timeout=SLOW):
         deadline = time.monotonic() + timeout
         last = None
         while time.monotonic() < deadline:
@@ -3171,24 +3174,46 @@ class _CdpPage:
                 time.sleep(min(0.1, remaining))
         raise AssertionError(f"Timed out waiting for JS condition: {expr} (last={last!r})")
 
+    def reload(self):
+        # The old page answers until the new one is there, so it carries a mark.
+        self.eval("window.beforeReload = true")
+        self.call("Page.reload", {"ignoreCache": True})
+        self.wait_for("!window.beforeReload && document.readyState === 'complete'")
+
     def screenshot(self, path):
         res = self.call("Page.captureScreenshot", {"format": "png"})
         Path(path).write_bytes(base64.b64decode(res["data"]))
 
-    def click(self, selector):
-        # A DOM click also works on hidden or covered buttons. Hit-test the rendered control.
-        point = self.wait_for(f"""(() => {{
-            const el = document.querySelector({json.dumps(selector)});
-            if (!el || el.disabled) return;
-            el.scrollIntoView({{block: 'center', behavior: 'instant'}});
-            const rect = el.getBoundingClientRect();
-            const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
-            if (el.contains(document.elementFromPoint(x, y))) return {{x, y}};
-        }})()""")
-        for event in ("mousePressed", "mouseReleased"):
-            self.call("Input.dispatchMouseEvent", {
-                "type": event, "button": "left", "clickCount": 1, **point,
-            })
+    def click(self, selector, timeout=SLOW):
+        # A DOM click also works on hidden or covered buttons, so press where the rendered control is, once it stands
+        # still. A list that appears above it between press and release still takes the click: then press again. A
+        # control that was clicked says so, and isn't clicked twice.
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            point = self.wait_for(f"""(async () => {{
+                const find = () => {{
+                    const el = document.querySelector({json.dumps(selector)});
+                    if (!el || el.disabled) return;
+                    el.scrollIntoView({{block: 'center', behavior: 'instant'}});
+                    const rect = el.getBoundingClientRect();
+                    const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+                    if (el.contains(document.elementFromPoint(x, y))) return {{el, x, y}};
+                }};
+                const before = find();
+                await new Promise(done => setTimeout(done, 100));
+                const now = find();
+                if (!before || !now || before.el !== now.el || before.x !== now.x || before.y !== now.y) return;
+                window.testClicked = false;
+                now.el.addEventListener('click', () => {{ window.testClicked = true; }}, {{capture: true, once: true}});
+                return {{x: now.x, y: now.y}};
+            }})()""", timeout=max(0.1, deadline - time.monotonic()))
+            for event in ("mousePressed", "mouseReleased"):
+                self.call("Input.dispatchMouseEvent", {
+                    "type": event, "button": "left", "clickCount": 1, **point,
+                })
+            if self.eval("window.testClicked !== false"):  # or it opened another page
+                return
+        raise AssertionError(f"{selector} moved away from every click")
 
 
 def _free_port():
@@ -4060,7 +4085,7 @@ sys.exit(p.returncode)
             page = None
             try:
                 # Wait for ui/server.py
-                srv_deadline = time.monotonic() + 15
+                srv_deadline = time.monotonic() + SLOW
                 while time.monotonic() < srv_deadline:
                     if srv.poll() is not None:
                         server_log.seek(0)
@@ -4100,7 +4125,7 @@ sys.exit(p.returncode)
                     start_new_session=True,
                 )
                 ws_url = None
-                cdp_deadline = time.monotonic() + 20
+                cdp_deadline = time.monotonic() + SLOW
                 while time.monotonic() < cdp_deadline:
                     if chrome.poll() is not None:
                         chrome_log.seek(0)
@@ -4137,7 +4162,7 @@ sys.exit(p.returncode)
                 page.call("Emulation.setDeviceMetricsOverride", {
                     "width": 1280, "height": 900, "deviceScaleFactor": 1, "mobile": False,
                 })
-                page.call("Page.reload", {"ignoreCache": True})
+                page.reload()
 
                 # 1. BEFORE import: Apps -> Installed shows only FC Managed App; external apps are invisible!
                 page.wait_for("document.querySelector('#andApps')?.textContent?.includes('FC Managed App')")
@@ -4176,7 +4201,7 @@ sys.exit(p.returncode)
                 page.wait_for("!document.getElementById('existingImportDlg').open && document.querySelectorAll('[data-imp-card]').length >= 3")
 
                 # 5. FULL PAGE RELOAD: verify imported apps persist in the normal Apps -> Installed library!
-                page.call("Page.reload", {"ignoreCache": True})
+                page.reload()
                 page.wait_for("document.querySelector('#andApps')?.textContent?.includes('Quest Media Player') && document.querySelector('#andApps')?.textContent?.includes('Heroic Games')")
                 after_text = page.eval("document.querySelector('#andApps').textContent")
                 self.assertIn("FC Managed App", after_text)
@@ -4244,7 +4269,7 @@ sys.exit(p.returncode)
                 page.wait_for("!document.getElementById('installedDetail').open && !document.getElementById('andApps').textContent.includes('Heroic Games')")
 
                 # Reload page: Heroic Games stays removed, Quest Media Player stays persisted!
-                page.call("Page.reload", {"ignoreCache": True})
+                page.reload()
                 page.wait_for("document.querySelector('#andApps')?.textContent?.includes('Quest Media Player')")
                 reloaded_text = page.eval("document.querySelector('#andApps').textContent")
                 self.assertNotIn("Heroic Games", reloaded_text)
@@ -4383,7 +4408,7 @@ sys.exit(p.returncode)
             chrome = None
             page = None
             try:
-                srv_deadline = time.monotonic() + 15
+                srv_deadline = time.monotonic() + SLOW
                 while time.monotonic() < srv_deadline:
                     if srv.poll() is not None:
                         server_log.seek(0)
@@ -4430,7 +4455,7 @@ sys.exit(p.returncode)
                     stdout=chrome_log, stderr=chrome_log, start_new_session=True,
                 )
                 ws_url = None
-                cdp_deadline = time.monotonic() + 20
+                cdp_deadline = time.monotonic() + SLOW
                 while time.monotonic() < cdp_deadline:
                     try:
                         active_port = (profile_dir / "DevToolsActivePort").read_text(encoding="utf-8").splitlines()[0]
@@ -4453,6 +4478,35 @@ sys.exit(p.returncode)
                 page = _CdpPage(ws_url)
                 page.call("Page.enable")
 
+                def switch_to(device):
+                    """Switch as a person does. The server refuses while a list is still being read, and only then is it
+                    asked again: a page that ignores the switch, or any other answer, fails the test."""
+                    deadline = time.monotonic() + SLOW
+                    while True:
+                        said = page.eval(f"""(async () => {{
+                            const real = window.fetch;
+                            let answered;
+                            const answer = new Promise(done => {{ answered = done; }});
+                            window.fetch = async (url, options) => {{
+                                const reply = await real(url, options);
+                                if (url === '/api/devices' && options?.body && JSON.parse(options.body).action === 'use')
+                                    answered(reply.ok ? '' : (await reply.clone().json()).error);
+                                return reply;
+                            }};
+                            try {{
+                                const sel = document.getElementById('devSel');
+                                sel.value = {device!r};
+                                sel.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                                return await Promise.race([answer,
+                                    new Promise(done => setTimeout(done, 15000, 'the page asked for no switch, or got no answer'))]);
+                            }} finally {{ window.fetch = real; }}
+                        }})()""")
+                        if not said:
+                            return
+                        self.assertRegex(said, "^Wait for what's running on ")
+                        self.assertLess(time.monotonic(), deadline, said)
+                        time.sleep(0.2)
+
                 # 1. Direct open #sideloaded shows Heroic Games without visiting #apps
                 page.wait_for(
                     "document.getElementById('sideloaded')?.hidden === false"
@@ -4461,7 +4515,7 @@ sys.exit(p.returncode)
                 )
 
                 # 2. Full browser reload while staying on #sideloaded preserves Heroic Games!
-                page.call("Page.reload", {"ignoreCache": True})
+                page.reload()
                 page.wait_for(
                     "document.getElementById('sideloaded')?.hidden === false"
                     " && document.getElementById('importedShortcutsList')?.hidden === false"
@@ -4481,11 +4535,7 @@ sys.exit(p.returncode)
                 )
                 self.assertTrue(dev_a_id and dev_b_id and dev_a_id != dev_b_id, (dev_a_id, dev_b_id))
                 ssh_log.write_text("", encoding="utf-8")
-                page.eval(f"""(() => {{
-                    const sel = document.getElementById('devSel');
-                    sel.value = {dev_b_id!r};
-                    sel.dispatchEvent(new Event('change', {{ bubbles: true }}));
-                }})()""")
+                switch_to(dev_b_id)
                 page.wait_for(
                     f"window.connDevice === {dev_b_id!r}"
                     " && window.frameConnectionUI?.link?.s?.phase === 'connected'"
@@ -4499,11 +4549,7 @@ sys.exit(p.returncode)
 
                 # 4. Switch BACK to Headset A while staying on #sideloaded -> Heroic Games reappears!
                 page.wait_for(f"window.frameConnectionUI?.dv?.list?.some(d => d.id === {dev_a_id!r} && !d.active)")
-                page.eval(f"""(() => {{
-                    const sel = document.getElementById('devSel');
-                    sel.value = {dev_a_id!r};
-                    sel.dispatchEvent(new Event('change', {{ bubbles: true }}));
-                }})()""")
+                switch_to(dev_a_id)
                 page.wait_for(
                     f"window.connDevice === {dev_a_id!r}"
                     " && window.frameConnectionUI?.link?.s?.phase === 'connected'"

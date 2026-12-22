@@ -137,8 +137,9 @@ assert.equal(denied.call('jobsRunning'),0);
 pending=denied.change();const switchingId=denied.posts.at(-1).body.requestId;
 denied.take('/api/decky/plugin').resolve({job:switchingId});
 const polling=await denied.next('/api/job?id='+switchingId);
-denied.ctx.window.connDevice='another-private-frame';polling.resolve({done:true,queued:false,result:{}});
-await denied.endRefresh(pending);denied.assertLocked();
+denied.ctx.window.connDevice='another-private-frame';denied.call('headsetSwitches++');polling.resolve({done:true,queued:false,result:{}});
+await pending;assert.equal(denied.requests.length,0);  // the other headset isn't this job's to read
+await denied.refresh();denied.assertLocked();
 assert.equal(denied.$('deckyPluginJobCheck').disabled,true);
 denied.ctx.window.connDevice='private-frame';pending=denied.call('checkDesktopDeckyJob()');
 (await denied.next('/api/job?id='+switchingId)).resolve({done:true,queued:false,result:{}});

@@ -172,6 +172,7 @@ from server_ssh import (  # noqa: E402
     push_file,
     queue_action,
     queue_job,
+    reading,
     repair_ssh_config,
     route,
     ssh,
@@ -3160,7 +3161,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/extensions":
                 self.send_json(frame_extensions.list_extensions())
             elif path == "/api/decky":
-                self.send_json(frame_decky.status(ssh))
+                with reading(self.headers.get("X-Frame-Device")):
+                    answer = frame_decky.status(ssh)
+                self.send_json(answer)
             elif path == "/api/decky/panel-status":
                 self.send_json(frame_decky.panel_status(ssh))
             elif path == "/api/decky/store":
@@ -3193,7 +3196,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/headset":
                 if LOCAL:
                     raise Failure("Manage this panel from Frame Control on your computer", 400)
-                self.send_json(frame_headset.status(ssh))
+                with reading(self.headers.get("X-Frame-Device")):
+                    answer = frame_headset.status(ssh)
+                self.send_json(answer)
             elif path.startswith("/extension/"):
                 parts = path.split("/")
                 if len(parts) != 4:
@@ -3405,7 +3410,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/android/catalog":
                 self.send_json({"apps": frame_catalog.catalog()})
             elif path == "/api/vr/utilities":
-                self.send_json(frame_utilities.catalogue(steam_frame("utilities")["utilities"], frame_compat_db.load()))
+                with reading(self.headers.get("X-Frame-Device")):
+                    answer = frame_utilities.catalogue(steam_frame("utilities")["utilities"], frame_compat_db.load())
+                self.send_json(answer)
             elif path == "/api/macview":
                 self.send_json(macview_state(parse_qs(url.query)))
             elif path == "/api/telemetry":
