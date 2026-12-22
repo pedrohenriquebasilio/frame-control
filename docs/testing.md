@@ -106,7 +106,9 @@ repository and kills that job's process, because GitHub's runner still runs `if:
 after a failed hook. Install the hook outside the checkout, so a pull request can't change the copy
 in use, and point `ACTIONS_RUNNER_HOOK_JOB_STARTED` in the runner's `.env` at it.
 
-The Mac needs Xcode with an iOS Simulator runtime and `xcodegen`. `setup-python` can't install Python
+The Mac needs Xcode with an iOS Simulator runtime, plus `xcodegen` and `gh` in a folder on the
+runner's `PATH`. Only a tagged build uses `gh`, to upload its installers, so `release.yml` checks for
+it before every build. `setup-python` can't install Python
 there without an administrator, so put a Python 3.12 environment in the runner's tool cache, where it
 looks first. From the runner's folder, with `<version>` from `python3.12 -V`:
 
