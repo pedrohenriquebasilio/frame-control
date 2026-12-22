@@ -232,6 +232,7 @@ final class FrameSearchTests: XCTestCase {
         XCTAssertEqual(ours.frames.map(\.name), ["frame #2"])
     }
 
+    #if !NATIVE_CONTRACT_STANDALONE  // that build leaves out FrameFinder.swift
     /// Leaving and reopening the app replaces the attempt whose one scan is still running.
     @MainActor
     func testAReplacedAttemptsScanLeavesTheNextOneItsOwn() async {
@@ -249,6 +250,7 @@ final class FrameSearchTests: XCTestCase {
         let soonAfter = await scan(current: true)
         XCTAssertEqual(soonAfter, [], "At most once a minute")
     }
+    #endif
 
     func testReplacedSearchStopsBeforeUsingItsAnswer() async {
         var state = FrameSearchState()
