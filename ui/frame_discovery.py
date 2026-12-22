@@ -111,11 +111,7 @@ def scan_devkits(port=DEVKIT_PORT):
     service answers."""
     if on_the_frame():
         return []
-    here = frame_network.scan_ips()
-    if not here:
-        return []
-    gateway, neighbours = frame_network.gateway()[0], frame_network.neighbour_cache()
-    ips = list(dict.fromkeys(ip for local in here for ip in frame_network.local_scan_candidates(local, gateway, neighbours)))
+    ips = frame_network.setup_scan_candidates()
     with ThreadPoolExecutor(max_workers=64) as pool:
         hits = pool.map(lambda ip: has_devkit(ip, port), ips)
         return [ip for ip, hit in zip(ips, hits) if hit]

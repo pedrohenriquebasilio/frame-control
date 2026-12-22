@@ -256,22 +256,22 @@ def local_ip(towards="192.0.2.1"):
         return None
 
 
-# Virtual machines, containers and tunnels: nobody's headset is on these.
-REAL_NIC = re.compile(r"(en|eth|wl|ww|br\d|bond|team|usb)")
-VIRTUAL_NIC = re.compile(r"(lo|utun|tun|tap|wg|tailscale|zt|ppp|docker|veth|br-|virbr|vmnet|vmenet|bridge\d|gif|stf|awdl|llw)")
+# Interfaces of tunnels and VPNs that go by a usual name, and of virtual machines and containers.
+TUNNEL = re.compile(r"(utun|tun|tap|wg|tailscale|zt|feth|ppp|ipsec|gif|stf)")
+CONTAINER = re.compile(r"(lo|docker|veth|br-|virbr|vmnet|vmenet|bridge\d|awdl|llw)")
 
 
-def parse_lan_addresses(text):
-    """[(IPv4, whether the interface has a network card's usual name)] from macOS `ifconfig` or
-    Linux `ip -4 -o addr show`. Known tunnels are left out, but any VPN can name its own."""
-    out, name = [], ""
+def parse_interfaces(text):
+    """[(IPv4, interface, whether it's a tunnel)] from macOS `ifconfig` or Linux `ip -4 addr show`. Both
+    print an interface's flags. A tunnel, whatever its name, is point to point or has no neighbours."""
+    out, name, flags = [], "", set()
     for line in text.splitlines():
-        m = re.match(r"(?:\d+:\s+)?([^\s:]+)[:\s]", line)
+        m = re.match(r"(?:\d+: )?([^\s:@]+)[^\s:]*: .*?<([^>]*)>", line)
         if m:
-            name = m.group(1)
-        m = re.search(r"\binet (\d+\.\d+\.\d+\.\d+)", line)
-        if m and not VIRTUAL_NIC.match(name) and "-->" not in line:
-            out.append((m.group(1), bool(REAL_NIC.match(name))))
+            name, flags = m.group(1), set(m.group(2).split(","))
+        m = re.match(r"\s+inet (\d+\.\d+\.\d+\.\d+)", line)
+        if m:
+            out.append((m.group(1), name, bool(flags & {"POINTOPOINT", "NOARP"} or TUNNEL.match(name))))
     return out
 
 
@@ -280,48 +280,48 @@ WINDOWS_LAN = ("Get-NetAdapter -Physical | Where-Object Status -eq Up | "
                "Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object IPAddress")
 
 
-def _lan():
-    """(this computer's address on the default route or None, [(IPv4, whether it's a network card's)]).
-    That's its address towards the router: a VPN usually takes the traffic to the internet with routes
-    of its own, and leaves the router's in place."""
-    router = gateway()[0]
-    default = local_ip(router) if router else None
-    if not default or is_tailscale(default):
-        default = local_ip()
+def _interfaces():
+    """parse_interfaces for this computer. On Windows, whatever isn't a network card counts as a tunnel."""
     if frame_host.WINDOWS:
         cards = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_LAN], timeout=8).split()
         try:
             found = socket.gethostbyname_ex(socket.gethostname())[2]
         except OSError:
             found = []
-        rows = [(ip, True) for ip in cards] + [(ip, False) for ip in found if ip not in cards]
-    else:
-        rows = parse_lan_addresses(run(["ifconfig"] if frame_host.MAC else ["ip", "-4", "-o", "addr", "show"]))
+        return [(ip, "", False) for ip in cards] + [(ip, "", True) for ip in found if ip not in cards]
+    rows = parse_interfaces(run(["ifconfig"] if frame_host.MAC else ["ip", "-4", "addr", "show"]))
+    # Linux tells a VPN's Ethernet-like tap interface apart too.
+    return [(ip, name, tunnel or os.path.exists(f"/sys/class/net/{name}/tun_flags")) for ip, name, tunnel in rows]
 
-    def usable(text):
-        ip = _ipv4(text)
-        return ip and ip.is_private and not (ip.is_loopback or ip.is_link_local or is_tailscale(text))
-    return default if usable(default) else None, [row for row in rows if usable(row[0])]
+
+def _towards_router():
+    """(this computer's address on the network that Find on this network scans, the router's)."""
+    router = gateway()[0]
+    return (local_ip(router) if router else None) or local_ip(), router
+
+
+def setup_scan_candidates():
+    """What the setup wizard scans, which it does without being asked: the network that Find on this
+    network scans, but never one behind a VPN or another tunnel. That can be other people's computers."""
+    local, router = _towards_router()
+    if not any(ip == local and not tunnel for ip, _, tunnel in _interfaces()):
+        return []
+    return local_scan_candidates(local, router, neighbour_cache())
 
 
 def lan_ips():
-    """This computer's private IPv4 addresses on its own networks. The default route's is always the
-    first, whatever its interface is called: a bridge can carry the real network. Then network cards."""
-    default, rows = _lan()
-    found = [ip for ip, _ in sorted(rows, key=lambda row: not row[1])]
-    return list(dict.fromkeys([default, *found] if default else found))[:8]
-
-
-def scan_ips():
-    """The addresses whose networks a scan covers: the first of lan_ips. If that isn't a network
-    card's, a VPN may have taken the default route, so the first card's network is scanned as well."""
-    default, rows = _lan()
-    cards = [ip for ip, card in rows if card]
-    if default in cards:
-        return [default]
-    if default:
-        return [default, *cards[:1]]
-    return cards[:1] or [ip for ip, _ in rows[:1]]
+    """This computer's private IPv4 addresses on its own links, where the built-in mDNS query is sent. The
+    one towards the router comes first. This only asks a question there: it's not what gets scanned."""
+    rows = _interfaces()
+    found = [_towards_router()[0], *(ip for ip, name, tunnel in rows if not tunnel and not CONTAINER.match(name))]
+    if frame_host.WINDOWS:
+        found += [ip for ip, _, _ in rows]
+    out = []
+    for text in found:
+        ip = _ipv4(text)
+        if ip and ip.is_private and not (ip.is_loopback or ip.is_link_local or is_tailscale(text)) and text not in out:
+            out.append(text)
+    return out[:8]
 
 
 def _ipv4(text):

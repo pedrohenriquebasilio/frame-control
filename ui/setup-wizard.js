@@ -53,7 +53,7 @@
       const end = text.indexOf(']');
       if (end <= 1) return { ok: false, host: text, embeddedPort: null, error: 'Enter a valid IPv6 address.' };
       host = text.slice(1, end);
-      if (!host.includes(':')) {
+      if (!/^[0-9a-f:.]*:[0-9a-f:.]*:[0-9a-f:.]*(%.+)?$/i.test(host)) {
         return { ok: false, host: text, embeddedPort: null, error: 'Enter a valid IPv6 address.' };
       }
       const rest = text.slice(end + 1);
@@ -83,11 +83,12 @@
     return { ok: true, host, embeddedPort, error: null };
   }
 
-  // What setup in a terminal is given for an address, and the host and port it then connects to. It
-  // takes a port after a name or an IPv4 address, not after an IPv6 one.
+  // What setup in a terminal is given for an address, and the host and port that it reads from that
+  // (split_port in frame_connect.py). It takes no port after an IPv6 address.
   function terminalTarget(host, port) {
-    const v6 = host.includes(':');
-    return { arg: v6 || port === 22 ? host : `${host}:${port}`, host, port: v6 ? 22 : port };
+    const arg = host.includes(':') || port === 22 ? host : `${host}:${port}`;
+    const read = /^([^:]+):(\d+)$/.exec(arg);
+    return { arg, host: read ? read[1] : arg, port: read ? Number(read[2]) : 22 };
   }
 
   function candidateRows(candidates, selectedHost, selectedPort) {

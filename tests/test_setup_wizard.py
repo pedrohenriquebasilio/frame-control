@@ -1245,6 +1245,32 @@ class SetupServerEndpointsTests(unittest.TestCase):
                     says = subprocess.run(["ssh", "-F", str(Path(d) / "config"), "-G", *args[1:-1]], capture_output=True, text=True, check=True).stdout
                     self.assertTrue({f"hostname {target['host'].lower()}", f"port {target['port']}"} <= set(says.splitlines()), says[:300])
 
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_the_question_reads_an_address_as_the_terminal_does(self):
+        """Everything the address and port fields accept: the question shows what frame_connect makes of the text
+        it's given, and an address in brackets has to be an IPv6 one."""
+        names = ["192.168.1.60", "frame.local", "frame", "den.local", "fd00::60", "fe80::1%en0", "::1", "2001:db8::1:2222", "::ffff:192.168.1.60", "a1:b2", "fd00:60", "10.0.0.1%x"]
+        forms = ["{}", "[{}]", "{}:2222", "[{}]:2222", "[{}:2222]", "[{}:2222]:2200", " {} ", "{}:", "[{}", "{}]", "{}:22", "{}:0", "{}:99999", "[{}]:", "[[{}]]", "{}:02222"]
+        typed = [[form.format(name), port] for form in forms for name in names for port in ("22", "2222", "", "x")]
+        node = subprocess.run(["node", "-e", """
+            const w = require(process.argv[1]);
+            console.log(JSON.stringify(JSON.parse(process.argv[2]).map(([host, port]) => {
+              const h = w.validateHost(host), p = w.validatePort(port);
+              return h.ok ? w.terminalTarget(h.host, h.embeddedPort ?? (p.ok ? p.port : 22)) : null;
+            })))""", str(ROOT / "ui" / "setup-wizard.js"), json.dumps(typed)], capture_output=True, text=True, check=True)
+        accepted = 0
+        for (host, port), target in zip(typed, json.loads(node.stdout)):
+            with self.subTest(host=host, port=port):
+                if target is None:
+                    continue
+                accepted += 1
+                self.assertEqual(fc.split_port(target["arg"]), (target["host"], target["port"]))
+                if host.strip().startswith("["):
+                    self.assertGreater(target["host"].count(":"), 1)
+        self.assertGreater(accepted, 200)
+        for host in ("[192.168.1.60:2222]", "[den.local:2222]", "[192.168.1.60]", "[den.local]:2222", "[fd00:60]"):
+            self.assertIsNone(json.loads(node.stdout)[typed.index([host, "22"])], host)
+
     def test_a_scanned_device_is_marked_whatever_is_set_up(self):
         """The page never fills in a device marked "scan", so nothing here has to work out whether
         a headset is already set up. Hand-written SSH entries included, with and without HostName."""

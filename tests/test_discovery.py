@@ -88,19 +88,12 @@ class Discovery(unittest.TestCase):
                 connect.assert_not_called()
             browse.assert_called_once()
 
-    def test_scan_keeps_only_devkits_on_the_bounded_list(self):
-        with mock.patch.object(find.frame_network, "scan_ips", return_value=["192.168.1.9"]), \
-                mock.patch.object(find.frame_network, "gateway", return_value=("192.168.1.1", "en0")), \
-                mock.patch.object(find.frame_network, "neighbour_cache", return_value=""), \
-                mock.patch.object(find, "has_devkit", side_effect=lambda ip, port: ip == "192.168.1.50") as opened:
+    def test_scan_keeps_only_devkits(self):
+        ips = ["192.168.1.50", "192.168.1.51"]
+        with mock.patch.object(find.frame_network, "setup_scan_candidates", return_value=ips), \
+                mock.patch.object(find, "has_devkit", side_effect=lambda ip, port: ip == "192.168.1.50") as asked:
             self.assertEqual(find.scan_devkits(), ["192.168.1.50"])
-            self.assertLessEqual(opened.call_count, 254)
-            self.assertTrue(all(c.args[0].startswith("192.168.1.") for c in opened.call_args_list))
-            opened.reset_mock()
-            for ips in ([], ["100.100.1.2"], ["8.8.8.8"]):  # none, Tailscale, public
-                with mock.patch.object(find.frame_network, "scan_ips", return_value=ips):
-                    self.assertEqual(find.scan_devkits(), [])
-            opened.assert_not_called()
+            self.assertEqual(sorted(c.args[0] for c in asked.call_args_list), ips)
 
     def test_a_scan_hit_must_be_a_devkit_service(self):
         replies = {b'{"login": "steamos"}': True, b'{"login": "root"}': True, b"{}": False, b"[]": False, b"not json": False,

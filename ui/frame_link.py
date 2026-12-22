@@ -2165,9 +2165,8 @@ def mdns_find(link, device_id=None):
         if r["ip"] not in [row["host"] for row in hosts]:
             hosts.append({**r, "host": r["ip"], "advertised": False, "added": r["ip"].lower() in known})
     network = link.state.get("network") or {}
-    neighbours = frame_network.neighbour_cache()
-    candidates = list(dict.fromkeys(ip for local in frame_network.scan_ips() or [network.get("local_ip")]
-                                    for ip in frame_network.local_scan_candidates(local, network.get("gateway"), neighbours)))
+    local = network.get("local_ip") or frame_network.local_ip()
+    candidates = frame_network.local_scan_candidates(local, network.get("gateway"), frame_network.neighbour_cache())
     # One that didn't answer is scanned again: it may have only just woken.
     answered = {r["ip"] for r in rows if r and r["state"] == "answered"}
     candidates = [ip for ip in candidates if ip not in answered]

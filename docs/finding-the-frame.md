@@ -20,11 +20,10 @@ advertisement carries the IP, so the name isn't needed.
 
 The scan runs only when nothing else has answered, with one exception: see **Find on this
 network** [below](#where-the-desktop-differs). It covers at most the 254
-addresses of a local /24, never a public or Tailscale range. The desktop scans the network
-that your router is on, whatever its interface is called, also while a VPN is on. If that
-isn't a network card's, a VPN may have replaced the route to the router, so the desktop scans
-the first network card's /24 as well. It tells cards from tunnels by interface name on macOS and Linux, and with
-`Get-NetAdapter -Physical` on Windows.
+addresses of the local /24, never a public or Tailscale range. On the desktop that's the
+network your router is on. The setup wizard starts its scan by itself, so it never scans a
+network behind a VPN or another tunnel: if the route to your router goes through one, it
+scans nothing, and you can type the address.
 
 ## Which address is used
 
@@ -96,7 +95,7 @@ working IP while only the other, unpaired Frame was being advertised. Not yet
 checked on a physical Android phone.
 
 Verified 2026-12-22 on macOS 27.2.1 with a Tailscale exit node on, and on Linux:
-the system mDNS tool, the built-in query and the scan each found that Frame. Not
+the system mDNS tool and the built-in query each found that Frame. Not
 yet checked on Windows.
 
 Verified 2026-12-22 in the iOS Simulator: a first pairing with a test Frame asked

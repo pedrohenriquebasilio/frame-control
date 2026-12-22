@@ -3,8 +3,9 @@
 Run: python3 -m unittest discover -s tests
 """
 import sandbox  # noqa: F401  (first: keeps tests off real data and services)
-import json
+import contextlib
 import itertools
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -99,95 +100,108 @@ en12: flags=8863<UP,BROADCAST,RUNNING> mtu 1500
 bridge100: flags=8863<UP,BROADCAST,RUNNING> mtu 1500
 \tinet 192.168.64.1 netmask 0xffffff00 broadcast 192.168.64.255
 """
-IP_ADDR = """1: lo    inet 127.0.0.1/8 scope host lo
-2: eno2    inet 192.168.1.221/24 brd 192.168.1.255 scope global eno2
-4: wg0    inet 10.77.77.1/30 scope global wg0
-5: wlp3s0    inet 10.0.0.7/24 brd 10.0.0.255 scope global wlp3s0
-8: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0
-"""
+
+
+def linux(*links):
+    """`ip -4 addr show` for (name, address, flags)."""
+    return "".join(f"{n}: {name}: <{flags},UP,LOWER_UP> mtu 1500 qdisc noqueue state UP group default qlen 1000\n    altname x{name}\n"
+                   f"    inet {ip}/24 scope global {name}\n       valid_lft forever preferred_lft forever\n"
+                   for n, (name, ip, flags) in enumerate((("lo", "127.0.0.1", "LOOPBACK"), *links), 1))
+
+
+def macos(*links):
+    """`ifconfig` for (name, address, flags)."""
+    return "".join(f"{name}: flags=8863<UP,{flags},RUNNING> mtu 1500\n\toptions=400<CHANNEL_IO>\n\tinet {ip} netmask 0xffffff00\n" for name, ip, flags in links)
+
+
+CARD, TUNNEL = "BROADCAST,MULTICAST", "POINTOPOINT,MULTICAST,NOARP"
+HOME, ROUTER, ETHERNET, VPN, EXIT_NODE = "192.168.1.5", "192.168.1.1", "10.10.10.2", "10.8.0.6", "100.90.1.2"
+# What this computer has, its address towards the router (None: no route to one) and towards the internet.
+WIFI, WIRED = ("wlan0", HOME, CARD), ("eth0", ETHERNET, CARD)
+NETWORKS = {
+    "one card": ([WIFI], HOME, HOME),
+    "two cards": ([WIRED, WIFI], HOME, HOME),
+    "WireGuard": ([WIFI, ("wg0", VPN, TUNNEL)], HOME, VPN),
+    "two cards, WireGuard": ([WIRED, WIFI, ("wg0", VPN, TUNNEL)], HOME, VPN),
+    "two cards, OpenVPN": ([WIRED, WIFI, ("tun0", VPN, TUNNEL)], HOME, VPN),
+    "two cards, a Tailscale exit node": ([WIRED, WIFI, ("tailscale0", EXIT_NODE, TUNNEL)], HOME, EXIT_NODE),
+    "a bridge that is the LAN": ([("br-lan", HOME, CARD), WIRED], HOME, HOME),
+    "a bridge that is the LAN, WireGuard": ([("br-lan", HOME, CARD), WIRED, ("wg0", VPN, TUNNEL)], HOME, VPN),
+    "Docker": ([WIFI, ("docker0", "172.17.0.1", CARD), ("br-3f2a91c0de11", "172.18.0.1", CARD)], HOME, HOME),
+    "a VPN replaces the route to the router": ([WIFI, ("tun0", VPN, TUNNEL)], VPN, VPN),
+    "one with a name of its own does": ([WIFI, ("CloudflareWARP", VPN, TUNNEL)], VPN, VPN),
+    "a tap VPN does": ([WIFI, ("tap0", VPN, CARD)], VPN, VPN),
+    "only a VPN has a route": ([WIFI, ("proton0", VPN, TUNNEL)], None, VPN),
+    "no route": ([WIFI], None, None),
+}
 
 
 class LanAddresses(unittest.TestCase):
-    def lan(self, default, text, mac=False, windows=False, names=(), internet=None):
-        """(lan_ips(), scan_ips()), for this computer's address towards its router, what the system's tool
-        prints, and its address towards the internet if a VPN makes that another one."""
-        def local_ip(towards="192.0.2.1"):
-            return default if towards == "router" else internet or default
-        with mock.patch.object(fn, "gateway", return_value=("router" if default else None, None)), \
-                mock.patch.object(fn, "local_ip", side_effect=local_ip), mock.patch.object(fn, "run", return_value=text), \
-                mock.patch.object(fn.socket, "gethostbyname_ex", return_value=("pc", [], list(names))), \
-                mock.patch.object(fn.frame_host, "MAC", mac), mock.patch.object(fn.frame_host, "WINDOWS", windows):
-            return fn.lan_ips(), fn.scan_ips()
+    def on(self, links, router, internet, system="Linux"):
+        """The simulated computer."""
+        names = [ip for _, ip, _ in links]
+        cards = [ip for name, ip, flags in links if name in ("wlan0", "eth0")]
+        text = {"Linux": linux(*links), "macOS": macos(*links), "Windows": "\r\n".join(cards) + "\r\n"}[system]
+        stack = contextlib.ExitStack()
+        for patch in (mock.patch.object(fn, "gateway", return_value=(ROUTER if router else None, None)),
+                      mock.patch.object(fn, "local_ip", side_effect=lambda towards="192.0.2.1": router if towards == ROUTER else internet),
+                      mock.patch.object(fn, "run", return_value=text), mock.patch.object(fn, "neighbour_cache", return_value=""),
+                      mock.patch.object(fn.socket, "gethostbyname_ex", return_value=("pc", [], names)),
+                      mock.patch.object(fn.frame_host, "MAC", system == "macOS"), mock.patch.object(fn.frame_host, "WINDOWS", system == "Windows")):
+            stack.enter_context(patch)
+        return stack
 
-    def test_the_default_routes_network_comes_first_whatever_its_interface_is_called(self):
-        card, docker, bridge = "10.20.1.2", "172.17.0.1", "192.168.1.2"
-        for name in ("br-lan", "br0", "br-3f2a91c0de11", "virbr1", "vmbr0", "docker_gwbridge", "lan0"):
-            text = f"3: {name}    inet {bridge}/24 scope global {name}\n5: wlp2s0    inet {card}/24 scope global wlp2s0\n8: docker0    inet {docker}/16 scope global docker0\n"
-            with self.subTest(name):
-                lan, scan = self.lan(bridge, text)
-                self.assertEqual((lan[0], scan[0]), (bridge, bridge))
-                self.assertNotIn(docker, lan)
-                # The same bridge without the default route isn't searched, however it's called.
-                self.assertEqual(self.lan(card, text)[1], [card])
+    def test_find_and_the_wizard_scan_the_routers_network_and_nothing_else(self):
+        import frame_link
+        for (what, (links, router, internet)), system in itertools.product(NETWORKS.items(), ("Linux", "macOS", "Windows")):
+            with self.subTest(what, system=system), self.on(links, router, internet, system):
+                link = mock.Mock(state={"network": {"local_ip": router, "gateway": ROUTER if router else None}})
+                link.active_device.return_value = {"id": "d1", "alias": "frame", "addresses": [{"host": "frame.local"}]}
+                asked = []
 
-    def test_a_normal_card_with_the_default_route_is_all_that_is_scanned(self):
-        self.assertEqual(self.lan("10.0.0.7", IP_ADDR), (["10.0.0.7", "192.168.1.221"], ["10.0.0.7"]))
-        self.assertEqual(self.lan("192.168.1.221", IP_ADDR), (["192.168.1.221", "10.0.0.7"], ["192.168.1.221"]))
-        for docker in ("docker0", "br-3f2a91c0de11", "virbr0"):  # next to it
-            text = f"2: eth0    inet 192.168.1.5/24 scope global eth0\n3: {docker}    inet 172.17.0.1/16 scope global {docker}\n"
-            self.assertEqual(self.lan("192.168.1.5", text), (["192.168.1.5"], ["192.168.1.5"]))
+                def probe(host, port, timeout=3, asked=asked):
+                    asked.append(host)
+                    return {"state": "unresolved", "detail": ""}
+                with mock.patch.object(frame_link, "probe", probe), mock.patch("frame_discovery.discover_devkit", return_value=[]), \
+                        mock.patch.object(frame_link.frame_devices, "pinned_keys", return_value=[("ssh-ed25519", "SHA256:x")]):
+                    frame_link.mdns_find(link)
+                nets = {host.rsplit(".", 1)[0] for host in asked if host[0].isdigit()}
+                expected = router or internet  # as before: also a VPN's, if the route to the router goes there
+                self.assertEqual(nets, {expected.rsplit(".", 1)[0]} if expected and expected != EXIT_NODE else set())
+                self.assertLessEqual(len(set(asked)), 255)
+                # The wizard scans by itself, so never a tunnel's network. Windows says which links are network cards.
+                tunnel = expected == VPN or not expected or system == "Windows" and links[0][0] == "br-lan"
+                self.assertEqual({ip.rsplit(".", 1)[0] for ip in fn.setup_scan_candidates()}, set() if tunnel else nets)
 
-    def test_a_vpn_beside_the_routers_route_changes_nothing(self):
-        """WireGuard, OpenVPN's 0/1 and 128/1, and a Tailscale exit node leave the route to the router alone."""
-        two = "2: eth0    inet 10.10.10.2/24 scope global eth0\n3: {lan}    inet 192.168.1.2/24 scope global {lan}\n4: {vpn}    inet {ip}/24 scope global {vpn}\n"
-        for lan, (vpn, ip) in itertools.product(("wlan0", "br-lan", "br0", "bridge0"), (("wg0", "10.8.0.2"), ("tun0", "10.9.0.2"), ("tailscale0", "100.64.0.5"))):
-            with self.subTest(lan=lan, vpn=vpn):
-                self.assertEqual(self.lan("192.168.1.2", two.format(lan=lan, vpn=vpn, ip=ip), internet=ip)[1][0], "192.168.1.2")
-                self.assertNotIn(ip, self.lan("192.168.1.2", two.format(lan=lan, vpn=vpn, ip=ip), internet=ip)[1])
-                alone = "\n".join(two.format(lan=lan, vpn=vpn, ip=ip).splitlines()[1:]) + "\n"
-                self.assertEqual(self.lan("192.168.1.2", alone, internet=ip)[1], ["192.168.1.2"])
-        self.assertEqual(self.lan("192.168.1.20", "192.168.1.20\r\n", windows=True, names=["10.8.0.6", "192.168.1.20"], internet="10.8.0.6")[1], ["192.168.1.20"])
+    def test_the_wizard_scans_nothing_when_it_cannot_tell(self):
+        for system in ("Linux", "macOS", "Windows"):
+            with self.on([WIFI], HOME, HOME, system), mock.patch.object(fn, "run", return_value=""):
+                self.assertEqual(fn.setup_scan_candidates(), [])
 
-    def test_a_vpn_on_the_default_route_does_not_hide_the_lan(self):
-        # Its network comes first and the card's is scanned as well. A Tailscale address isn't a LAN's.
-        self.assertEqual(self.lan("100.64.0.5", IFCONFIG, mac=True), (["192.168.1.211"], ["192.168.1.211"]))
-        self.assertEqual(self.lan("10.8.0.2", IFCONFIG, mac=True), (["10.8.0.2", "192.168.1.211"],) * 2)
-        self.assertEqual(self.lan("10.77.77.1", IP_ADDR), (["10.77.77.1", "192.168.1.221", "10.0.0.7"], ["10.77.77.1", "192.168.1.221"]))
-        for name in ("nordlynx", "proton0", "cscotun0", "CloudflareWARP", "gpd0", "ipsec0"):
-            text = f"3: {name}    inet 10.5.0.2/16 scope global {name}\n" + IP_ADDR
-            with self.subTest(name):
-                self.assertEqual(self.lan("10.5.0.2", text)[1], ["10.5.0.2", "192.168.1.221"])
+    def test_an_ethernet_like_tunnel_is_told_apart(self):
+        with self.on([("corp0", VPN, CARD)], VPN, VPN):
+            self.assertTrue(fn.setup_scan_candidates())
+            with mock.patch.object(fn.os.path, "exists", side_effect=lambda path: path == "/sys/class/net/corp0/tun_flags"):
+                self.assertEqual(fn.setup_scan_candidates(), [])
 
-    def test_without_a_default_route_a_card_is_scanned(self):
-        self.assertEqual(self.lan(None, IP_ADDR), (["192.168.1.221", "10.0.0.7"], ["192.168.1.221"]))
-        self.assertEqual(self.lan(None, "2: lan0    inet 192.168.1.5/24 scope global lan0\n"), (["192.168.1.5"], ["192.168.1.5"]))
-        self.assertEqual(self.lan(None, "3: br-lan    inet 192.168.1.2/24 scope global br-lan\n"), ([], []))
+    def test_parse_interfaces(self):
+        self.assertEqual(fn.parse_interfaces(IFCONFIG), [("127.0.0.1", "lo0", False), ("192.168.1.211", "en0", False), ("100.64.0.5", "utun4", True),
+                                                         ("10.8.0.2", "utun5", True), ("169.254.213.92", "en12", False), ("192.168.64.1", "bridge100", False)])
+        self.assertEqual(fn.parse_interfaces("7: eth0@if6: <BROADCAST,MULTICAST,UP> mtu 1500\n    inet 10.0.0.2/24 brd 10.0.0.255 scope global eth0\n"
+                                             "9: ppp0: <POINTOPOINT,UP> mtu 1400\n    inet 10.9.0.6 peer 10.9.0.5/32 scope global ppp0\n"),
+                         [("10.0.0.2", "eth0", False), ("10.9.0.6", "ppp0", True)])
 
-    def test_without_the_tool_only_a_private_default_route_counts(self):
-        self.assertEqual(self.lan("192.168.1.9", ""), (["192.168.1.9"], ["192.168.1.9"]))
-        for ip in ("100.64.0.5", "8.8.8.8", None):
-            self.assertEqual(self.lan(ip, ""), ([], []))
+    def test_the_mdns_question_goes_to_this_computers_links(self):
+        """The router's first. Known tunnels, containers and Tailscale only if that's where the router is."""
+        expected = {"one card": [HOME], "two cards": [HOME, ETHERNET], "two cards, WireGuard": [HOME, ETHERNET], "a bridge that is the LAN": [HOME, ETHERNET],
+                    "Docker": [HOME], "two cards, a Tailscale exit node": [HOME, ETHERNET], "a VPN replaces the route to the router": [VPN, HOME], "no route": [HOME]}
+        for (what, ips), system in itertools.product(expected.items(), ("Linux", "macOS")):
+            with self.subTest(what, system=system), self.on(*NETWORKS[what], system):
+                self.assertEqual(fn.lan_ips(), ips)
+        for ips, router in ((["192.168.1.8", "169.254.1.1"], "100.64.0.5"), (["192.168.1.8"], None)):
+            with self.on([("card", ip, CARD) for ip in ips], router, router, "Windows"):  # without PowerShell's answer
+                self.assertEqual(fn.lan_ips(), ["192.168.1.8"])
 
-    def test_windows(self):
-        names = ["172.28.16.1", "10.8.0.6", "192.168.1.20", "169.254.1.1"]
-        # A normal card, a VPN, and a Hyper-V switch that carries the real network next to a card.
-        for default, cards, scanned in (("192.168.1.20", "192.168.1.20", ["192.168.1.20"]), ("10.8.0.6", "192.168.1.20", ["10.8.0.6", "192.168.1.20"]),
-                                        ("172.28.16.1", "192.168.1.20", ["172.28.16.1", "192.168.1.20"]), ("100.64.0.5", "192.168.1.20", ["192.168.1.20"]),
-                                        ("192.168.1.20", "", ["192.168.1.20"]), (None, "192.168.1.20", ["192.168.1.20"])):
-            with self.subTest(default=default, cards=cards):
-                lan, scan = self.lan(default, cards + "\r\n", windows=True, names=names)
-                self.assertEqual((scan, lan[0]), (scanned, scanned[0]))
-        self.assertEqual(self.lan("100.64.0.5", "", windows=True, names=["192.168.1.8", "169.254.1.1"]), (["192.168.1.8"], ["192.168.1.8"]))
-
-    def test_a_scan_covers_every_one_of_its_networks_once(self):
-        import frame_discovery
-        with mock.patch.object(fn, "scan_ips", return_value=["10.8.0.2", "192.168.1.5"]), mock.patch.object(fn, "gateway", return_value=("192.168.1.1", "en0")), \
-                mock.patch.object(fn, "neighbour_cache", return_value=""), mock.patch.object(frame_discovery, "has_devkit", return_value=False) as asked:
-            frame_discovery.scan_devkits()
-        ips = [c.args[0] for c in asked.call_args_list]
-        self.assertEqual(len(ips), len(set(ips)))
-        self.assertEqual({ip.rsplit(".", 1)[0] for ip in ips}, {"10.8.0", "192.168.1"})
-        self.assertTrue({"192.168.1.60", "10.8.0.9"} <= set(ips) and not {"192.168.1.5", "10.8.0.2", "192.168.1.1"} & set(ips))
 
 
 class Parsers(unittest.TestCase):

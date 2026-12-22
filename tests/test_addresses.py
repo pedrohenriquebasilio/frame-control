@@ -122,7 +122,7 @@ class EveryAddress(unittest.TestCase):
                     state = "unresolved" if not ip else "answered" if frame.open(ip, port) else "timeout"
                     return {"state": state, "ip": ip, "rtt_ms": 1, "detail": "test"}
                 with mock.patch.object(fl, "probe", side_effect=probe), mock.patch.object(fl, "threading", types.SimpleNamespace(Thread=NoThread)), \
-                        mock.patch.object(fl.frame_network, "scan_ips", return_value=[]), \
+                        mock.patch.object(fl.frame_network, "local_ip", return_value=None), \
                         mock.patch.object(fl.frame_network, "neighbour_cache", return_value=""), \
                         mock.patch.object(fl.frame_network, "local_scan_candidates", return_value=[V4]), \
                         mock.patch.object(fl.frame_devices, "pinned_keys", return_value=[("ssh-ed25519", "SHA256:x")]), \
@@ -146,7 +146,7 @@ class EveryAddress(unittest.TestCase):
         link.active_device.return_value = device
         with mock.patch.object(fl, "probe", side_effect=lambda h, p, timeout=3: {
                 "state": "answered" if h == "frame.local" else "unresolved", "ip": V4 if h == "frame.local" else None, "rtt_ms": 1, "detail": "x"}), \
-                mock.patch.object(fl.frame_network, "scan_ips", return_value=[]), \
+                mock.patch.object(fl.frame_network, "local_ip", return_value=None), \
                 mock.patch.object(fl.frame_network, "neighbour_cache", return_value=""), \
                 mock.patch.object(fl.frame_network, "local_scan_candidates", return_value=[V4]), \
                 mock.patch.object(fl.frame_devices, "pinned_keys", return_value=[("ssh-ed25519", "SHA256:x")]), \
@@ -165,7 +165,7 @@ class EveryAddress(unittest.TestCase):
             with self.subTest(ip=ip), \
                     mock.patch.object(fl, "probe", side_effect=lambda h, p, timeout=3: {
                         "state": "answered" if h in at else "unresolved", "ip": at.get(h), "rtt_ms": 1, "detail": "x"}), \
-                    mock.patch.object(fl.frame_network, "scan_ips", return_value=[]), \
+                    mock.patch.object(fl.frame_network, "local_ip", return_value=None), \
                     mock.patch.object(fl.frame_network, "neighbour_cache", return_value=""), \
                     mock.patch.object(fl.frame_network, "local_scan_candidates", return_value=[V4]), \
                     mock.patch.object(fl.frame_devices, "pinned_keys", return_value=[("ssh-ed25519", "SHA256:x")]), \
