@@ -48,6 +48,8 @@ final class PhoneNetwork implements FrameFinder.Network, AutoCloseable {
     /** Time for a second Frame to show up after the first. */
     private static final long SETTLE_MS = 800;
     private static final long RETRY_MS = 700;
+    /** Head start for each address of a name over the next, so that IPv4 is used where both answer. */
+    private static final long STAGGER_MS = 250;
     private static final int SCAN_THREADS = 48;
     private static final int SCAN_CONNECT_MS = 700;
 
@@ -86,10 +88,14 @@ final class PhoneNetwork implements FrameFinder.Network, AutoCloseable {
                         FrameFinder.toTry(Arrays.asList(InetAddress.getAllByName(host)), asked);
                 until.set(deadline);
                 if (asked) {
-                    // All at once, so each gets the whole time and a dead one holds up no other.
+                    // Side by side, so a dead address doesn't use up the time of the others.
                     List<Callable<String>> checks = new ArrayList<>();
                     for (InetAddress address : addresses) {
-                        checks.add(() -> open(address, port, Math.max(1, deadline - now())));
+                        long headStart = STAGGER_MS * checks.size();
+                        checks.add(() -> {
+                            Thread.sleep(headStart);
+                            return open(address, port, Math.max(1, deadline - now()));
+                        });
                     }
                     return probes.invokeAny(checks);
                 }

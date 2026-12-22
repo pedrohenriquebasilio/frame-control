@@ -34,6 +34,8 @@ final class FrameFinder {
         final int port;
         Found(String name, List<String> hosts) { this(name, hosts, SSH_PORT); }
         Found(String name, List<String> hosts, int port) { this.name = name; this.hosts = hosts; this.port = port; }
+        /** What to type to reach it. */
+        String address() { return new FrameAddress(hosts.get(0), port, "").displayAddress(); }
     }
 
     /** What the phone can see. Every call blocks for a bounded time. */
@@ -126,7 +128,7 @@ final class FrameFinder {
                 } catch (WrongFrame e) {
                     refused.add(at(host, frame.port));
                     if (source == 0) changed = e;
-                    if (other == null) other = host;
+                    if (other == null) other = frame.address();
                 } catch (Unreachable ignored) {
                     // It answered the probe, then went away. Another address may still work.
                 }

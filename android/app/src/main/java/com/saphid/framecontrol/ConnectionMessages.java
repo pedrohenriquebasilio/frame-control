@@ -122,19 +122,24 @@ final class ConnectionMessages {
 
     /**
      * What the setup screen's search found, and what Connect does about it while the address is left
-     * alone. saved: an address is already saved, so Connect tries it first. paired: a key was accepted
-     * for the address shown, so Connect refuses every other Frame, even if that login failed.
+     * alone. The search looks only at this network; Connect also tries the saved address (saved).
+     * paired: a key was accepted for the address shown, so Connect refuses every other Frame, even
+     * if that login failed.
      */
     static String searchResult(List<FrameFinder.Found> frames, boolean saved, boolean paired) {
+        if (frames.isEmpty() && saved) {
+            return "No Frame found on this network yet. Connect still tries the address below. If it doesn't answer, "
+                    + "wake the headset and check that Developer Mode is on.";
+        }
         if (frames.isEmpty()) {
             return "No Frame found yet. Wake the headset, check that Developer Mode is on, and use the same Wi-Fi. "
                     + "You can also enter its IP address or Tailscale name.";
         }
-        String found = frames.size() == 1 ? "Found a Frame at " + frames.get(0).hosts.get(0) + ". "
+        String found = frames.size() == 1 ? "Found a Frame at " + frames.get(0).address() + ". "
                 : "Found " + frames.size() + " Frames. ";
         if (paired) {
-            return found + "Connect only uses the one whose key you accepted. To use a different Frame, enter its "
-                    + "address or tap Forget this Frame.";
+            return found + "Connect only uses the Frame whose key you accepted for the address below. To use a "
+                    + "different Frame, enter its address or tap Forget this Frame.";
         }
         if (saved) return found + "Connect tries the address below first.";
         return found + (frames.size() == 1 ? "Enter its Developer Mode password and tap Connect."
@@ -142,7 +147,7 @@ final class ConnectionMessages {
     }
 
     static String frameLabel(FrameFinder.Found frame) {
-        return frame.name + " (" + frame.hosts.get(0) + ")";
+        return frame.name + " (" + frame.address() + ")";
     }
 
     static String openExternalMissingHint(String what) {

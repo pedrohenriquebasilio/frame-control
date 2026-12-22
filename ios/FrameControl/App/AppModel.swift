@@ -383,7 +383,7 @@ final class AppModel: ObservableObject {
                 if UIApplication.shared.applicationState != .active { continue }
                 if await !(self.link?.answers() ?? false) {
                     guard mine == self.attempt else { return }
-                    await self.connect(quiet: true)
+                    await self.connect()  // not quietly: the page no longer works, and a search takes a while
                     return
                 }
             }

@@ -58,6 +58,7 @@ public final class PhoneNetworkInstrumentedTest {
                 List<String> tunnel = Collections.singletonList("127.0.0.1");
                 assertEquals("127.0.0.1", network.answers(tunnel, ssh.getLocalPort(), true).get(0).get());
                 assertNull(network.answers(tunnel, ssh.getLocalPort(), false).get(0).get());
+                assertNull(network.answers(tunnel, 1, true).get(0).get());
             } finally {
                 nsd.unregisterService(listener);
             }
