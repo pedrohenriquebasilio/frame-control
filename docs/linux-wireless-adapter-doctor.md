@@ -8,6 +8,10 @@ connected headset. Choose **Read PC device inventory**, select the intended
 USB device or wireless interface, then **Check selected device**. Nothing runs
 until requested. Re-read the inventory after reconnecting a device.
 
+Use [SteamVR stream check](wireless-traffic.md) on this page to compare
+interface traffic at pairing, launch, dropout and recovery, or to compare
+Steam Link readings in the same scene. Steam route attribution stays unverified.
+
 From a source checkout, the same collector is available without starting the
 app or its headset connection workers:
 

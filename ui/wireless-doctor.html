@@ -19,6 +19,7 @@
 <p class="sub">Compare the list before and after reconnecting the adapter when safe. A USB name or ID alone does not confirm that it is Valve’s adapter.</p>
 <button id="diagnose" class="primary" disabled>Check selected device</button></div>
 <p id="message" role="status" aria-live="polite">No checks have run.</p></section>
+<section id="wirelessTraffic"></section>
 <div id="results" aria-live="polite"></div>
 <section id="reportSection" hidden aria-labelledby="reportTitle"><h2 id="reportTitle">Local evidence report</h2>
 <p class="sub">Review before sharing. The report includes observed USB IDs and product labels, interface names, driver names and local permission metadata. It excludes Wi-Fi names, MAC/IP addresses, USB serial numbers, credentials and raw command output.</p>
@@ -26,6 +27,7 @@
 <details><summary>Review JSON</summary><pre id="json"></pre></details></section>
 <p class="sub">No repairs, root prompts, driver installs, security changes or network configuration changes. A clean report does not prove Steam streaming support or resolve the Ubuntu/Kubuntu 26.04 complaint.</p>
 </main>
+<script src="/wireless-traffic.js"></script>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
