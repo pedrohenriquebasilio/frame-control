@@ -87,6 +87,7 @@ import frame_wireless  # noqa: E402
 import frame_vr  # noqa: E402
 import frame_utilities  # noqa: E402
 import frame_wireless_doctor  # noqa: E402
+import frame_wireless_traffic  # noqa: E402
 import frame_wired_doctor  # noqa: E402
 import frame_compat_db  # noqa: E402
 import frame_extensions  # noqa: E402
@@ -3217,7 +3218,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_bytes((HERE / 'setup-wizard.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/community-card.js":
                 self.send_bytes((HERE / 'community-card.js').read_bytes(), 'text/javascript; charset=utf-8')
-            elif path in ("/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/voice-worker.js", "/phone-ui.js", "/travel-ui.js", "/phone-calls.js"):
+            elif path in ("/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/voice-worker.js", "/phone-ui.js", "/travel-ui.js", "/phone-calls.js", "/audio-routes.js"):
                 self.send_bytes((HERE / path[1:]).read_bytes(), 'text/javascript; charset=utf-8')
             elif path in VOICE_VENDOR:
                 name, ctype = VOICE_VENDOR[path]
@@ -3238,6 +3239,12 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/agent/approval":
                 token = (parse_qs(url.query).get("confirmation") or [""])[0]
                 self.send_json(frame_agent.approvals.inspect(token))
+            elif path == "/wireless-traffic.js":
+                self.send_bytes((HERE / "wireless-traffic.js").read_bytes(), "text/javascript; charset=utf-8")
+            elif path == "/api/host/wireless-traffic":
+                if LOCAL:
+                    raise Failure("Traffic sampling requires a Windows or Linux PC", 400)
+                self.send_json(frame_wireless_traffic.sample())
             elif path == "/wireless-doctor":
                 self.send_bytes((HERE / "wireless-doctor.html").read_bytes(), "text/html; charset=utf-8")
             elif path == "/wired-doctor":
@@ -3395,6 +3402,10 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/status":
                 attempt = self.headers.get("X-Frame-Attempt")
                 self.send_json(status({}) if attempt is None else attempt_status(self.headers.get("X-Frame-Device"), attempt))
+            elif path == "/api/audio-routes":
+                with working(self.headers.get("X-Frame-Device")):
+                    probe = (HERE / "frame_audio_routes.py").read_text(encoding="utf-8")
+                    self.send_json(_parse_remote_dict(ssh("python3 -", stdin=probe, timeout=15)))
             elif path == "/api/storage":
                 with working(self.headers.get("X-Frame-Device")):
                     try:

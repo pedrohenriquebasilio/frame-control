@@ -176,6 +176,20 @@ draft; switching headsets discards it. It reports
 unconfirmed or differing output separately from confirmed state. API validation
 rejects invalid types, out-of-range levels and invalid mute states before SSH.
 
+**Microphone & audio routing** compares two readings on the same Frame.
+Choose **Take before**, switch apps, open the dashboard, join a call or
+reconnect, then choose **Compare after**. Repeat the comparison against the
+same baseline, or use **Reset** to clear it. Switching headsets or reloading
+the page also clears it.
+
+The check reads the Frame’s PulseAudio-compatible service with `pactl`.
+It shows reported defaults, endpoints, attached app streams, ports, mute
+and activity state. Playback monitors are labeled separately from microphones.
+The meters show the highest configured channel volume or input gain.
+A running stream can still be silent. Routes outside this service, including
+PC-side routing, may be invisible. Unavailable readings are unknown.
+The check opens no audio streams and keeps the comparison only in page memory.
+
 Other settings link to the existing forms and their validation, progress,
 confirmations and reset behavior: per-instance Android resolution/density/text,
 comfort sessions and alerts, media layouts, Mac streaming quality, privacy,

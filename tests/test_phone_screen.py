@@ -353,7 +353,9 @@ class Panel(unittest.TestCase):
           if(visible('phoneKeys')) throw Error('premature keypad');
           await click('phoneStart');
           if(!visible('phoneKeys')) throw Error('missing keypad');
-          byId('phoneCode').focus();
+          // Headless Chrome fires no focus event until its window has focus,
+          // which can arrive after this script runs. Send the one a tap sends.
+          byId('phoneCode').dispatchEvent(new FocusEvent('focus'));
           byId('phoneKeys').firstElementChild.click();
           if(byId('phoneCode').value.length!==1) throw Error('keypad target');
           await click('phonePair');

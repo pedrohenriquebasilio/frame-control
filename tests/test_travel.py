@@ -92,6 +92,40 @@ class Keeper(unittest.TestCase):
         self.assertIn("Steam's UI isn't answering", s['error'])
         self.assertEqual(s['heartbeat'], 10)
 
+    def test_watch_recovers_across_wakes_and_stops_after_failed_off(self):
+        self.run_command('on')
+
+        def steam(expr):
+            if 'GetBoolPathProperty' in expr:
+                return self.vr.get()
+            self.vr.put(expr.endswith(', true)'))
+            return {'result': 1}
+
+        def cycles():
+            self.vr.live = False
+            yield
+            self.assertEqual(self.run_command('status')['reapplied'], 1)
+            self.vr.live, self.vr.fail = False, True
+            yield
+            self.assertIn('Could not keep', self.run_command('status')['error'])
+            self.vr.fail = False
+            yield
+            out = self.run_command('status')
+            self.assertEqual(out['reapplied'], 2)
+            self.assertTrue(out['worker'] and out['live'])
+            self.assertIsNone(out['error'])
+            self.vr.fail = True
+            self.run_command('off')
+            self.vr.live, self.vr.fail = False, False
+            yield
+            self.fail('worker continued after off')
+
+        steps = cycles()
+        with mock.patch.object(travel, '_steam', steam), mock.patch.object(travel.time, 'sleep', lambda _: next(steps)):
+            travel.watch()
+        self.assertEqual(self.vr.sets, [True, True, True])
+        self.assertFalse(self.run_command('status')['worker'])
+
     def test_off_stops_the_worker_and_restores_normal_tracking(self):
         self.run_command('on')
         out = self.run_command('off')
@@ -105,14 +139,29 @@ class Keeper(unittest.TestCase):
         out = self.run_command('off')
         self.assertFalse(travel.read_state()['on'])
         self.assertIn('switch itself off the next time the headset sleeps or restarts', out['error'])
+        self.assertIsNone(out['live'])
+        self.vr.fail = False
+        self.assertTrue(self.run_command('status')['live'])
+        self.vr.live = False  # next wake
+        self.assertIsNone(self.run_command('status')['error'])
+        self.assertFalse(travel.read_state().get('error'))
 
     def test_a_headset_restart_ends_travel_mode(self):
         self.run_command('on')
+        self.vr.live = False
         with mock.patch.object(travel, 'boot', return_value='boot-2'):
             out = self.run_command('status')
-        self.assertFalse(out['on'])
+        self.assertFalse(out['on'] or out['live'] or out['worker'])
         self.assertIn('restarted', out['note'])
         self.assertEqual(self.started, [True])
+        self.assertEqual(self.vr.sets, [True])
+
+    def test_watch_never_reapplies_a_previous_boot(self):
+        self.run_command('on')
+        with mock.patch.object(travel, 'boot', return_value='boot-2'), \
+                mock.patch.object(travel, 'keep', side_effect=AssertionError('reapplied after restart')):
+            travel.watch()
+        self.assertFalse(travel.read_state()['on'])
 
     def test_status_flags_a_silent_worker(self):
         s = {'on': True, 'heartbeat': 100}
