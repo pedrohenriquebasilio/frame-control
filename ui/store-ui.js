@@ -1230,7 +1230,7 @@
       }
       const note = $("existingImportSelectionNote");
       if (note) {
-        note.textContent = existingScan.busy ? "" : n ? `${n} selected · reference only (no files modified)` : "Select one or more apps to add by reference.";
+        note.textContent = !existingScan.report?.candidates?.length ? "" : n ? `${n} selected · reference only (no files modified)` : "Select one or more apps to add by reference.";
       }
     }
 
@@ -1260,6 +1260,7 @@
         return;
       }
       if (!report) {
+        if (status) status.textContent = existingScan.error ? "Choose Rescan to try again." : "";
         if (list) list.innerHTML = "";
         if (warnBox) warnBox.hidden = true;
         if (skipWrap) skipWrap.hidden = true;
