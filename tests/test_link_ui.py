@@ -56,8 +56,56 @@ const changed = {{phase: 'failed', retry_at: 1012, device: {{id: 'd1', name: 'Of
 class LinkUI(unittest.TestCase):
     def run_page(self, checks):
         script = SETUP + "\n(async () => {\n" + checks + "\n  ui.destroy();\n})().catch(e => { console.error(e); process.exitCode = 1; });"
-        r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        r = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=20)
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_seven_windows_release_their_requests_and_even_a_hidden_tab_follows_a_switch(self):
+        self.run_page(r'''
+  const channels = new Set();
+  class Channel {
+    constructor() { channels.add(this); }
+    postMessage(data) {
+      for (const other of channels) if (other !== this) queueMicrotask(() => other.onmessage({data}));
+    }
+    close() { channels.delete(this); }
+  }
+  let state = {phase: 'connecting', device: {id: 'a', name: 'A'}, version: 1, now: 1000};
+  let pending = 0;
+  const tabs = Array.from({length: 7}, (_, i) => {
+    const timers = new Map(), win = {BroadcastChannel: Channel};
+    const tab = ConnectionUI.mount({
+      document: {hidden: i === 6}, window: win, $: () => null,
+      api: async path => {
+        if (path === '/api/devices') return {devices: []};
+        assert.equal(path, '/api/connection');
+        pending++;
+        await Promise.resolve();
+        pending--;
+        return state;
+      },
+      setTimeout(fn, ms) { const id = Symbol(); timers.set(id, {fn, ms}); return id; },
+      clearTimeout(id) { timers.delete(id); },
+      bind: false, startPolling: false,
+    });
+    return {tab, timers, win, tick() {
+      const [id, timer] = [...timers].find(([, timer]) => timer.ms === 1000);
+      timers.delete(id);
+      return timer.fn();
+    }};
+  });
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  await Promise.all(tabs.map(({tab}) => tab.watchConnection()));
+  await settle();
+  assert.equal(pending, 0);  // no window keeps a connection open while waiting
+  assert.ok(tabs.every(({win, timers}) => win.connDevice === 'a' && timers.size === 1));
+  state = {...state, device: {id: 'b', name: 'B'}, version: 2};
+  await tabs[0].tick();  // only one visible window polls; the hidden one's timer never fires
+  await settle();
+  assert.ok(tabs.every(({win, tab}) => win.connDevice === 'b' && tab.shared.devGen === 1));
+  assert.equal(pending, 0);
+  for (const {tab, timers} of tabs) { tab.destroy(); assert.equal(timers.size, 0); }
+  assert.equal(channels.size, 0);
+''')
 
     def test_the_pill_keeps_the_failure_detail_in_its_tooltip(self):
         # The connection redesign keeps the state and retry countdown in the pill,
