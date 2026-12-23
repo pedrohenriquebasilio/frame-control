@@ -1,4 +1,4 @@
-/* Connection status, SSE event stream, device switching, comfort/status polling,
+/* Connection status, connection polling, device switching, comfort/status polling,
  * and workspace tab routing / lazy-loading / telemetry orchestration.
  * Uses the shared page's guarded api() helper and UMD/DI module pattern. */
 (function (root, factory) {
@@ -123,12 +123,8 @@
     const setInt = deps.setInterval || setInterval;
     const clearInt = deps.clearInterval || clearInterval;
     const raf = deps.requestAnimationFrame || (typeof requestAnimationFrame === "function" ? requestAnimationFrame : (fn => fn()));
-    const fetchFn = deps.fetch || (typeof fetch === "function" ? fetch : null);
-    const AbortCtl = deps.AbortController || (typeof AbortController !== "undefined" ? AbortController : null);
-    const TextDec = deps.TextDecoder || (typeof TextDecoder !== "undefined" ? TextDecoder : null);
     const NotificationCtor = deps.Notification !== undefined ? deps.Notification : (typeof Notification !== "undefined" ? Notification : undefined);
     const HOST = deps.HOST || { computer: "computer" };
-    const getUiKey = typeof deps.getUiKey === "function" ? deps.getUiKey : (() => deps.UI_KEY || "1");
     const scroller = deps.scroller || (() => ({ scrollTop: 0, scrollTo() {} }));
     const scrollToY = deps.scrollToY || (() => {});
     const closeDevPop = deps.closeDevPop || (() => {});
@@ -160,12 +156,14 @@
     const tabsPending = new Set();
     let page = "apps";
 
-    const link = { s: null, offset: 0, live: false, phase: null, device: null, rev: -1, lastData: 0, reload: false };
+    const link = { s: null, offset: 0, live: false, phase: null, device: null, rev: -1, reload: false };
     const dv = { list: [], sel: null, data: null, found: null, editing: null };
     const cd = { editing: null, editDev: null, session: 0, sig: "", phase: null };
     let devicesSeq = 0;
 
     let refreshing = null, pollTimer = null;
+    let connectionWatching = false, connectionReading = null, connectionTimer = null, connectionChannel = null;
+    let connectionWake = false;
     let comfortBusy = false, comfortSeen = new Set(), comfortSession = null, comfortHydrated = false, comfortActive = false;
     let comfortRevision = 0, comfortChanging = 0;
     let comfortGeneration = null;
@@ -174,7 +172,6 @@
 
     const desktopBattery = new DesktopBatteryAlert();
 
-    const sleep = ms => new Promise(ok => setTimer(ok, ms));
     const serverNow = deps.serverNow || (() => Date.now() / 1000 - link.offset);
 
     function ago(t) {
@@ -1022,7 +1019,7 @@
 
     function onConnection(s) {
       const prev = link.s;
-      link.s = s; link.live = !s.local; link.lastData = Date.now();
+      link.s = s; link.live = !s.local;
       link.offset = Date.now() / 1000 - s.now;
       if (!link.live) return;
       const devId = s.device && s.device.id;
@@ -1115,34 +1112,57 @@
       if (page === "devices") renderTests();
     }
 
-    async function watchConnection() {
-      for (;;) {
-        const ctl = AbortCtl ? new AbortCtl() : { signal: undefined, abort() {} };
-        const watchdog = setInt(() => { if (Date.now() - link.lastData > 40000) ctl.abort(); }, 5000);
-        try {
-          link.lastData = Date.now();
-          if (!fetchFn) throw new Error("fetch unavailable");
-          const r = await fetchFn("/api/connection/events", { headers: { "X-Frame-UI": getUiKey() }, signal: ctl.signal });
-          if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
-          const reader = r.body.getReader(), dec = new TextDec();
-          let buf = "";
-          for (;;) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            link.lastData = Date.now();
-            buf += dec.decode(value, { stream: true });
-            let i;
-            while ((i = buf.indexOf("\n\n")) >= 0) {
-              const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
-              if (chunk.startsWith("data: ")) onConnection(JSON.parse(chunk.slice(6)));
-            }
-          }
-        } catch {
-          try { onConnection(await api("/api/connection")); } catch {}
-        } finally { clearInt(watchdog); }
-        if (link.s && link.s.local) return;
-        await sleep(2000);
+    function watchConnection() {
+      if (connectionWatching) return connectionReading;
+      connectionWatching = true;
+      // Wake other tabs promptly, even when the browser throttles their timers.
+      // Each tab reads the authenticated state itself.
+      try {
+        connectionChannel = new win.BroadcastChannel("frame-connection");
+        connectionChannel.onmessage = e => {
+          if (e.data !== link.device) pollConnection();
+        };
+      } catch {}  // older webviews can still poll
+      return pollConnection();
+    }
+
+    function pollConnection() {
+      if (!connectionWatching) return;
+      if (connectionReading) {
+        connectionWake = true;
+        return connectionReading;
       }
+      connectionWake = false;
+      clearTimer(connectionTimer);
+      connectionReading = (async () => {
+        try {
+          const s = await api("/api/connection");
+          if (!connectionWatching) return;
+          const prev = link.s;
+          if (!prev || s.version !== prev.version || s.device?.id !== prev.device?.id ||
+              s.phase !== prev.phase || s.status_id !== prev.status_id) {
+            onConnection(s);
+            if (s.device?.id && s.device.id !== prev?.device?.id) connectionChannel?.postMessage(link.device);
+          }
+          if (s.local) stopWatchingConnection();
+        } catch {}  // retry when the local server comes back
+        finally {
+          connectionReading = null;
+          // Short requests leave the browser's HTTP connections available for other work.
+          if (connectionWatching) {
+            if (connectionWake) pollConnection();
+            else connectionTimer = setTimer(pollConnection, 1000);
+          }
+        }
+      })();
+      return connectionReading;
+    }
+
+    function stopWatchingConnection() {
+      connectionWatching = false;
+      clearTimer(connectionTimer);
+      connectionChannel?.close();
+      connectionChannel = null;
     }
 
     async function retryNow() {
@@ -1634,7 +1654,10 @@
       if (doc?.addEventListener) {
         doc.addEventListener("visibilitychange", () => {
           desktopBattery.invalidate();
-          if (!doc.hidden && shared.online === false) refresh();
+          if (!doc.hidden) {
+            pollConnection();
+            if (shared.online === false) refresh();
+          }
           handleComfortVisibility();
         });
       }
@@ -1652,6 +1675,7 @@
     }
 
     function destroy() {
+      stopWatchingConnection();
       closeTrust();
       clearTimer(pollTimer); pollTimer = null;
       clearTimer(comfortTimer); comfortTimer = null;
