@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Several browser tabs or windows** can stay open without taking up every
+  connection to Frame Control. Each now checks the connection with a short
+  request, and other tabs check again when one notices a headset switch.
+
 - **Your SSH config** keeps every other entry when Frame Control saves a headset in it.
   Before, a character in an old encoding, such as an accent in a comment, made the app
   take the whole file for empty, and pairing in **Set Up Connection** then replaced your

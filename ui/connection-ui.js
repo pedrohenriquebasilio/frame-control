@@ -819,7 +819,7 @@
       $("homeDownload").textContent = valid && d ? `${d.paused ? "Paused" : "Downloading"} ${gm.byId?.get(d.appid)?.name || d.appid} · ${d.percent ?? 0}%` : "Install progress stays here while you explore.";
     }
 
-    // ---- Connection pill, banner, dialog, SSE stream & Devices tab ----
+    // ---- Connection pill, banner, dialog & Devices tab ----
     function renderPill() {
       const s = link.s;
       if (!link.live || !s) return false;

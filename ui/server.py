@@ -3573,7 +3573,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def connection_events(self):
         """Server-sent events: the connection state each time it changes, until the page goes.
-        (The page reads it with fetch, which can send the X-Frame-UI header; EventSource can't.)"""
+        (Clients can read it with fetch, which can send the X-Frame-UI header; EventSource can't.)"""
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-store")
@@ -3587,7 +3587,7 @@ class Handler(BaseHTTPRequestHandler):
                 if snap is None:
                     if not LINK and version >= 0:
                         time.sleep(15)
-                    self.wfile.write(b": still here\n\n")  # keeps proxies and the page's watchdog happy
+                    self.wfile.write(b": still here\n\n")  # keeps proxies and clients happy
                 else:
                     version = max(snap["version"], 0)
                     self.wfile.write(b"data: " + json.dumps(snap).encode() + b"\n\n")
